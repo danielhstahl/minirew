@@ -1,0 +1,121 @@
+# A write plan for the reference 5.2 room, applied to the calibrated Flex HT preset
+# tests/fixtures/minidsp/Flex HTx-settings-2.xml (the file the reference fixtures call
+# preset A).  Written by hand to look like what `minirew optimize` will emit: the SPL trims
+# and the time alignment of each output, a short PEQ list on the outputs that need one, and
+# the LR4 bass management.
+#
+# Every number here is evidence, not invention: the trims and delays are the ones
+# tests/fixtures/expected.json records for preset A, with the one deliberate exception
+# called out on output 2 (the +1 dB right-satellite experiment the second preset is named
+# for).  The two sub outputs' PEQ lists replace MSO's three imported sections per sub with
+# designed peaking filters - which is what a re-run of the optimiser in this room would do.
+#
+# Read it with:  minirew xml write --template <A.xml> --plan this-file.toml --out out.xml
+
+schema = 1
+
+# Restamp <lastsaved> (the writer's default, docs/minidsp-xml.md §9 rule 6) and also bump
+# the device's <timestamp>, so the prologue agrees about which file is newer (§1).
+refresh_lastsaved = true
+refresh_timestamp = true
+
+# LR4 at 100 Hz on the five satellites and the two subs, -10 dB bass-management gain on all
+# of them - exactly the shape of preset A, so the golden file only differs where this plan
+# actually says something else.  Output 3 is in nobody's signal path and is left unmanaged.
+[bass_management]
+crossover_hz = 100.0
+satellite_outputs = [1, 2, 4, 5, 6]
+sub_outputs = [7, 8]
+gain_db = -10.0
+
+# ---- the satellites ----------------------------------------------------------------
+# Sat Left: the two leftover corrections the desktop app still carried, now designed from
+# scratch (docs §6.3 reproduces the app's words for both of them bit for bit).
+[[channel]]
+output = 1
+gain_db = 0.4
+delay_ms = 12.0
+
+[[channel.peq]]
+freq_hz = 158.0
+q = 0.7
+gain_db = -8.5
+
+[[channel.peq]]
+freq_hz = 690.0
+q = 0.7
+gain_db = 0.1
+
+# Sat Right: preset B's +1 dB experiment (expected.json calls it out), and no PEQ.
+[[channel]]
+output = 2
+gain_db = 2.2
+delay_ms = 12.3
+
+# Sat C: its own 80 Hz corner - the one crossover in this room that is not 100 Hz.
+[[channel]]
+output = 4
+gain_db = -2.2
+delay_ms = 11.35
+crossover_hz = 80.0
+
+[[channel]]
+output = 5
+gain_db = -0.3
+delay_ms = 9.6
+
+[[channel]]
+output = 6
+gain_db = -0.6
+delay_ms = 10.06
+
+# ---- the subs ----------------------------------------------------------------------
+# SubFront: three sections for MSO's three.  The boost sums to 4.0 dB, well inside the
+# 18 dB headroom budget the config sets (optimizer.max_total_gain_db).
+[[channel]]
+output = 7
+gain_db = 0.7
+delay_ms = 1.33
+
+[[channel.peq]]
+freq_hz = 24.0
+q = 2.5
+gain_db = 4.0
+
+[[channel.peq]]
+freq_hz = 31.0
+q = 1.4
+gain_db = -6.5
+
+[[channel.peq]]
+freq_hz = 87.0
+q = 4.0
+gain_db = -4.2
+
+# SubBack: two sections, so the third imported slot gets parked - bypass=1, coefficients
+# kept, which is how the reference files park a filter they may want back (docs §7).
+[[channel]]
+output = 8
+gain_db = 4.9
+delay_ms = 13.12
+
+[[channel.peq]]
+freq_hz = 27.0
+q = 2.0
+gain_db = 3.5
+
+[[channel.peq]]
+freq_hz = 62.0
+q = 3.0
+gain_db = -5.0
+
+# ---- output 3, the one nothing is plugged into -------------------------------------
+# Park the 149 Hz Butterworth its template still holds: flag only, coefficients untouched.
+[[channel]]
+output = 3
+gain_db = 0.0
+bm_gain_db = 0.0
+
+[[channel.crossover]]
+slot = 1
+bypass = true

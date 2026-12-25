@@ -84,7 +84,33 @@ A bad key or value is one line on stderr naming the config path that broke
 | command | status |
 | --- | --- |
 | `devices`, `measure`, `summary`, `trims`, `merge`, `identify`, `smoke`, `rig`, `config`, `version` | implemented |
-| `serve`, `optimize`, `report`, `xml` | scaffolded stubs: they parse their final option set, print a `not_implemented` JSON error and exit **4** |
+| `xml write` | implemented: a template preset + a TOML plan in, a complete Flex HT preset out (§ [docs/minidsp-xml.md §14](docs/minidsp-xml.md)) |
+| `serve`, `optimize`, `report` | scaffolded stubs: they parse their final option set, print a `not_implemented` JSON error and exit **4** |
+
+```console
+$ minirew xml write --template "tests/fixtures/minidsp/Flex HTx-settings-2.xml" \
+      --plan tests/golden/minidsp/plan.toml --dry-run
+690 elements, 24 written from tests/golden/minidsp/plan.toml onto tests/fixtures/minidsp/Flex HTx-settings-2.xml
+  PEQ_1_1: PK 158 Hz Q 0.7 -8.5 dB applied
+  PEQ_1_2: PK 690 Hz Q 0.7 +0.1 dB applied
+  BM_BPF_1_1: LRLPF_4 100 Hz crossover applied
+  ...
+  PEQ_8_3: bypassed (bypass=1), coefficients kept
+  stamped lastsaved 2024-06-15T09:00:00+00:00
+  5 warning(s):
+  - PEQ_7_1: held imported coefficients (type=adv, doc §6.3); the plan replaces them with designed ones
+95095 bytes rendered, no file written
+```
+
+Nothing is written until the plan has no problems, the clamps are all accepted and the rendered
+bytes read back through the strict reader; a refusal exits **2** and names the config key that owns
+the bound:
+
+```console
+$ minirew xml write --template … --plan loud.toml --out /tmp/loud.xml
+minirew: HeadroomExceededError: loud.toml: refused, the summed PEQ boost breaks the headroom budget
+  - output 7: PEQ boosts sum to 28.0 dB, over the 18.0 dB headroom budget (config: optimizer.max_total_gain_db). Cut 10.0 dB of boost, or raise the budget if the amp really has the headroom.
+```
 
 ```console
 $ minirew optimize --run-id demo
@@ -119,8 +145,9 @@ on, `--log-format json` makes them machine-readable.
 | `src/minirew/config.py` | the operator config file: pydantic models, TOML/YAML/JSON loading, target curve and optimiser limits |
 | `src/minirew/minidsp/config_io.py` | the Flex HT settings XML: `parse` a preset into a `DeviceConfig`, keep every element verbatim, `serialize` it back byte-for-byte |
 | `src/minirew/minidsp/biquads.py` | the biquad + float32 coefficient codec behind a `<filter>` slot: RBJ peaking, Linkwitz-Riley/Butterworth LPF+HPF of order 2 and 4, the dec/hex text both ways, and the inverses back to (freq, Q, gain) |
+| `src/minirew/minidsp/config_write.py` | the writer: a plan (TOML: per-output trim, delay, PEQ list, crossover) applied to a template preset, with the clamps, the refusals and the loadable check behind `minirew xml write` |
 | `src/minirew/logging.py` | process logging: one handler, level from CLI/env, `text` or one-JSON-object-per-line |
-| `src/minirew/cli.py` | the `minirew` console script, including the `serve`/`optimize`/`report`/`xml` stubs |
+| `src/minirew/cli.py` | the `minirew` console script, including the `serve`/`optimize`/`report` stubs and `xml write` |
 | `configs/minirew.example.toml` | the documented config file (kept in sync by a test) |
 | `rigs/ht52.toml` | the reference rig (measurement-side only: devices, geometry, sweeps) |
 | `scripts/hw_smoke.py` | hardware smoke test for the UMIK-2 + Flex HT path (thin wrapper) |
@@ -129,9 +156,10 @@ on, `--log-format json` makes them machine-readable.
 | `scripts/ci/run_all.sh` | runs both workflows after a commit through act-mcp (`act`/local fallbacks) |
 | `scripts/dev/` | the post-commit hook source + its installer (`make hooks`), the fixture manifest tool and its fetcher, the Flex HT XML spike (`minidsp_spike.py`) and its address-map generator (`minidsp_addrmap.py`) |
 | `tests/fixtures/` | vendored reference data from a real 5.2 Flex HT rig (presets, UMIK calibration, MSO exports) + `expected.json`, the known-good outcomes transcribed from it |
+| `tests/golden/` | this repo's own expected output - a write plan and the preset it generates - byte-compared by the tests, and deliberately outside `tests/fixtures/` so the manifest keeps claiming only upstream data |
 | `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only |
-| `docs/minidsp-xml.md` | the reverse-engineered Flex HT settings-XML contract: word address map, float32/delay encodings, `<bypass>` polarity, biquad conventions |
-| `docs/adr/` | architecture decision records; 0001 records how the Flex HT XML was interpreted |
+| `docs/minidsp-xml.md` | the reverse-engineered Flex HT settings-XML contract: word address map, float32/delay encodings, `<bypass>` polarity, biquad conventions, and (§14) the writer that implements it |
+| `docs/adr/` | architecture decision records; 0001 records how the Flex HT XML was interpreted, 0002 how a plan becomes a preset (clamps, refusals, timestamps) |
 | `data/minidsp_addr_map.json` | the generated Flex HT word map: 29 name families, address formulas, units, write policies and the evidence line for each |
 | `benchmarks/baseline.json` | the committed benchmark baseline (ns/op per case) that the benchmark job gates on |
 | `Makefile` | `lint` / `test` / `cov` / `bench` / `floor` / `ci` / `hooks`, one line each around `scripts/ci/` |
@@ -244,7 +272,10 @@ file itself, and `tests/conftest.py` hands every test the same fake:
 `scripts/benchmark/run_benchmarks.py` times the DSP hot paths on fixed-seed synthetic
 workloads - a 48 kHz / 256k-sample capture built from a log sweep, five fixed reflections
 and a seeded noise floor - so two runs differ by timing noise and nothing else. It is the
-same code the CLI runs; nothing is mocked and nothing reads a fixture from disk.
+same code the CLI runs; nothing is mocked. The one input that is not synthesised is the
+Flex HT settings file the two XML cases parse: a vendor structure no stand-in would
+reproduce, read once from a hash-pinned preset and therefore a constant, with the write
+plan's stamp pinned so nothing in the run depends on the clock.
 
 | case id | one operation is |
 | --- | --- |
@@ -257,7 +288,8 @@ same code the CLI runs; nothing is mocked and nothing reads a fixture from disk.
 | `merge_4_positions` | align + complex-average four responses |
 | `measure_channel_end_to_end` | play, capture, IR, transfer, SPL for one channel (fake backend) |
 | `peq_optimiser_iteration` | reserved: `skipped` until the PEQ optimiser (mini-lu3.3) lands |
-| `flex_xml_parse_write_per_config` | reserved: `skipped` until the Flex HT XML codec (mini-yyl.2/.4) lands |
+| `flex_xml_parse_write_per_config` | read a real 690-element Flex HT preset and write it back byte for byte (~12 ms) |
+| `flex_xml_plan_write` | parse it again, apply the golden write plan - ten filters designed, 24 elements written - and re-serialise (~16 ms) |
 
 Every case reports **ns/op** (the median of `--reps`, after one untimed warm-up) and
 **MB/s** under a **stable case id**, which is what keeps a baseline recorded today

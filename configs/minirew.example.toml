@@ -151,6 +151,10 @@ max_frequency_hz = 20000.0
 # --------------------------------------------------------------------------
 # [optimizer] the limits a generated biquad set has to respect (Flex HT).
 # Every generated filter is checked against these numbers - see OptimizerLimits.
+# They are not decorative: `minirew xml write` refuses a plan outside them (and clamps
+# the gains, with a warning), so this section is what decides whether a plan becomes a
+# preset.  `max_total_gain_db` is the headroom budget - the summed PEQ boost one output
+# may ask for before the writer says no.
 # --------------------------------------------------------------------------
 [optimizer]
 min_frequency_hz = 20.0

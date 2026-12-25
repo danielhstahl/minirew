@@ -2,9 +2,11 @@
 
 Three things are pinned here, because every later ticket hangs off them:
 
-* ``minirew --help`` lists every documented subcommand, and the four scaffold stubs
-  (``serve``, ``optimize``, ``report``, ``xml``) each print a parseable
-  ``not_implemented`` JSON error and exit ``4`` - no traceback, no half-written file;
+* ``minirew --help`` lists every documented subcommand, and the three scaffold stubs
+  (``serve``, ``optimize``, ``report``) each print a parseable ``not_implemented`` JSON
+  error and exit ``4`` - no traceback, no half-written file.  (``xml`` was the fourth and
+  is implemented since ``mini-yyl.4``: ``minirew xml write``; ``tests/test_minidsp_config_write.py``
+  covers what it does instead.)
 * the installed package exposes the console script and the modules the epic promises
   (``cli``, ``config``, ``logging``), and ``pyproject.toml`` declares the dependencies
   and dev tools the CI jobs and the ``Makefile`` targets use;
@@ -34,7 +36,7 @@ from minirew.rig import Rig
 from minirew.util import SOUND_SPEED_M_S
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-STUBS = ("serve", "optimize", "report", "xml")
+STUBS = ("serve", "optimize", "report")
 
 
 def run_cli(*argv: str, capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
@@ -86,6 +88,11 @@ class TestScaffoldStubs:
         names = subcommand_names()
         for command in STUBS:
             assert command in names
+
+    def test_xml_is_implemented_and_is_no_longer_a_stub(self) -> None:
+        """The fourth stub graduated: ``xml`` writes presets now (mini-yyl.4)."""
+        assert "xml" not in STUB_COMMANDS
+        assert "xml" in subcommand_names()
 
     def test_measure_is_implemented_and_is_not_a_stub(
         self, capsys: pytest.CaptureFixture[str], tmp_path: Path

@@ -1061,6 +1061,46 @@ class RawEntry:
         self.children = tuple(replaced)
         self.verbatim = None
 
+    def set_child(self, tag: str, text: str) -> None:
+        """Replace one non-value child's text and mark the element re-renderable.
+
+        The child is one of a ``<filter>``'s ``freq``, ``q``, ``boost``, ``type`` or
+        ``bypass``; ``dec``/``hex`` go through :meth:`set_value`, which validates them.  A
+        child the element does not carry yet is inserted at its documented position, so a
+        rewritten filter keeps the ``freq,q,boost,type,bypass,dec,hex`` order the files use
+        (doc §1) instead of growing children at the end.
+        """
+        if tag in ITEM_CHILDREN:
+            raise MalformedSettingsError(f"{self.name}: <{tag}> goes through set_value")
+        order = FILTER_CHILDREN if self.tag == "filter" else ITEM_CHILDREN
+        if tag not in order:
+            article = "an" if self.tag[0] in "aeiou" else "a"
+            raise MalformedSettingsError(
+                f"{self.name}: {article} {self.tag} has no <{tag}> child (its children are"
+                f" {', '.join(order)})"
+            )
+        present = [child_tag for child_tag, _ in self.children]
+        if tag in present:
+            self.children = tuple(
+                (child_tag, text if child_tag == tag else value)
+                for child_tag, value in self.children
+            )
+        else:
+            position = next(
+                (
+                    index
+                    for index, child_tag in enumerate(present)
+                    if order.index(child_tag) > order.index(tag)
+                ),
+                len(present),
+            )
+            self.children = (
+                *self.children[:position],
+                (tag, text),
+                *self.children[position:],
+            )
+        self.verbatim = None
+
     def render(self) -> bytes:
         """The element's source text: verbatim when untouched, canonical once modified."""
         if self.verbatim is not None:
@@ -1329,6 +1369,25 @@ class DeviceConfig:
             hex_text=u32hex(samples),
         )
         channel.delay_samples = samples
+
+    def refresh_timestamp(self, step: int = 1) -> None:
+        """Bump ``<timestamp>``, the device's own counter, keeping "newer is bigger" mod 2³².
+
+        Doc §1 says no epoch fits the counter and §9 rule 6 says a writer should leave it
+        alone, so :meth:`refresh_lastsaved` is the one a writer calls by default.  This
+        exists for the case ``mini-yyl.4`` runs into: a plan that deliberately restamps
+        the file, where leaving a *stale* timestamp would read as "nothing changed".
+        """
+        self.timestamp = (int(self.timestamp) + int(step)) & 0xFFFFFFFF
+        text = str(self.timestamp)
+        for part in self.document.parts:
+            if isinstance(part, _OtherElement) and part.tag == "timestamp":
+                part.text = text
+                part.verbatim = None
+                return
+        raise MalformedSettingsError(  # pragma: no cover - the prologue is checked first
+            f"{self.document.source}: no <timestamp> element to restamp"
+        )
 
     def refresh_lastsaved(self, when: datetime | None = None) -> None:
         """Stamp ``<lastsaved>`` (epoch ms, UTC); ``timestamp`` stays the device's (doc §9)."""

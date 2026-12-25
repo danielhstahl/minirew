@@ -18,9 +18,16 @@ here ever rewrites a baseline - re-baselining is an explicit, committed act.
 Determinism
 -----------
 Every input is synthesised from ``SEED`` (see :class:`Work`): a log sweep plus a
-handful of fixed reflections plus a fixed noise floor.  No case reads a fixture from
-disk and no case touches the wall clock, so two runs on one machine differ by timing
-noise only - which is what the median of ``--reps`` is for.
+handful of fixed reflections plus a fixed noise floor.  No case touches the wall clock,
+so two runs on one machine differ by timing noise only - which is what the median of
+``--reps`` is for.
+
+The XML cases are the one input that is not synthesised: a Flex HT settings file is 690
+elements of vendor-specific structure that no synthetic stand-in would reproduce, so they
+read ``tests/fixtures/minidsp/Flex HTx-settings-2.xml`` - a real save, hash-pinned by
+``tests/fixtures/expected.json`` and therefore a constant, not an input.  It is read once,
+outside the timed section, and the plan those cases apply carries an explicit ``--stamp``
+so nothing in them depends on the clock.
 """
 
 from __future__ import annotations
@@ -35,6 +42,7 @@ import tempfile
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +83,13 @@ SWEEP_SPEC = SweepSpec(fstart=20.0, fend=20_000.0, duration_s=5.0)
 DEFAULT_REPS = 5
 
 _REPO = _ROOT
+
+#: The Flex HT preset the XML cases parse: a real desktop-app save, byte-pinned by
+#: ``tests/fixtures/expected.json``, so it is a constant of the repo rather than input.
+FLEX_PRESET = _REPO / "tests" / "fixtures" / "minidsp" / "Flex HTx-settings-2.xml"
+#: The write plan applied by the XML writer case, and the stamp that keeps it clock-free.
+FLEX_PLAN = _REPO / "tests" / "golden" / "minidsp" / "plan.toml"
+FLEX_PLAN_STAMP = datetime(2024, 6, 15, 9, 0, tzinfo=UTC)
 
 
 class CaseUnavailable(RuntimeError):
@@ -129,6 +144,17 @@ class Work:
     @property
     def capture(self) -> np.ndarray:
         return self._once("capture", lambda: synthetic_room()[0])
+
+    @property
+    def flex_preset(self) -> bytes:
+        """The reference Flex HT preset, read once and reused (see the module docstring)."""
+
+        def build() -> bytes:
+            if not FLEX_PRESET.exists():
+                raise CaseUnavailable(f"no Flex HT preset at {FLEX_PRESET.relative_to(_REPO)}")
+            return FLEX_PRESET.read_bytes()
+
+        return self._once("flex_preset", build)
 
     @property
     def sweep_pair(self) -> tuple[np.ndarray, np.ndarray, int]:
@@ -305,20 +331,45 @@ def _c_peq(work: Work) -> tuple[str, int]:
 
 
 def _c_flex_xml(work: Work) -> tuple[str, int]:
-    """Flex HT XML parse + write, once per config in the repo.
+    """Flex HT settings XML: read a real 690-element preset, then write it back.
 
-    Reserved: the Flex HT XML codec (mini-yyl.2 / mini-yyl.4) is not implemented.  When
-    it lands, parse and re-write every config under ``configs/`` and ``rigs/`` and
-    return the total bytes read and written.
+    The whole read/write contract of ``config_io`` in one operation - every element kept
+    verbatim, ``serialize`` expected to reproduce the file byte for byte, which is what
+    the check below asserts rather than hopes.
     """
-    configs = sorted((_REPO / "configs").glob("*.toml")) + sorted((_REPO / "rigs").glob("*.toml"))
-    _require(
-        ("minirew.flexxml", "minirew.xmlcodec", "minirew.flex_xml"),
-        what="the Flex HT XML codec",
-        ticket="mini-yyl.2/mini-yyl.4",
+    config_io = _require(
+        ("minirew.minidsp.config_io",), what="the Flex HT XML reader", ticket="mini-yyl.2"
     )
-    size = sum(p.stat().st_size for p in configs)  # pragma: no cover
-    return f"{len(configs)} configs, {size} bytes", size * 2  # pragma: no cover
+    data = work.flex_preset
+    config = config_io.loads(data, source="benchmark")
+    rendered = config.serialize()
+    if rendered != data:
+        raise AssertionError("Flex HT preset round-trip is not byte-exact")
+    return f"{config.element_count} elements, {len(data)} bytes read and written", 2 * len(data)
+
+
+def _c_flex_plan(work: Work) -> tuple[str, int]:
+    """Apply the golden write plan to a fresh parse of the template (the ``xml write`` path).
+
+    Parse, plan, design every filter it asks for, write the elements, re-serialise - the
+    subject of ``mini-yyl.4``, with the plan's stamp pinned so no run sees a different
+    ``<lastsaved>``.
+    """
+    config_io = _require(
+        ("minirew.minidsp.config_io",), what="the Flex HT XML reader", ticket="mini-yyl.2"
+    )
+    config_write = _require(
+        ("minirew.minidsp.config_write",), what="the Flex HT XML writer", ticket="mini-yyl.4"
+    )
+    if not FLEX_PLAN.exists():
+        raise CaseUnavailable(f"no write plan at {FLEX_PLAN.relative_to(_REPO)}")
+    plan = config_write.load_plan(FLEX_PLAN)
+    config = config_io.loads(work.flex_preset, source="benchmark")
+    report = config_write.apply_plan(config, plan, when=FLEX_PLAN_STAMP)
+    return (
+        f"{len(report.changes)} elements written, {report.bytes_written} bytes rendered",
+        report.bytes_written,
+    )
 
 
 CASES: tuple[Case, ...] = (
@@ -392,9 +443,14 @@ CASES: tuple[Case, ...] = (
     Case(
         id="flex_xml_parse_write_per_config",
         label="Flex HT XML parse + write per config",
-        op="parse and re-write every config under configs/ and rigs/",
+        op="read a real 690-element preset and write it back byte for byte",
         run=_c_flex_xml,
-        lands_with="mini-yyl.2/mini-yyl.4",
+    ),
+    Case(
+        id="flex_xml_plan_write",
+        label="Flex HT XML plan write",
+        op="parse a preset, apply the golden write plan (10 filters designed), re-serialise",
+        run=_c_flex_plan,
     ),
 )
 

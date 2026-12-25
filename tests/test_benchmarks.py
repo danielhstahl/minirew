@@ -37,6 +37,7 @@ REQUIRED_CASES = {
     "smooth_sixth_octave",
     "peq_optimiser_iteration",
     "flex_xml_parse_write_per_config",
+    "flex_xml_plan_write",
 }
 
 #: Cases that are fast enough to run inside a unit test (still the real workloads).
@@ -121,18 +122,27 @@ def test_two_runs_of_the_same_cases_agree(report: dict[str, Any]) -> None:
 
 
 def test_reserved_cases_are_skipped_and_named_after_their_ticket() -> None:
-    """The PEQ optimiser and the XML codec are not in the tree; the ids are still theirs."""
+    """The PEQ optimiser is not in the tree; the id is reserved and says who fills it."""
     work = bench.Work()
-    reserved = (
-        ("peq_optimiser_iteration", "mini-lu3.3"),
-        ("flex_xml_parse_write_per_config", "mini-yyl"),
-    )
+    reserved = (("peq_optimiser_iteration", "mini-lu3.3"),)
     for case_id, ticket in reserved:
         case = bench.case_by_id(case_id)
         row = bench.run_case(case, work, reps=1)
         assert row["status"] == "skipped", row
         assert ticket in row["reason"], row["reason"]
         assert row["ns_per_op"] is None
+
+
+def test_the_flex_ht_xml_cases_measure_the_shipped_codec() -> None:
+    """mini-yyl.2/.4 landed, so their reserved ids stopped being reserved (not skipped)."""
+    work = bench.Work()
+    for case_id in ("flex_xml_parse_write_per_config", "flex_xml_plan_write"):
+        row = bench.run_case(bench.case_by_id(case_id), work, reps=1)
+        assert row["status"] == "ok", row
+        assert row["ns_per_op"] > 0 and row["bytes_per_op"] > 0
+    # the read/write case asserts its own byte-exactness; the plan case names its writes
+    plan = bench.run_case(bench.case_by_id("flex_xml_plan_write"), work, reps=1)
+    assert "elements written" in plan["detail"]
 
 
 def test_table_lists_every_case_including_skipped_ones(report: dict[str, Any]) -> None:
@@ -255,10 +265,7 @@ def test_skipped_cases_never_fail_the_gate() -> None:
     baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
     rows = compare_mod.compare(baseline, baseline, 0.20)
     skipped = [r for r in rows if r.verdict == "skipped"]
-    assert {r.case_id for r in skipped} == {
-        "peq_optimiser_iteration",
-        "flex_xml_parse_write_per_config",
-    }
+    assert {r.case_id for r in skipped} == {"peq_optimiser_iteration"}
     assert compare_mod.verdict_exit(skipped) == compare_mod.EXIT_OK
 
 

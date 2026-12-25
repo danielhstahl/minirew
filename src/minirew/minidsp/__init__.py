@@ -7,7 +7,10 @@ designs and the float32 coefficient text that fill a ``<filter>`` slot (``mini-y
 The contract both implement is ``docs/minidsp-xml.md``, and the evidence is the three
 presets under ``tests/fixtures/minidsp/``.
 
-The plan-driven writer (``mini-yyl.4``) lands in this package next to them.
+``minirew.minidsp.config_write`` is the writer: an optimiser plan (per-output PEQ list,
+delays, trims, LR4 bass management) applied to a template preset, with the refusals
+(:class:`~minirew.errors.SettingsPlanError`, :class:`~minirew.errors.HeadroomExceededError`)
+that keep a plan nobody can load from being written (``mini-yyl.4``).
 """
 
 from __future__ import annotations
@@ -75,6 +78,22 @@ from .config_io import (
     samples_to_ms,
     u32hex,
 )
+from .config_write import (
+    ChannelPlan,
+    CrossoverPlan,
+    PeqPlan,
+    Resolution,
+    WriteLimits,
+    WritePlan,
+    WriteReport,
+    apply_plan,
+    headroom_problems,
+    load_plan,
+    load_plan_text,
+    resolve_plan,
+    validate_plan,
+    write_plan,
+)
 
 __all__ = [
     "AddressMapError",
@@ -103,6 +122,14 @@ __all__ = [
     "PeakingParams",
     "RawEntry",
     "SettingsDocument",
+    "ChannelPlan",
+    "CrossoverPlan",
+    "PeqPlan",
+    "Resolution",
+    "WriteLimits",
+    "WritePlan",
+    "WriteReport",
+    "apply_plan",
     "butterworth",
     "coeffs_to_dec",
     "coeffs_to_hex",
@@ -116,10 +143,13 @@ __all__ = [
     "f32hex",
     "find_family",
     "gain_db",
+    "headroom_problems",
     "hex_to_coeffs",
     "hexf32",
     "hexu32",
     "linkwitz_riley",
+    "load_plan",
+    "load_plan_text",
     "loads",
     "ms_to_samples",
     "parse",
@@ -130,7 +160,10 @@ __all__ = [
     "samples_to_ms",
     "section_corner_hz",
     "section_q",
+    "resolve_plan",
     "sos_of",
     "spec_of",
     "u32hex",
+    "validate_plan",
+    "write_plan",
 ]

@@ -5,12 +5,14 @@ function and prints either a table (for humans) or JSON (for the HTTP layer and 
 scripts).  ``--backend fake`` makes every subcommand runnable with no hardware,
 which is exactly what CI needs.
 
-Two families of subcommands live here:
+Three families of subcommands live here:
 
 * the implemented measurement commands - ``devices``, ``measure``, ``summary``,
   ``trims``, ``merge``, ``identify``, ``smoke``, ``rig``, ``config``, ``version``;
-* the scaffold stubs - ``serve``, ``optimize``, ``report``, ``xml`` - which parse their
-  future options, print a ``not_implemented`` JSON error and exit
+* ``xml``, the Flex HT settings XML: ``minirew xml write --template --plan --out`` turns
+  an optimiser plan into a preset the desktop app loads (``minirew.minidsp.config_write``);
+* the scaffold stubs - ``serve``, ``optimize``, ``report`` - which parse their future
+  options, print a ``not_implemented`` JSON error and exit
   :data:`NOT_IMPLEMENTED_EXIT`, so scripts and the web front end can be written
   against the final command surface today.
 """
@@ -21,17 +23,20 @@ import argparse
 import contextlib
 import os
 import sys
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 from . import __version__
 from .audio_io import get_backend
 from .config import AppConfig, load_config
-from .errors import MinirewError
+from .errors import ConfigError, MinirewError
 from .fake import fake_backend_for
 from .hardware_smoke import run_smoke
 from .identify import IdentificationAssistant, IdentificationReview
 from .logging import ENV_LOG_FORMAT, ENV_LOG_LEVEL, ENV_LOG_LEVEL_ALT, get_logger, setup_logging
 from .merge import merge_measurements, merge_report
+from .minidsp.config_write import WriteLimits, write_plan
 from .rig import Rig, reference_rig
 from .session import Job, MeasurementSession, MeasurementStore
 from .signals import describe_sweep
@@ -46,7 +51,6 @@ STUB_COMMANDS: dict[str, str] = {
     "serve": "it will run the FastAPI control API (uvicorn) over the run store",
     "optimize": "it will generate the Flex HT biquads for a run against the target curve",
     "report": "it will render the per-run HTML/PDF report",
-    "xml": "it will read and write REW's XML polyphase/filter export format",
 }
 
 
@@ -384,7 +388,56 @@ def cmd_config(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------------
-# Scaffold stubs (serve / optimize / report / xml)
+# xml: the Flex HT settings file (write today, inspect/diff/validate in mini-yyl.5)
+# ---------------------------------------------------------------------------------
+
+
+def _plan_stamp(text: str | None) -> datetime | None:
+    """Parse ``--stamp``: an ISO-8601 date-time to write into ``<lastsaved>``.
+
+    Writing a preset is a versioned act - the file is the thing you keep - so the stamp has
+    to be pickable for the output to be reproducible.  A naive time is UTC, the one
+    timezone ``<lastsaved>`` is documented in (docs/minidsp-xml.md §1).
+    """
+    if not text:
+        return None
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise ConfigError(
+            f"--stamp {text!r} is not an ISO-8601 date-time, e.g. 2024-06-14T14:30:24Z"
+        ) from exc
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def cmd_xml_write(args: argparse.Namespace) -> int:
+    """``minirew xml write``: template + optimiser plan -> a preset the device will load.
+
+    Every refusal is a :class:`~minirew.errors.SettingsPlanError` (or its
+    :class:`~minirew.errors.HeadroomExceededError`) and ``main`` turns those into one line
+    on stderr with exit 2, so a plan that would clip, does not fit, or is out of the
+    configured ranges fails with a message instead of a bad preset.
+    """
+    if not args.out and not args.dry_run:
+        raise ConfigError("xml write needs --out (or --dry-run to validate without writing)")
+    limits = WriteLimits.from_config(load_config(args.config))
+    if args.truncate_peq:
+        limits = replace(limits, keep_strongest_on_overflow=True)
+    report = write_plan(
+        args.template,
+        args.plan,
+        None if args.dry_run else args.out,
+        limits=limits,
+        when=_plan_stamp(args.stamp),
+    )
+    payload = report.to_mapping()
+    if args.dry_run:
+        payload["dry_run"] = True
+    return _emit(payload, args.json, report.summary())
+
+
+# ---------------------------------------------------------------------------------
+# Scaffold stubs (serve / optimize / report)
 # ---------------------------------------------------------------------------------
 
 
@@ -542,6 +595,41 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", help="write the config to this path instead of stdout")
     p.set_defaults(func=cmd_config)
 
+    p = sub.add_parser("xml", help="Flex HT settings XML: write a loadable config from a plan")
+    xml_sub = p.add_subparsers(dest="xml_command", required=True)
+    w = xml_sub.add_parser(
+        "write",
+        help="write a settings XML from a template preset plus an optimiser plan",
+    )
+    w.add_argument(
+        "--template",
+        required=True,
+        help="Flex HT settings XML to copy the untouched half from (labels, status words,"
+        " meters, mixer cells)",
+    )
+    w.add_argument(
+        "--plan",
+        required=True,
+        help="write plan (.toml/.yaml/.json): per-output gains, delays, PEQ list and"
+        " bass management",
+    )
+    w.add_argument("--out", help="settings XML to write (omit it with --dry-run)")
+    w.add_argument(
+        "--dry-run", action="store_true", help="check and report the plan, write no file"
+    )
+    w.add_argument(
+        "--stamp",
+        metavar="ISO-8601",
+        help="date-time to write into <lastsaved> instead of now, for a reproducible file",
+    )
+    w.add_argument(
+        "--truncate-peq",
+        action="store_true",
+        help="a plan with more PEQ filters than an output has slots is normally refused;"
+        " this keeps the strongest ones and warns about the rest",
+    )
+    w.set_defaults(func=cmd_xml_write)
+
     # --- scaffold stubs: real option surface, not-implemented bodies ------------
     p = sub.add_parser("serve", help="serve the HTTP control API (not implemented yet)")
     p.add_argument("--host", default="127.0.0.1", help="bind address")
@@ -563,13 +651,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run-id", dest="run_id", help="run to report on (required once it works)")
     p.add_argument("--format", default="html", choices=["html", "pdf", "md"])
     p.add_argument("--out", help="write the report to this path")
-    p.set_defaults(func=cmd_not_implemented)
-
-    p = sub.add_parser("xml", help="REW XML filter import/export (not implemented yet)")
-    p.add_argument("--root", default="runs")
-    p.add_argument("--run-id", dest="run_id", help="run to export from")
-    p.add_argument("--in", dest="in_path", help="REW XML file to import")
-    p.add_argument("--out", help="write the XML (export) or the imported filter set")
     p.set_defaults(func=cmd_not_implemented)
 
     p = sub.add_parser("version", help="print the version")

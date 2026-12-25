@@ -7,6 +7,8 @@ of them into a structured error response instead of a traceback.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 
 class MinirewError(Exception):
     """Base class for all expected minirew failures."""
@@ -93,6 +95,47 @@ class BiquadDesignError(SettingsXmlError):
     """
 
 
+class SettingsPlanError(MinirewError):
+    """A write plan must not be turned into a settings file.
+
+    Raised by :mod:`minirew.minidsp.config_write` (``mini-yyl.4``) for a plan that is
+    malformed, names an output the device does not have, or asks for a value outside the
+    ranges the writer will write.  Every rejection lists *all* the problems it found and
+    says what to change, because the point of refusing is a fixable message rather than a
+    preset the desktop app loads and ignores.
+    """
+
+    def __init__(self, message: str, *, problems: Sequence[str] = ()) -> None:
+        problems = tuple(problems)
+        if problems:
+            message = message + "\n  - " + "\n  - ".join(problems)
+        super().__init__(message)
+        self.problems = problems
+
+
+class HeadroomExceededError(SettingsPlanError):
+    """The plan's summed PEQ boost is over the configured headroom budget.
+
+    A filter set that adds +24 dB of boost on one output is not a room correction, it is
+    a clipped signal path: the amplifier clips first and the PEQ's own response is
+    destroyed by the limiter after it.  The budget is
+    ``optimizer.max_total_gain_db`` in the config, and this error is what a writer raises
+    instead of writing the plan quietly.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        summed_boost_db: float | None = None,
+        budget_db: float | None = None,
+        problems: Sequence[str] = (),
+    ) -> None:
+        super().__init__(message, problems=problems)
+        self.summed_boost_db = summed_boost_db
+        self.budget_db = budget_db
+
+
 __all__ = [
     "AddressMapError",
     "BackendError",
@@ -102,11 +145,13 @@ __all__ = [
     "ClippedCaptureError",
     "ConfigError",
     "DeviceNotFoundError",
+    "HeadroomExceededError",
     "HexWordError",
     "MalformedSettingsError",
     "MeasurementFailed",
     "MinirewError",
     "PlanningError",
+    "SettingsPlanError",
     "SettingsXmlError",
     "UnknownFilterTypeError",
 ]
