@@ -1,0 +1,66 @@
+name: Benchmark
+
+# Benchmark job for the DSP hot paths (mini-me4.3).  It lives in its own workflow rather
+# than inside ci.yml so a timing regression is a separate, clearly-named red X, and so the
+# coverage and benchmark jobs can be re-run independently.
+#
+# Like ci.yml, the workflow holds no logic of its own: the one `run:` step is a single call
+# into scripts/ci/bench.sh, so `bash scripts/ci/bench.sh --compare` (or `make bench`)
+# reproduces this job exactly - locally and under act.
+#
+# bench.sh runs scripts/benchmark/run_benchmarks.py (fixed-seed synthetic workloads),
+# then scripts/benchmark/compare.py against the committed benchmarks/baseline.json.  The
+# per-case table goes to the job log and to $GITHUB_STEP_SUMMARY; the raw JSON goes up as
+# an artifact.  A case more than 20 % slower than the baseline fails the job - baselines
+# move when a human runs `make bench-update` and commits the diff, never on their own.
+
+on:
+  # Every commit, on every branch - not just the default branch.
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHONUNBUFFERED: "1"
+  PIPELINE_LOG_LEVEL: WARNING
+
+jobs:
+  benchmark:
+    name: Benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Explicit action for the package/venv manager: no ad-hoc pip/apt bootstrapping, and
+      # uv.lock is the cache key.
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      # One call into scripts/ci: `uv sync --frozen`, run the benchmarks, print the per-case
+      # table (ns/op, MB/s, delta), fail on a >20 % regression vs benchmarks/baseline.json,
+      # and append the same table to the run summary.
+      - name: Run benchmarks and compare with the committed baseline
+        run: bash scripts/ci/bench.sh --compare
+      - name: Upload benchmark report and baseline
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-${{ github.sha }}
+          path: |
+            benchmarks/last.json
+            benchmarks/baseline.json
+          if-no-files-found: warn

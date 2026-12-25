@@ -28,6 +28,8 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 ENTRY_POINT = REPO / "scripts/ci/test.sh"
 WORKFLOW = REPO / ".github/workflows/ci.yml"
+BENCH_WORKFLOW = REPO / ".github/workflows/benchmark.yml"
+WORKFLOWS = sorted((REPO / ".github").glob("workflows/*.yml"))
 
 # The floor the ticket set in stone.  Lowering it needs a `coverage-floor-justify:` comment
 # in the same file - that is the whole point of this module, so the value is asserted here
@@ -51,8 +53,8 @@ def _load_guard() -> ModuleType:
 guard = _load_guard()
 
 
-def _workflow() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+def _workflow(path: Path = WORKFLOW) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
 def _runs(workflow: dict) -> list[tuple[str, str]]:
@@ -200,45 +202,74 @@ def test_guard_notices_the_floor_default_disappearing(tmp_path: Path) -> None:
 
 
 def test_workflow_triggers_on_push_and_pull_request() -> None:
-    triggers = _workflow().get("on") or _workflow().get(True)  # YAML 1.1 reads `on` as True
-    assert "push" in triggers and "pull_request" in triggers, triggers
-    # ... on every branch, not only the default one: that is what "after every commit" means.
-    assert triggers["push"], (
-        "a bare `push:` with no branches filter still works, but keep it explicit"
-    )
+    """Both workflows - coverage and benchmarks - run on every commit."""
+    assert WORKFLOWS, "no workflows at all"
+    for path in WORKFLOWS:
+        triggers = _workflow(path).get("on") or _workflow(path).get(
+            True
+        )  # YAML 1.1 reads `on` as True
+        assert "push" in triggers and "pull_request" in triggers, (path, triggers)
+        # ... on every branch, not only the default one: that is what "after every commit" means.
+        assert triggers["push"], (
+            f"{path.name}: a bare `push:` with no branches filter still works, but keep it explicit"
+        )
 
 
 def test_workflow_uses_explicit_pinned_actions_for_checkout_and_python() -> None:
-    uses = [
-        str(step.get("uses", ""))
-        for job in _workflow()["jobs"].values()
-        for step in job.get("steps", [])
-    ]
-    assert any(u.startswith("actions/checkout@v4") for u in uses), uses
-    assert any(u.startswith("actions/setup-python@v5") for u in uses), uses
-    text = WORKFLOW.read_text(encoding="utf-8")
-    for ad_hoc in ("apt-get", "add-apt-repository", "deadsnakes"):
-        assert ad_hoc not in text, f"the workflow installs its own toolchain with {ad_hoc}"
+    for path in WORKFLOWS:
+        uses = [
+            str(step.get("uses", ""))
+            for job in _workflow(path)["jobs"].values()
+            for step in job.get("steps", [])
+        ]
+        assert any(u.startswith("actions/checkout@v4") for u in uses), (path, uses)
+        assert any(u.startswith("actions/setup-python@v5") for u in uses), (path, uses)
+    for path in WORKFLOWS:
+        text = path.read_text(encoding="utf-8")
+        for ad_hoc in ("apt-get", "add-apt-repository", "deadsnakes"):
+            assert ad_hoc not in text, f"{path.name} installs its own toolchain with {ad_hoc}"
 
 
 def test_workflow_calls_scripts_instead_of_containing_logic() -> None:
     """Every `run:` step is one call into scripts/ci - nothing else."""
-    runs = _runs(_workflow())
-    assert runs, "no run steps at all?"
-    for job_id, command in runs:
-        assert not command.startswith("#"), command
-        assert re.fullmatch(r"bash scripts/ci/[a-z_]+\.sh( --[-a-z]+)*", command), (
-            f"{job_id}: workflow step must be a single scripts/ci call, found {command!r}"
-        )
+    for path in WORKFLOWS:
+        runs = _runs(_workflow(path))
+        assert runs, f"{path.name}: no run steps at all?"
+        for job_id, command in runs:
+            assert not command.startswith("#"), command
+            assert re.fullmatch(r"bash scripts/ci/[a-z_]+\.sh( --[-a-z]+)*", command), (
+                f"{path.name} {job_id}: workflow step must be a single scripts/ci call, found {command!r}"
+            )
 
 
-def test_workflow_has_a_coverage_job_and_a_benchmark_job() -> None:
+def test_ci_workflow_is_the_coverage_job() -> None:
     workflow = _workflow()
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "scripts/ci/test.sh" in text
-    assert "scripts/ci/bench.sh" in text
     assert any("coverage" in str(job.get("name", "")).lower() for job in workflow["jobs"].values())
-    assert any("benchmark" in str(job.get("name", "")).lower() for job in workflow["jobs"].values())
+
+
+def test_benchmark_workflow_is_the_benchmark_job() -> None:
+    """The benchmark job lives in its own workflow and is one call into scripts/ci."""
+    assert BENCH_WORKFLOW.is_file(), "missing .github/workflows/benchmark.yml"
+    workflow = _workflow(BENCH_WORKFLOW)
+    jobs = workflow["jobs"]
+    bench_jobs = [j for j in jobs.values() if "benchmark" in str(j.get("name", "")).lower()]
+    assert bench_jobs, f"no benchmark-named job in {BENCH_WORKFLOW.name}"
+    runs = [command for _, command in _runs(workflow)]
+    assert "bash scripts/ci/bench.sh --compare" in runs, runs
+    # It gates on the committed baseline and hands the raw numbers to an artifact.
+    text = BENCH_WORKFLOW.read_text(encoding="utf-8")
+    assert "benchmarks/baseline.json" in text, "the workflow must name the committed baseline"
+    artifacts = [
+        step
+        for step in (s for job in jobs.values() for s in job.get("steps", []))
+        if str(step.get("uses", "")).startswith("actions/upload-artifact")
+    ]
+    assert artifacts, "the benchmark report must be uploaded as an artifact"
+    assert any(
+        "benchmarks/last.json" in str(a.get("with", {}).get("path", "")) for a in artifacts
+    ), artifacts
 
 
 def test_workflow_uploads_the_coverage_report_and_codecov_only_with_a_token() -> None:

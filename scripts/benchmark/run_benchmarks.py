@@ -1,32 +1,40 @@
 #!/usr/bin/env python3
-"""minirew benchmark harness (ticket mini-7ys.7).
+"""minirew benchmark harness (mini-me4.3).
 
-Measures the parts of the pipeline that actually cost time - sweep rendering,
-deconvolution, transfer function + smoothing, the SPL weighting filters, the merge,
-and one full end-to-end channel measurement against the simulated rig - and writes a
-JSON report.  ``--compare`` checks the run against the stored baseline and fails on a
-big regression, so "faster iteration" stays true instead of becoming a wish.
+Measures the DSP hot paths - log-sweep rendering, FFT deconvolution/IR at 48 kHz over
+256k samples, fractional-octave smoothing, the SPL weighting/meter, a multi-position
+merge and one end-to-end channel measurement - and writes a JSON report with **ns/op**
+and **MB/s** per case.  Every case has a stable id, so a baseline recorded today is
+comparable next month and on a different machine.
 
-Run it with the project interpreter:
+    .venv/bin/python scripts/benchmark/run_benchmarks.py --out benchmarks/last.json
+    .venv/bin/python scripts/benchmark/run_benchmarks.py --list
+    .venv/bin/python scripts/benchmark/run_benchmarks.py --case smoothing --reps 9
 
-    .venv/bin/python scripts/benchmark/run_benchmarks.py --out bench.json
-    .venv/bin/python scripts/benchmark/run_benchmarks.py --compare
-    .venv/bin/python scripts/benchmark/run_benchmarks.py --update-baseline
+Comparison is *not* this script's job: ``scripts/benchmark/compare.py`` owns the
+baseline, the diff table and the regression gate (``make bench`` runs both).  Nothing
+here ever rewrites a baseline - re-baselining is an explicit, committed act.
 
-Timings are the median of ``--reps`` repetitions on one machine; a CI box is noisier
-than a laptop, hence the deliberately generous default tolerance (see ``bench.sh``).
+Determinism
+-----------
+Every input is synthesised from ``SEED`` (see :class:`Work`): a log sweep plus a
+handful of fixed reflections plus a fixed noise floor.  No case reads a fixture from
+disk and no case touches the wall clock, so two runs on one machine differ by timing
+noise only - which is what the median of ``--reps`` is for.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import platform
 import statistics
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -39,221 +47,511 @@ import numpy as np  # noqa: E402
 
 from minirew.calibration import SPLCalibration, apply_weighting  # noqa: E402
 from minirew.fake import fake_backend_for  # noqa: E402
-from minirew.impulse import ImpulseOptions, measure_impulse_response  # noqa: E402
+from minirew.impulse import (  # noqa: E402
+    ImpulseOptions,
+    deconvolve_full,
+    measure_impulse_response,
+)
 from minirew.merge import align_for_merge, average_responses  # noqa: E402
 from minirew.rig import reference_rig  # noqa: E402
 from minirew.session import MeasurementSession  # noqa: E402
-from minirew.signals import SweepSpec, make_log_sweep, place_in_channels, sweep_start_index  # noqa: E402
+from minirew.signals import (  # noqa: E402
+    SweepSpec,
+    make_log_sweep,
+    sweep_start_index,
+)
 from minirew.spl import measure_spl  # noqa: E402
 from minirew.transfer import ir_to_transfer  # noqa: E402
 
+SCHEMA = "minirew-bench/1"
+
+#: Single source of randomness for every workload in this file.
+SEED = 0x4D_49_4E_52  # "MINR"
 SR = 48_000
-BASELINE = Path(__file__).resolve().parent / "baselines.json"
+#: The size of the FFT/IR workloads: 48 kHz, 256k samples (~5.46 s) per capture.
+N_SAMPLES = 262_144
+#: The sweep the workloads are built from: 5 s of 20 Hz-20 kHz plus its lead-in/tail.
+SWEEP_SPEC = SweepSpec(fstart=20.0, fend=20_000.0, duration_s=5.0)
+DEFAULT_REPS = 5
+
+_REPO = _ROOT
+
+
+class CaseUnavailable(RuntimeError):
+    """Raised by a case whose subject is not in the tree (yet).
+
+    The runner records such a case as ``skipped`` with the reason, so the case id is
+    reserved in the report and the baseline long before the code it measures lands.
+    """
 
 
 # ---------------------------------------------------------------------------------
-# Cases.  Each returns a short "what it did" string so the report is readable.
+# Workloads: built once, reused by every case that needs them.
 # ---------------------------------------------------------------------------------
 
 
-class Cases:
-    """Holds the shared inputs so cases measure work, not setup."""
+def synthetic_room(
+    spec: SweepSpec = SWEEP_SPEC,
+    samplerate: int = SR,
+    n_samples: int = N_SAMPLES,
+    seed: int = SEED,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """A deterministic capture: ``spec`` played into a fixed 5-tap room plus noise.
+
+    Returns ``(capture, sweep, lead)`` with the capture exactly ``n_samples`` long.
+    The taps (ms, dB) are the room, the seeded white noise sits 72 dB below full scale,
+    and the sweep starts at ``lead`` - the same convention the fake backend uses, so
+    ``measure_impulse_response`` is fed what the CLI would feed it.
+    """
+    sweep = make_log_sweep(spec, samplerate)
+    lead = sweep_start_index(spec, samplerate)
+    rng = np.random.default_rng(seed)
+    capture = rng.standard_normal(n_samples) * 10.0 ** (-72.0 / 20.0)
+    for delay_ms, gain_db in ((0.0, 0.0), (3.1, -8.0), (9.4, -13.0), (21.8, -19.0), (47.5, -26.0)):
+        start = lead + int(round(delay_ms * 1e-3 * samplerate))
+        stop = min(start + sweep.size, n_samples)
+        if start < n_samples:
+            capture[start:stop] += sweep[: stop - start] * 10.0 ** (gain_db / 20.0)
+    return capture, sweep, lead
+
+
+class Work:
+    """Shared inputs, built on demand so a filtered run only pays for what it runs."""
 
     def __init__(self) -> None:
-        self.rig = reference_rig()
-        self.backend = fake_backend_for(self.rig)
-        self.channel = self.rig.channel("L")
-        self.position = self.rig.position("mlp")
-        self.spec = self.rig.sweep_for(self.channel)
-        self.sweep = make_log_sweep(self.spec, SR)
-        self.lead = sweep_start_index(self.spec, SR)
-        self.capture = self.backend.play_capture(
-            place_in_channels(
-                self.sweep, self.rig.output_channel_count(), self.channel.output_index
-            ),
-            samplerate=SR,
-            input_channels=1,
-            tail_s=self.spec.trailing_silence_s,
-            context={"position": self.position.name, "channel": self.channel.name},
-        )
-        self.mic = self.capture.capsule("left")
-        self.ir = measure_impulse_response(
-            self.mic,
-            self.sweep,
-            SR,
-            options=ImpulseOptions(band_hz=(self.spec.low_hz, self.spec.high_hz)),
-            sweep_start=self.lead,
-            noise_floor_samples=self.lead,
-        )
-        self.transfer = ir_to_transfer(self.ir.h, SR)
-        self.session = MeasurementSession(
-            self.rig, self.backend, root=tempfile.mkdtemp(prefix="minirew-bench-"), run_id="bench"
-        )
+        self._cache: dict[str, Any] = {}
 
-    def sweep_generate(self) -> str:
-        spec = SweepSpec(fstart=20.0, fend=20_000.0, duration_s=6.0)
-        return f"{make_log_sweep(spec, SR).size} samples"
+    def _once(self, key: str, build: Callable[[], Any]) -> Any:
+        if key not in self._cache:
+            self._cache[key] = build()
+        return self._cache[key]
 
-    def deconvolve(self) -> str:
-        ir = measure_impulse_response(
-            self.mic,
-            self.sweep,
-            SR,
-            options=ImpulseOptions(band_hz=(self.spec.low_hz, self.spec.high_hz)),
-            sweep_start=self.lead,
-            noise_floor_samples=self.lead,
-        )
-        return f"{self.mic.size} samples -> {ir.h.size}"
+    @property
+    def capture(self) -> np.ndarray:
+        return self._once("capture", lambda: synthetic_room()[0])
 
-    def transfer_function(self) -> str:
-        tf = ir_to_transfer(self.ir.h, SR)
-        return f"{len(tf)} bins"
+    @property
+    def sweep_pair(self) -> tuple[np.ndarray, np.ndarray, int]:
+        return self._once("room", synthetic_room)
 
-    def smoothing(self) -> str:
-        smoothed = self.transfer.smoothed(3)
-        return f"{len(smoothed)} bins at 1/3 octave"
+    @property
+    def ir_options(self) -> ImpulseOptions:
+        band = (SWEEP_SPEC.low_hz, min(SWEEP_SPEC.high_hz, SR / 2.0 * 0.98))
+        return self._once("iropts", lambda: ImpulseOptions(band_hz=band))
 
-    def spl_weighting(self) -> str:
-        apply_weighting(self.mic, SR, "c")
-        return f"C-weighted {self.mic.size} samples"
+    @property
+    def ir(self) -> Any:
+        capture, sweep, lead = self.sweep_pair
 
-    def spl_meter(self) -> str:
-        reading = measure_spl(self.mic, SR, SPLCalibration.for_backend("fake"), weighting="c")
-        return f"{reading.spl_db:.1f} dB"
+        def build() -> Any:
+            return measure_impulse_response(
+                capture,
+                sweep,
+                SR,
+                options=self.ir_options,
+                sweep_start=lead,
+                noise_floor_samples=lead,
+            )
 
-    def merge(self) -> str:
-        responses = [self.transfer, self.transfer.smoothed(3), self.transfer, self.transfer]
-        merged = average_responses(
-            align_for_merge(responses, mode="arrival", delays_s=[0.0] * len(responses)),
-            method="complex",
-        )
-        return f"{len(responses)} responses -> {len(merged)} bins"
+        return self._once("ir", build)
 
-    def measure_channel(self) -> str:
-        measurement = self.session.measure_channel(self.channel, self.position)
-        return f"spl {measurement.spl.spl_db:.1f} dB"
+    @property
+    def transfer(self) -> Any:
+        return self._once("tf", lambda: ir_to_transfer(self.ir.h, SR))
+
+    @property
+    def rig(self) -> Any:
+        return self._once("rig", reference_rig)
+
+    @property
+    def session(self) -> Any:
+        rig = self.rig
+        backend = fake_backend_for(rig)
+
+        def build() -> Any:
+            return MeasurementSession(
+                rig,
+                backend,
+                root=tempfile.mkdtemp(prefix="minirew-bench-"),
+                run_id="bench",
+            )
+
+        return self._once("session", build)
+
+    @property
+    def spl_calibration(self) -> SPLCalibration:
+        return self._once("cal", lambda: SPLCalibration.for_backend("fake"))
 
 
-CASES: dict[str, tuple[str, str]] = {
-    "sweep_generate": ("sweep generation", "samples/s"),
-    "deconvolve": ("deconvolution", "capture samples/s"),
-    "transfer_function": ("impulse -> transfer function", "bins/s"),
-    "smoothing": ("1/3-octave smoothing", "bins/s"),
-    "spl_weighting": ("C-weighting filter", "samples/s"),
-    "spl_meter": ("full SPL reading", "reads/s"),
-    "merge": ("4-response merge", "merges/s"),
-    "measure_channel": ("end-to-end channel measurement", "channels/s"),
-}
+# ---------------------------------------------------------------------------------
+# Cases.  A case returns ``(detail, bytes_touched)``: the detail string goes in the
+# report so a table reader can see *what* was measured, the byte count feeds MB/s.
+# ---------------------------------------------------------------------------------
 
 
-def run_case(cases: Cases, name: str, reps: int) -> dict[str, Any]:
-    fn: Callable[[], str] = getattr(cases, name)
-    timings: list[float] = []
-    detail = ""
-    for _ in range(reps):
-        start = time.perf_counter()
-        detail = fn()
-        timings.append((time.perf_counter() - start) * 1000.0)
-    median = float(statistics.median(timings))
-    return {
-        "label": CASES[name][0],
-        "unit": CASES[name][1],
-        "ms_median": round(median, 3),
-        "ms_min": round(min(timings), 3),
-        "ms_max": round(max(timings), 3),
+@dataclass(frozen=True)
+class Case:
+    """One measured operation.
+
+    ``id`` is the stable key of the report and of the baseline: renaming it is a
+    re-baselining event, adding one is fine (compare.py reports it as new).
+    """
+
+    id: str
+    label: str
+    op: str
+    run: Callable[[Work], tuple[str, int]]
+    #: Filled in by the ticket that lands the code this case measures.
+    lands_with: str = ""
+
+
+def _c_sweep(work: Work) -> tuple[str, int]:
+    sweep = make_log_sweep(SWEEP_SPEC, SR)
+    return f"{sweep.size} samples", sweep.nbytes
+
+
+def _c_deconvolve_fft(work: Work) -> tuple[str, int]:
+    capture, sweep, lead = work.sweep_pair
+    h = deconvolve_full(capture, sweep[lead:], SR, start=0.0, band_hz=work.ir_options.band_hz)
+    return f"{capture.size} in -> {h.size} out", capture.nbytes + h.nbytes
+
+
+def _c_ir(work: Work) -> tuple[str, int]:
+    capture, sweep, lead = work.sweep_pair
+    ir = measure_impulse_response(
+        capture,
+        sweep,
+        SR,
+        options=work.ir_options,
+        sweep_start=lead,
+        noise_floor_samples=lead,
+    )
+    return f"{capture.size} in -> {ir.h.size} out", capture.nbytes + ir.h.nbytes
+
+
+def _c_transfer(work: Work) -> tuple[str, int]:
+    tf = ir_to_transfer(work.ir.h, SR)
+    return f"{len(tf)} bins", work.ir.h.nbytes + tf.magnitude_db.nbytes
+
+
+def _smoother(work: Work, fraction: str) -> tuple[str, int]:
+    tf = work.transfer
+    out = tf.smoothed(fraction)
+    return f"{len(out)} bins at 1/{fraction.split('/')[-1]} octave", tf.magnitude_db.nbytes * 2
+
+
+def _c_smooth_sixth(work: Work) -> tuple[str, int]:
+    return _smoother(work, "1/6")
+
+
+def _c_smooth_third(work: Work) -> tuple[str, int]:
+    return _smoother(work, "1/3")
+
+
+def _c_weighting(work: Work) -> tuple[str, int]:
+    x = work.capture
+    weighted = apply_weighting(x, SR, "c")
+    return f"C-weighted {x.size} samples", x.nbytes + weighted.nbytes
+
+
+def _c_spl(work: Work) -> tuple[str, int]:
+    x = work.capture
+    reading = measure_spl(x, SR, work.spl_calibration, weighting="c")
+    return f"{reading.spl_db:.1f} dB(C)", x.nbytes
+
+
+def _c_merge(work: Work) -> tuple[str, int]:
+    tf = work.transfer
+    responses = [tf, tf.smoothed("1/6"), tf, tf]
+    merged = average_responses(
+        align_for_merge(responses, mode="arrival", delays_s=[0.0] * len(responses)),
+        method="complex",
+    )
+    return f"{len(responses)} responses -> {len(merged)} bins", tf.magnitude_db.nbytes * len(
+        responses
+    )
+
+
+def _c_measure_channel(work: Work) -> tuple[str, int]:
+    rig = work.rig
+    channel = rig.channel("L")
+    position = rig.position("mlp")
+    m = work.session.measure_channel(channel, position)
+    return f"{channel.name}/{position.name}, spl {m.spl.spl_db:.1f} dB", 0
+
+
+def _require(module_names: Sequence[str], *, what: str, ticket: str) -> Any:
+    """Import the first module that exists, or explain which one has to land."""
+    for name in module_names:
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            continue
+    raise CaseUnavailable(
+        f"{what} is not in the tree yet (candidates: {', '.join(module_names)}); "
+        f"this case fills in with {ticket}"
+    )
+
+
+def _c_peq(work: Work) -> tuple[str, int]:
+    """PEQ optimiser iterations/sec.
+
+    Reserved: the constrained PEQ fitter (mini-lu3.3) is not implemented, so there is
+    nothing honest to time.  When it lands, import it here, run one fit on
+    ``work.transfer`` against the rig target curve and return the iteration count.
+    """
+    _require(("minirew.optimizer", "minirew.peq"), what="the PEQ optimiser", ticket="mini-lu3.3")
+    raise CaseUnavailable("the PEQ optimiser case body is still empty")  # pragma: no cover
+
+
+def _c_flex_xml(work: Work) -> tuple[str, int]:
+    """Flex HT XML parse + write, once per config in the repo.
+
+    Reserved: the Flex HT XML codec (mini-yyl.2 / mini-yyl.4) is not implemented.  When
+    it lands, parse and re-write every config under ``configs/`` and ``rigs/`` and
+    return the total bytes read and written.
+    """
+    configs = sorted((_REPO / "configs").glob("*.toml")) + sorted((_REPO / "rigs").glob("*.toml"))
+    _require(
+        ("minirew.flexxml", "minirew.xmlcodec", "minirew.flex_xml"),
+        what="the Flex HT XML codec",
+        ticket="mini-yyl.2/mini-yyl.4",
+    )
+    size = sum(p.stat().st_size for p in configs)  # pragma: no cover
+    return f"{len(configs)} configs, {size} bytes", size * 2  # pragma: no cover
+
+
+CASES: tuple[Case, ...] = (
+    Case(
+        id="sweep_generate_48k_256k",
+        label="log-sweep generation (48k, 256k)",
+        op="one 5 s log sweep rendered at 48 kHz",
+        run=_c_sweep,
+    ),
+    Case(
+        id="fft_deconvolve_48k_256k",
+        label="FFT deconvolution (48k, 256k)",
+        op="one rfft-domain deconvolution of a 256k capture",
+        run=_c_deconvolve_fft,
+    ),
+    Case(
+        id="ir_measure_48k_256k",
+        label="impulse response (48k, 256k)",
+        op="clip check + alignment + deconvolution + window",
+        run=_c_ir,
+    ),
+    Case(
+        id="transfer_function_48k_256k",
+        label="impulse -> transfer function",
+        op="one IR to magnitude/phase grid",
+        run=_c_transfer,
+    ),
+    Case(
+        id="smooth_sixth_octave",
+        label="1/6-octave smoothing",
+        op="one fractional-octave smoothing pass over the band",
+        run=_c_smooth_sixth,
+    ),
+    Case(
+        id="smooth_third_octave",
+        label="1/3-octave smoothing",
+        op="one fractional-octave smoothing pass over the band",
+        run=_c_smooth_third,
+    ),
+    Case(
+        id="spl_c_weighting_48k_256k",
+        label="C-weighting filter (48k, 256k)",
+        op="one weighting FIR over a 256k capture",
+        run=_c_weighting,
+    ),
+    Case(
+        id="spl_reading_48k_256k",
+        label="SPL reading (slow, C)",
+        op="one full SPL reading of a 256k capture",
+        run=_c_spl,
+    ),
+    Case(
+        id="merge_4_positions",
+        label="4-position merge",
+        op="align + complex-average four responses",
+        run=_c_merge,
+    ),
+    Case(
+        id="measure_channel_end_to_end",
+        label="end-to-end channel measurement",
+        op="play, capture, IR, transfer, SPL for one channel (fake backend)",
+        run=_c_measure_channel,
+    ),
+    Case(
+        id="peq_optimiser_iteration",
+        label="PEQ optimiser iteration",
+        op="one optimiser iteration (fit + cost) against the target curve",
+        run=_c_peq,
+        lands_with="mini-lu3.3",
+    ),
+    Case(
+        id="flex_xml_parse_write_per_config",
+        label="Flex HT XML parse + write per config",
+        op="parse and re-write every config under configs/ and rigs/",
+        run=_c_flex_xml,
+        lands_with="mini-yyl.2/mini-yyl.4",
+    ),
+)
+
+
+def case_by_id(case_id: str) -> Case:
+    for case in CASES:
+        if case.id == case_id:
+            return case
+    raise KeyError(f"no benchmark case {case_id!r}; try --list")
+
+
+def select_cases(only: Sequence[str] = ()) -> list[Case]:
+    """Cases to run: all of them, or the ones whose id/label matches a filter term."""
+    if not only:
+        return list(CASES)
+    terms = [t.lower() for t in only]
+    picked = [c for c in CASES if any(t in c.id.lower() or t in c.label.lower() for t in terms)]
+    if not picked:
+        raise KeyError(f"no case matches {', '.join(only)}; try --list")
+    return picked
+
+
+# ---------------------------------------------------------------------------------
+# Running and reporting
+# ---------------------------------------------------------------------------------
+
+
+def run_case(case: Case, work: Work, reps: int) -> dict[str, Any]:
+    """Time one case; warm it up first so FFT plans and import costs are not timed."""
+    base: dict[str, Any] = {
+        "id": case.id,
+        "label": case.label,
+        "op": case.op,
         "reps": reps,
-        "detail": detail,
+        "status": "ok",
     }
+    if case.lands_with:
+        base["lands_with"] = case.lands_with
+    try:
+        detail, nbytes = case.run(work)
+    except CaseUnavailable as exc:
+        return {**base, "status": "skipped", "reason": str(exc), "ns_per_op": None}
+
+    timings: list[int] = []
+    for _ in range(max(1, reps)):
+        start = time.perf_counter_ns()
+        detail, nbytes = case.run(work)
+        timings.append(time.perf_counter_ns() - start)
+    median = float(statistics.median(timings))
+    ns = int(round(median))
+    row: dict[str, Any] = {
+        **base,
+        "detail": detail,
+        "ns_per_op": ns,
+        "ns_min": int(min(timings)),
+        "ns_max": int(max(timings)),
+        "ns_stdev": int(round(statistics.pstdev(timings))) if len(timings) > 1 else 0,
+        "bytes_per_op": int(nbytes),
+        "mb_per_s": round(nbytes / (ns * 1e-9) / 1e6, 1) if ns > 0 and nbytes else None,
+    }
+    return row
 
 
-def build_report(reps: int) -> dict[str, Any]:
-    cases = Cases()
+def build_report(reps: int = DEFAULT_REPS, only: Sequence[str] = ()) -> dict[str, Any]:
+    work = Work()
+    cases = select_cases(only)
     return {
+        "schema": SCHEMA,
         "meta": {
+            "seed": SEED,
+            "samplerate": SR,
+            "n_samples": N_SAMPLES,
+            "reps": max(1, reps),
             "python": sys.version.split()[0],
             "numpy": np.__version__,
             "platform": platform.platform(),
             "machine": platform.machine(),
-            "reps": reps,
+            "processor": platform.processor() or platform.machine(),
         },
-        "cases": {name: run_case(cases, name, reps) for name in CASES},
+        "cases": {c.id: run_case(c, work, reps) for c in cases},
     }
 
 
-def compare(report: dict[str, Any], baseline: dict[str, Any], tolerance: float) -> list[str]:
-    """Return 'label: current ms vs baseline ms (+x%)' for every case over tolerance."""
-    problems: list[str] = []
-    old = baseline.get("cases", {})
-    for name, case in report["cases"].items():
-        reference = old.get(name, {}).get("ms_median")
-        if reference is None:
-            problems.append(f"{case['label']}: no baseline entry (run --update-baseline)")
+def humanize_ns(ns: float) -> str:
+    """`1234` -> `1.234 us`; big enough for ms, small enough to read at a glance."""
+    for unit, scale in (("ns", 1), ("us", 1e3), ("ms", 1e6), ("s", 1e9)):
+        if ns < scale * 1e3 or unit == "s":
+            return f"{ns / scale:.3f} {unit}" if scale > 1 else f"{ns:.0f} ns"
+    return f"{ns:.0f} ns"  # pragma: no cover
+
+
+def format_table(report: dict[str, Any]) -> list[str]:
+    """A fixed-width table: one row per case, ns/op and MB/s."""
+    header = ("case", "ns/op", "ns/op (human)", "MB/s", "detail")
+    rows: list[list[str]] = [list(header)]
+    for case in report["cases"].values():
+        if case.get("status") != "ok":
+            rows.append([case["id"], "-", "-", "-", f"SKIPPED: {case.get('reason', '')}"])
             continue
-        change = case["ms_median"] / float(reference) - 1.0
-        if change > tolerance:
-            problems.append(
-                f"{case['label']}: {case['ms_median']:.2f} ms vs baseline {float(reference):.2f} ms "
-                f"({100 * change:+.0f} %, limit {100 * tolerance:.0f} %)"
-            )
-    return problems
+        mb = case.get("mb_per_s")
+        rows.append(
+            [
+                case["id"],
+                f"{case['ns_per_op']:,}",
+                humanize_ns(case["ns_per_op"]),
+                "-" if mb is None else f"{mb:,.1f}",
+                case.get("detail", ""),
+            ]
+        )
+    widths = [max(len(r[i]) for r in rows) for i in range(len(header))]
+    return ["  ".join(v.ljust(w) for v, w in zip(r, widths, strict=True)) for r in rows]
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="minirew benchmarks")
-    parser.add_argument("--reps", type=int, default=5)
+    parser = argparse.ArgumentParser(description="minirew benchmark harness")
+    parser.add_argument("--reps", type=int, default=DEFAULT_REPS, help="timed repetitions per case")
     parser.add_argument("--out", default="", help="write the JSON report here")
     parser.add_argument(
-        "--compare", action="store_true", help="fail on a regression vs the baseline"
+        "--case",
+        action="append",
+        dest="cases",
+        metavar="TERM",
+        help="only run cases whose id/label contains TERM (repeatable)",
     )
-    parser.add_argument(
-        "--update-baseline", action="store_true", help="store this run as the baseline"
-    )
-    parser.add_argument(
-        "--tolerance", type=float, default=0.5, help="allowed slowdown, e.g. 0.5 = 50 percent"
-    )
+    parser.add_argument("--list", action="store_true", help="list the case ids and exit")
+    parser.add_argument("--json", action="store_true", help="print the JSON report on stdout")
+    # Accepted so an old muscle memory gets a pointer instead of a bare argparse error.
+    parser.add_argument("--compare", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--update-baseline", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
-    report = build_report(max(1, int(args.reps)))
-    text = json.dumps(report, indent=2, sort_keys=True)
-    if args.out:
-        Path(args.out).write_text(text + "\n", encoding="utf-8")
-        print(f"wrote {args.out}")
-    if args.update_baseline:
-        BASELINE.write_text(text + "\n", encoding="utf-8")
-        print(f"baseline updated: {BASELINE}")
-    if args.compare:
-        if not BASELINE.is_file():
-            print(f"no baseline at {BASELINE}; run --update-baseline first", file=sys.stderr)
-            return 2
-        problems = compare(report, json.loads(BASELINE.read_text(encoding="utf-8")), args.tolerance)
-        if problems:
-            print("benchmark regression:", file=sys.stderr)
-            for line in problems:
-                print(f"  - {line}", file=sys.stderr)
-            return 1
-
-    rows = [
-        [
-            case["label"],
-            f"{case['ms_median']:.2f}",
-            f"{case['ms_min']:.2f}",
-            f"{case['ms_max']:.2f}",
-            case["detail"],
-        ]
-        for case in report["cases"].values()
-    ]
-    width = [
-        max(len(str(r[i])) for r in [*rows, h])
-        for i, h in enumerate(["case", "ms", "best", "worst", "detail"])
-    ]
-    print(
-        "  ".join(
-            h.ljust(w)
-            for h, w in zip(["case", "ms", "best", "worst", "detail"], width, strict=True)
+    if args.compare or args.update_baseline:
+        print(
+            "run_benchmarks.py no longer compares: use scripts/benchmark/compare.py\n"
+            "  make bench          -> run_benchmarks.py + compare.py --compare\n"
+            "  make bench-update   -> run_benchmarks.py + compare.py --update",
+            file=sys.stderr,
         )
-    )
-    for row in rows:
-        print("  ".join(str(v).ljust(w) for v, w in zip(row, width, strict=True)))
+        return 2
+
+    if args.list:
+        for case in CASES:
+            note = f"  [reserved: {case.lands_with}]" if case.lands_with else ""
+            print(f"{case.id:34s} {case.label}{note}")
+        return 0
+
+    report = build_report(reps=max(1, args.reps), only=args.cases or ())
+    if args.out:
+        Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", "utf-8")
+        print(f"wrote {args.out}")
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print("\n".join(format_table(report)))
+    skipped = [c for c in report["cases"].values() if c.get("status") != "ok"]
+    if skipped:
+        print(f"\n{len(skipped)} case(s) skipped (subject not in the tree yet); see compare.py")
     return 0
 
 

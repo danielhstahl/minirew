@@ -123,7 +123,8 @@ on, `--log-format json` makes them machine-readable.
 | `rigs/ht52.toml` | the reference rig (measurement-side only: devices, geometry, sweeps) |
 | `scripts/hw_smoke.py` | hardware smoke test for the UMIK-2 + Flex HT path (thin wrapper) |
 | `src/minirew/hardware_smoke.py` | the smoke checks themselves, so they are unit-tested |
-| `scripts/ci/`, `scripts/benchmark/` | CI entry points (lint, coverage + its floor guard, benchmarks) |
+| `scripts/ci/`, `scripts/benchmark/` | CI entry points (lint, coverage + its floor guard, benchmarks + its gate) |
+| `benchmarks/baseline.json` | the committed benchmark baseline (ns/op per case) that the benchmark job gates on |
 | `Makefile` | `lint` / `test` / `cov` / `bench` / `floor`, one line each around `scripts/ci/` |
 
 Each module's docstrings carry the measurement math and its REW-parity notes (see
@@ -142,8 +143,8 @@ make test                 # what the test job runs: pytest + coverage floor + sm
 make cov                  # same, with COV_FAIL_UNDER as the floor (default 85), writes coverage.xml
 make quick                # pytest without coverage and without the slow-marked numerics
 make floor                # print every declared coverage floor and whether the guard accepts it
-make bench                # benchmarks, failing on a regression vs the committed baseline
-make bench-update         # re-record the baseline on a new machine
+make bench                # benchmarks, failing on a >20% regression vs benchmarks/baseline.json
+make bench-update         # re-record the baseline on this machine, then commit the diff
 make install / make sync  # pip -e '.[dev]' / uv sync
 ```
 
@@ -155,8 +156,9 @@ scripts/ci/test.sh --no-lint    # ditto without the lint step (this is what the 
 scripts/ci/test.sh --no-cov --quick   # the fastest local loop; no coverage.xml, no gate
 scripts/ci/lint.sh              # ruff check + format check + mypy
 scripts/ci/check_coverage_floor.py    # the coverage floor guard, one verdict line
-scripts/ci/bench.sh --compare    # benchmarks against scripts/benchmark/baselines.json
-scripts/ci/bench.sh --update     # re-record the baseline on a new machine
+scripts/ci/bench.sh --compare    # benchmarks against the committed benchmarks/baseline.json
+scripts/ci/bench.sh --update     # re-record the baseline on this machine
+scripts/benchmark/run_benchmarks.py --list    # the case ids and what each one measures
 ```
 
 `scripts/ci/test.sh` is the whole test job in one file and always ends with exactly one
@@ -173,13 +175,13 @@ Tools are configured in `pyproject.toml` and nowhere else: ruff (lint **and**
 `--strict`, with `scipy`/`sounddevice` stub gaps ignored) and pytest/coverage
 (markers, `asyncio` mode, coverage source).
 
-`.github/workflows/ci.yml` runs those entry points on **every commit** (`push` to any
+`.github/workflows/` runs those entry points on **every commit** (`push` to any
 branch, plus `pull_request` and `workflow_dispatch`), and contains no logic of its own -
-every step is one call into `scripts/ci`. The jobs: **lint and types**;
+every step is one call into `scripts/ci`. `ci.yml` holds **lint and types** and
 **tests and coverage** on 3.11-3.13 (`scripts/ci/test.sh --no-lint`, artifact
 `coverage-py<version>/coverage.xml`, plus a Codecov upload when the `CODECOV_TOKEN` secret
-is set); and **benchmark** (fails on a large regression against the committed baseline).
-Every job installs with `uv sync --frozen` from the committed lock file, via
+is set); `benchmark.yml` holds the **benchmark** job (see below), so a timing regression is
+its own red X. Every job installs with `uv sync --frozen` from the committed lock file, via
 `actions/checkout@v4` + `actions/setup-python@v5` + `astral-sh/setup-uv@v5` - no ad-hoc
 system Python. No job needs audio hardware - `--backend fake` builds a room from the rig
 file itself, and `tests/conftest.py` hands every test the same fake:
@@ -191,6 +193,42 @@ file itself, and `tests/conftest.py` hands every test the same fake:
 | `loopback_rig`, `sim_backend`, `sim_backend_full` | the rigs those backends were built from |
 | `reference_config` | the built-in `AppConfig` (5.2, fake backend, house target curve) |
 | `temp_workspace` | an empty scratch directory |
+
+### What the benchmark job measures
+
+`scripts/benchmark/run_benchmarks.py` times the DSP hot paths on fixed-seed synthetic
+workloads - a 48 kHz / 256k-sample capture built from a log sweep, five fixed reflections
+and a seeded noise floor - so two runs differ by timing noise and nothing else. It is the
+same code the CLI runs; nothing is mocked and nothing reads a fixture from disk.
+
+| case id | one operation is |
+| --- | --- |
+| `sweep_generate_48k_256k` | render the 5 s log sweep (256,800 samples) |
+| `fft_deconvolve_48k_256k` | the rfft-domain deconvolution of a 262,144-sample capture |
+| `ir_measure_48k_256k` | clip check + alignment + deconvolution + window |
+| `transfer_function_48k_256k` | IR -> magnitude/phase grid |
+| `smooth_sixth_octave`, `smooth_third_octave` | one 1/6- and 1/3-octave smoothing pass |
+| `spl_c_weighting_48k_256k`, `spl_reading_48k_256k` | the C-weighting FIR, one full SPL reading |
+| `merge_4_positions` | align + complex-average four responses |
+| `measure_channel_end_to_end` | play, capture, IR, transfer, SPL for one channel (fake backend) |
+| `peq_optimiser_iteration` | reserved: `skipped` until the PEQ optimiser (mini-lu3.3) lands |
+| `flex_xml_parse_write_per_config` | reserved: `skipped` until the Flex HT XML codec (mini-yyl.2/.4) lands |
+
+Every case reports **ns/op** (the median of `--reps`, after one untimed warm-up) and
+**MB/s** under a **stable case id**, which is what keeps a baseline recorded today
+comparable next month on a different machine. A reserved case is recorded as `skipped`
+with the ticket that fills it in, so the id and the slot in the baseline exist before the
+code does.
+
+`scripts/benchmark/compare.py` is the gate: it diffs a report against the committed
+`benchmarks/baseline.json`, prints the per-case table (and appends it to
+`$GITHUB_STEP_SUMMARY` under Actions), exits **1** on any case more than **20 %** slower
+than the baseline and **2** when the harness and the baseline disagree about which cases
+exist. It rewrites the baseline only when told to (`--update`, i.e. `make bench-update`),
+so benchmarks get re-baselined explicitly and the diff shows a human did it.
+`.github/workflows/benchmark.yml` runs both through `scripts/ci/bench.sh --compare` on
+every commit and uploads `benchmarks/last.json` as an artifact; `tests/test_benchmarks.py`
+pins the case ids, the 20 % gate and the existence of the committed baseline.
 
 ### What `minirew smoke` checks
 

@@ -18,3 +18,7 @@ runs/
 .venv/
 __pycache__/
 *.pyc
+
+# benchmark run artefacts: the baseline is committed, the last run is not
+benchmarks/last.json
+benchmarks/last-partial.json

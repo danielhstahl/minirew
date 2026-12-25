@@ -56,10 +56,10 @@ cov: ## pytest with coverage, gated at COV_FAIL_UNDER (default 85)
 floor: ## show every declared coverage floor and whether the guard accepts them
 	$(PYTHON) scripts/ci/check_coverage_floor.py --print
 
-bench: ## benchmarks, failing on a regression vs the committed baseline
+bench: ## benchmarks, failing on a >20% regression vs benchmarks/baseline.json
 	bash scripts/ci/bench.sh $(BENCH_ARGS)
 
-bench-update: ## re-record scripts/benchmark/baselines.json on this machine
+bench-update: ## re-record benchmarks/baseline.json on this machine (then commit it)
 	bash scripts/ci/bench.sh --update
 
 smoke: ## hardware smoke self-test against the fake backend
@@ -74,5 +74,5 @@ clean: ## remove caches, coverage output and run directories
 help-ci: ## show which CI job runs which target
 	@echo "lint      -> make lint          (ruff check, ruff format --check, mypy src)"
 	@echo "test      -> make test          (uv sync, floor guard, pytest --cov at $(COV_FAIL_UNDER)% + smoke)"
-	@echo "benchmark -> make bench         (scripts/benchmark/run_benchmarks.py --compare)"
+	@echo "benchmark -> make bench         (scripts/benchmark/run_benchmarks.py + compare.py, .github/workflows/benchmark.yml)"
 	@echo "(guard)   -> make floor         (scripts/ci/check_coverage_floor.py)"

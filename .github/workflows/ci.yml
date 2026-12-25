@@ -96,24 +96,5 @@ jobs:
           flags: unittests
           fail_ci_if_error: false
 
-  benchmark:
-    name: Benchmark
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-      # Installs with uv, then fails on a regression against scripts/benchmark/baselines.json.
-      - name: Run benchmarks and compare with the stored baseline
-        run: bash scripts/ci/bench.sh --compare
-      - name: Upload timings
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: benchmark-${{ github.sha }}
-          path: scripts/benchmark/last.json
-          if-no-files-found: warn
+  # The benchmark job is a separate workflow: see .github/workflows/benchmark.yml.  It runs
+  # on the same triggers, so "every commit" still means lint + tests + coverage + benchmarks.
