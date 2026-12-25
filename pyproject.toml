@@ -26,6 +26,7 @@ classifiers = [
 #   pyyaml           YAML config files (TOML is stdlib tomllib)
 #   fastapi/uvicorn  the control API that `minirew serve` will host
 #   click            the option parser for the API-side helper commands
+#   matplotlib       the report's plots (Agg only - headless, no display, no JS build step)
 dependencies = [
     "numpy>=1.26",
     "scipy>=1.11",
@@ -33,6 +34,7 @@ dependencies = [
     "pydantic>=2.7",
     "pyyaml>=6",
     "click>=8.1",
+    "matplotlib>=3.8",
     "fastapi>=0.110",
     "uvicorn>=0.27",
 ]

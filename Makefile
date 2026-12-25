@@ -20,7 +20,8 @@ UV ?= uv
 
 .DEFAULT_GOAL := help
 .PHONY: help install sync lint lint-fix format type test quick cov floor bench bench-update \
-        smoke ci hooks fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots clean help-ci
+        smoke ci hooks fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots \
+        optimize-check report-goldens clean help-ci
 
 help: ## show these targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -90,6 +91,12 @@ spike: ## re-derive every numeric claim in docs/minidsp-xml.md (float32, bypass,
 snapshots: ## re-record the `xml inspect|diff|validate` tables under tests/golden/minidsp/
 	$(PYTHON) scripts/dev/minidsp_snapshots.py
 
+optimize-check: ## optimiser end to end on the fake backend: measure, plan, four artefacts, check
+	bash scripts/ci/optimize_check.sh
+
+report-goldens: ## re-record the plan/report goldens under tests/golden/report/ (read the diff!)
+	$(PYTHON) scripts/dev/report_goldens.py
+
 clean: ## remove caches, coverage output and run directories
 	rm -rf .pytest_cache .ruff_cache .coverage coverage.xml coverage.cobertura.xml \
 		smoke-report.json smoke.json runs dist build src/*.egg-info
@@ -104,5 +111,7 @@ help-ci: ## show which CI job runs which target
 	@echo "(docs)    -> make addrmap       (scripts/dev/minidsp_addrmap.py: Flex HT word map -> data/)"
 	@echo "(docs)    -> make spike         (scripts/dev/minidsp_spike.py: the Flex HT XML proofs)"
 	@echo "(snap)    -> make snapshots     (scripts/dev/minidsp_snapshots.py: the xml CLI tables)"
+	@echo "(plan)    -> make optimize-check (scripts/ci/optimize_check.sh: the CI plan check, mini-lu3.6)"
+	@echo "(goldens) -> make report-goldens (scripts/dev/report_goldens.py: the plan/report goldens)"
 	@echo "ci        -> make ci            (scripts/ci/run_all.sh: ci.yml + benchmark.yml, through act-mcp)"
 	@echo "hooks     -> make hooks         (post-commit hook that runs make ci; docs/ci.md)"

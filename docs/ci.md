@@ -183,6 +183,12 @@ make test          # scripts/ci/test.sh --no-lint: floor guard, pytest --cov at 
 make bench         # scripts/ci/bench.sh --compare against benchmarks/baseline.json
 ```
 
+The test job runs one more script after `test.sh`, and it is the only step in either workflow
+that exercises the installed console script rather than the library: `make optimize-check`
+(`scripts/ci/optimize_check.sh`) measures a synthetic room on the fake backend, writes the
+optimiser's four artefacts and finishes with `minirew report --check`. See
+[`docs/optimizer-report.md`](optimizer-report.md) §6.
+
 The same `--workflow` idea reaches act itself: `act push --workflow
 .github/workflows/benchmark.yml`, or `-j benchmark` for a single job.
 

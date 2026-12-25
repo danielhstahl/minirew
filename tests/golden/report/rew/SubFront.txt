@@ -1,0 +1,10 @@
+REW Filter Settings File
+Format version: 1.0
+Created: 2026-12-25T10:00:00+00:00
+Source: minirew-optimizer-plan/1
+Channel: SubFront
+Output: 6
+Number of Filters: 1
+
+Filter number, Freq Hz, Gain dB, Q
+1, 58.520000, -2.530000, 3.758000

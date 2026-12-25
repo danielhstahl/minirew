@@ -8,9 +8,12 @@ tests each number is pinned by - is in the engine's own file.
 | --- | --- | --- |
 | `peq.py` (`mini-lu3.3`) | the peaking biquads that turn one measured curve into a target, inside the device's and this project's limits | [`docs/optimizer-peq.md`](optimizer-peq.md) |
 | `multisub.py` (`mini-lu3.5`) | a sub pair's relative gain and relative delay, then the PEQ of the merged pair | [`docs/optimizer-multisub.md`](optimizer-multisub.md) |
+| `report.py` (`mini-lu3.6`) | nothing - it assembles: the session's plan as `plan.json`, the markdown/HTML report, the REW text, the plots and the Flex HT preset, plus the check CI runs | [`docs/optimizer-report.md`](optimizer-report.md) |
 
 They meet in the middle: `consolidate_subs` decides the sub pair's timing and balance, then
-hands the merged curve to `fit_peq` under a `HeadroomRule`.
+hands the merged curve to `fit_peq` under a `HeadroomRule`. What comes out of all of them is
+a plan - [`docs/optimizer-report.md`](optimizer-report.md) is what a plan contains, how it is
+made reproducible, and what `minirew optimize` and `minirew report --check` do with it.
 
 ---
 

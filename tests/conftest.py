@@ -23,7 +23,7 @@ import pytest
 from minirew.audio_io import FakeBackend
 from minirew.config import AppConfig
 from minirew.fake import fake_backend_for
-from minirew.rig import Rig, reference_positions, reference_rig
+from minirew.rig import ChannelSpec, MicPosition, Rig, reference_positions, reference_rig
 from minirew.signals import SweepSpec, make_log_sweep, sweep_start_index
 from minirew.util import SOUND_SPEED_M_S, seconds_to_samples
 
@@ -191,3 +191,160 @@ __all__ = [
     "play_impulse",
     "tone",
 ]
+
+
+# ---------------------------------------------------------------------------------
+# The optimiser's fixture session (ticket mini-lu3.6)
+#
+# `minirew optimize` and `minirew report` need a *session*: a run directory with
+# measurements in it.  This is the smallest one that exercises every part of the plan -
+# a satellite (so a crossover band-edge and a PEQ fit), a sub pair (so the multi-sub
+# consolidation and its joint PEQ) and two seats (so the seat-to-seat term is real).
+# It is measured once per test session: the fake backend is deterministic, so the
+# numbers are a constant, and the goldens under tests/golden/report/ are allowed to be
+# byte-compared.
+# ---------------------------------------------------------------------------------
+
+
+#: Fixed stamp for the golden plan: the only volatile field in a plan is its own timestamp.
+#: The vendored reference preset (``mini-me4.5``): a real Flex HT save, which is what a
+#: Flex HT preset has to be written onto - see ``docs/optimizer-report.md`` §4.
+VENDOR_PRESET = Path(__file__).resolve().parent / "fixtures" / "minidsp" / "Flex HTx-settings-2.xml"
+REPORT_STAMP = "2026-12-25T10:00:00+00:00"
+
+
+def write_report_rig(directory: Path) -> Path:
+    """The fixture rig as a JSON file, for the tests that drive the CLI (``--rig`` reads JSON/TOML).
+
+    Deliberately a file and not ``report_rig`` dumped: a rig that arrives over the CLI is parsed
+    by ``Rig.from_mapping``, so this is the one place the two paths meet in a test.
+    """
+    import json
+
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "report-rig.json"
+    path.write_text(
+        json.dumps(
+            {
+                "name": "report-fixture",
+                "ir_length_s": 0.3,
+                "smoothing": ["1/6"],
+                "channels": [
+                    {
+                        "name": "L",
+                        "output": 1,
+                        "kind": "satellite",
+                        "group": "mains",
+                        "spl_target_db": 75.0,
+                        "position_m": [-1.5, 2.6, 0.9],
+                        "sweep": {"fstart": 100.0, "fend": 8000.0, "duration_s": 1.0},
+                    },
+                    {
+                        "name": "SubFront",
+                        "output": 6,
+                        "kind": "sub",
+                        "group": "subs",
+                        "spl_target_db": 78.0,
+                        "position_m": [-2.2, 3.0, 0.0],
+                        "sweep": {"fstart": 20.0, "fend": 100.0, "duration_s": 1.0},
+                    },
+                    {
+                        "name": "SubBack",
+                        "output": 7,
+                        "kind": "sub",
+                        "group": "subs",
+                        "spl_target_db": 78.0,
+                        "position_m": [2.7, -2.4, 0.0],
+                        "sweep": {"fstart": 20.0, "fend": 100.0, "duration_s": 1.0},
+                    },
+                ],
+                "positions": [
+                    {"name": "mlp", "xyz_m": [0.0, 0.0, 1.0]},
+                    {"name": "seat-2", "xyz_m": [0.6, 0.2, 1.0]},
+                ],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.fixture(scope="session")
+def report_rig() -> Rig:
+    """One satellite and two subwoofers, short sweeps, two listening positions."""
+    main = SweepSpec(
+        fstart=100.0, fend=8_000.0, duration_s=1.0, level_dbfs=-18.0, trailing_silence_s=0.2
+    )
+    sub = SweepSpec(
+        fstart=20.0, fend=100.0, duration_s=1.0, level_dbfs=-18.0, trailing_silence_s=0.2
+    )
+    channels = [
+        ChannelSpec(
+            name="L",
+            output=1,
+            kind="satellite",
+            group="mains",
+            spl_target_db=75.0,
+            position_m=(-1.5, 2.6, 0.9),
+            sweep=main,
+        ),
+        ChannelSpec(
+            name="SubFront",
+            output=6,
+            kind="sub",
+            group="subs",
+            spl_target_db=78.0,
+            position_m=(-2.2, 3.0, 0.0),
+            sweep=sub,
+        ),
+        ChannelSpec(
+            name="SubBack",
+            output=7,
+            kind="sub",
+            group="subs",
+            spl_target_db=78.0,
+            position_m=(2.7, -2.4, 0.0),
+            sweep=sub,
+        ),
+    ]
+    positions = [
+        MicPosition(name="mlp", xyz_m=(0.0, 0.0, 1.0)),
+        MicPosition(name="seat-2", xyz_m=(0.6, 0.2, 1.0)),
+    ]
+    return Rig(
+        name="report-fixture",
+        channels=channels,
+        positions=positions,
+        ir_length_s=0.3,
+        smoothing=("1/6",),
+    )
+
+
+@pytest.fixture(scope="session")
+def fixture_session(tmp_path_factory: pytest.TempPathFactory, report_rig: Rig) -> Path:
+    """A measured, hardware-free session directory: the input every report test reads."""
+    from minirew.session import run_measurement
+
+    root = tmp_path_factory.mktemp("report-session")
+    report = run_measurement(report_rig, "fake", root=root, run_id="fixture")
+    assert report.ok, f"the fixture session did not measure cleanly: {report.counts}"
+    return report.root
+
+
+@pytest.fixture(scope="session")
+def report_plan(fixture_session: Path):
+    """The fixture session's plan, built once with the golden stamp."""
+    from minirew.report import plan_from_session
+
+    return plan_from_session(fixture_session, stamp=REPORT_STAMP)
+
+
+@pytest.fixture(scope="session")
+def report_artifacts(fixture_session: Path, tmp_path_factory: pytest.TempPathFactory):
+    """The four artefacts, written once (with the vendored preset as the template)."""
+    from minirew.report import plan_from_session, write_artifacts
+
+    out = tmp_path_factory.mktemp("report-out")
+    plan = plan_from_session(fixture_session, stamp=REPORT_STAMP)
+    return write_artifacts(plan, out, template=VENDOR_PRESET)

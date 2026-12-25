@@ -154,7 +154,9 @@ is `00000000` in every preset anyone has read, so the writer preserves them.
 | `devices`, `measure`, `summary`, `trims`, `delays`, `merge`, `identify`, `smoke`, `rig`, `config`, `version` | implemented |
 | `xml write` | implemented: a template preset + a TOML plan in, a complete Flex HT preset out (§ [docs/minidsp-xml.md §14](docs/minidsp-xml.md)) |
 | `xml inspect`, `xml diff`, `xml validate` | implemented: read a preset as a table, diff two of them, check one against the format and the device limits (§ [docs/minidsp-xml.md §15](docs/minidsp-xml.md)) |
-| `serve`, `optimize`, `report` | scaffolded stubs: they parse their final option set, print a `not_implemented` JSON error and exit **4** |
+| `optimize` | implemented: a measurement session in, `plan.json` + `report.md`/`report.html` + REW PEQ text + (with `--template`) the Flex HT preset out, headless; `make optimize-check` runs it end to end (§ [docs/optimizer-report.md](docs/optimizer-report.md)) |
+| `report` | implemented: re-render a stored plan's report (`--plan`), or validate a directory of artefacts with `--check DIR` and a non-zero exit (§ [docs/optimizer-report.md](docs/optimizer-report.md) §6) |
+| `serve` | scaffolded stub: it parses its final option set, prints a `not_implemented` JSON error and exits **4** |
 
 ```console
 $ minirew xml write --template "tests/fixtures/minidsp/Flex HTx-settings-2.xml" \
@@ -264,13 +266,34 @@ $ minirew -c configs/minirew.example.toml xml validate preset.xml --json | jq '.
 ```
 
 ```console
-$ minirew optimize --run-id demo
+$ minirew optimize --session runs/demo --template "Flex HTx-settings-2.xml" --out plan-demo
+ out  channel   class      trim dB  delay ms  samples    crossover              PEQ  RMS bef  RMS aft
+  1   L         satellite     +2.0    12.000      576    LRHPF_4/LRLPF_4 100 Hz   3    4.32    3.90
+  6   SubFront  subwoofer     +2.0    14.583      700    LRHPF_4/LRLPF_4 100 Hz   1    1.55    1.27
+  7   SubBack   subwoofer     +2.0    17.290      830    LRHPF_4/LRLPF_4 100 Hz   1    1.55    1.27
+
+plan-demo: plan.json, report.md, report.html, flex-ht XML
+3 REW file(s), 3 plot(s)
+```
+
+```console
+$ minirew report --check plan-demo            # what CI runs: exit 1 with a named failure
+plan-demo: PASS
+result  check        detail
+PASS    plan.json    schema minirew-optimizer-plan/1, 3 channels, 28 input hashes
+...
+```
+
+The one remaining stub, so the web front end can be written against it today:
+
+```console
+$ minirew serve --run-id demo
 {
   "error": "not_implemented",
-  "command": "minirew optimize",
-  "message": "minirew optimize is scaffolded but not implemented yet: it will generate the Flex HT biquads for a run against the target curve",
+  "command": "minirew serve",
+  "message": "minirew serve is scaffolded but not implemented yet: it will run the FastAPI control API (uvicorn) over the run store",
   "exit_code": 4,
-  "options": { "root": "runs", "run_id": "demo" }
+  "options": { "root": "runs" }
 }
 ```
 
@@ -330,7 +353,8 @@ the recorded rig's delays are reproduced to 0.1 ms by the tests
 | `src/minirew/minidsp/config_write.py` | the writer: a plan (TOML: per-output trim, delay, PEQ list, crossover) applied to a template preset, with the clamps, the refusals and the loadable check behind `minirew xml write` |
 | `src/minirew/minidsp/inspection.py` | the reader's three everyday faces: `inspect` (gains, delays, live PEQs, crossovers), `diff` (per-output delta by value, not bytes) and `validate` (schema + device limits with a name/addr/line per finding) |
 | `src/minirew/logging.py` | process logging: one handler, level from CLI/env, `text` or one-JSON-object-per-line |
-| `src/minirew/cli.py` | the `minirew` console script, including the `serve`/`optimize`/`report` stubs and `xml write|inspect|diff|validate` |
+| `src/minirew/cli.py` | the `minirew` console script, including the `serve` stub and `xml write|inspect|diff|validate` |
+| `src/minirew/report.py`, `src/minirew/plots.py` | the optimiser's output: `plan.json`, the markdown/HTML report, the REW PEQ text codec, the figures and `report --check` (§ [docs/optimizer-report.md](docs/optimizer-report.md)) |
 | `configs/minirew.example.toml` | the documented config file (kept in sync by a test) |
 | `rigs/ht52.toml` | the reference rig (measurement-side only: devices, geometry, sweeps) |
 | `scripts/hw_smoke.py` | hardware smoke test for the UMIK-2 + Flex HT path (thin wrapper) |
@@ -347,6 +371,7 @@ the recorded rig's delays are reproduced to 0.1 ms by the tests
 | `docs/bass-management.md` | the bass-management contract: where each corner comes from, the LR4 complementary-sum maths, the bass bus and its mixer cells, the LFE against the BM gain, the bus level bounds, and what each check verdict costs |
 | `docs/optimizer.md` | the optimizer index: which engine decides what, and the short form of the multi-sub objective, bounds, runtime and head-room rule (with the `#multi-sub` anchor) |
 | `docs/optimizer-multisub.md` | the dual-sub consolidation contract (MSO-lite): what "behaves as one sub" is scored as, the three objective terms and their weights, the +/-20 ms / +/-12 dB bounds and what the search costs, the head-room rule the joint PEQ fits under, and the recorded rig's 11.78 ms / 4.21 dB reproduced from a fixture |
+| `docs/optimizer-report.md` | what a plan is: `plan.json` block by block, the four artefacts and the REW text, how a stamped plan is byte-reproducible, what the goldens pin and with what tolerance, and the `report --check` contract CI runs |
 | `docs/optimizer-peq.md` | the PEQ-fitter contract: the response model (the device's own), the objective and its weights, the limits and the null rule, the search and its fallbacks, and the headroom accounting |
 | `docs/adr/` | architecture decision records; 0001 records how the Flex HT XML was interpreted, 0002 how a plan becomes a preset (clamps, refusals, timestamps) |
 | `data/minidsp_addr_map.json` | the generated Flex HT word map: 29 name families, address formulas, units, write policies and the evidence line for each |

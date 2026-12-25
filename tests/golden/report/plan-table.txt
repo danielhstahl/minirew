@@ -1,0 +1,5 @@
+out  channel   class      trim dB  delay ms  samples                                          crossover  PEQ  RMS before  RMS after
+---  --------  ---------  -------  --------  -------  -------------------------------------------------  ---  ----------  ---------
+1    L         satellite     +2.0    12.000      576  LRHPF_4/LRLPF_4 at 100 Hz, bass management -10 dB  3    4.32             3.90
+6    SubFront  subwoofer     +2.0    14.583      700  LRHPF_4/LRLPF_4 at 100 Hz, bass management -10 dB  1    1.55             1.27
+7    SubBack   subwoofer     +2.0    17.290      830  LRHPF_4/LRLPF_4 at 100 Hz, bass management -10 dB  1    1.55             1.27

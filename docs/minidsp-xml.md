@@ -636,13 +636,22 @@ print(report.summary())        # 24 elements written, 5 warnings, stamps
 report.config.channel(7).active_peq          # the model was updated too, not just the bytes
 ```
 
-A plan is TOML, in the shape `minirew optimize` will emit once it exists (`mini-lu3.3`): a `[bass_management]`
+A plan is TOML, in the shape `minirew optimize` derives and publishes (§8.1): a `[bass_management]`
 block plus one `[[channel]]` table per output — output number, `gain_db`, `delay_ms`, a `[[channel.peq]]`
 list of `freq_hz`/`q`/`gain_db`, and either a `crossover_hz` (which means "the LR4 pair, both slots,
 as every reference preset holds it") or an explicit `[[channel.crossover]]` list for anything the
 short form cannot say (park one slot of the pair, write into the output's own `BPF_*` pair, and so
 on). `tests/golden/minidsp/plan.toml` is a full worked example, and the golden next to it is its
 byte-for-byte output.
+
+### 8.1 Where a plan comes from
+
+`minirew optimize` (`mini-lu3.6`) writes that mapping for you: `plan.json`'s `write_plan`
+block *is* the table above - same keys, same numbers - and `--template` hands it straight to
+`write_plan` to produce `flex-ht-settings.xml` in the same step
+([`docs/optimizer-report.md`](optimizer-report.md) §2, §4). `minirew xml write --plan plan.toml`
+remains the hand-written route, and the two are interchangeable because the mapping is the
+contract; `tests/golden/minidsp/plan.toml` is still the worked example of it.
 
 The bass-management half of that plan is no longer hand-written: [`minirew/bassmgmt.py`](../src/minirew/bassmgmt.py)
 (`mini-lu3.4`) derives the LR4 pair per output, the `BM_DGain` values and the per-channel corners from

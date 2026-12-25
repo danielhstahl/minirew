@@ -2,11 +2,11 @@
 
 Three things are pinned here, because every later ticket hangs off them:
 
-* ``minirew --help`` lists every documented subcommand, and the three scaffold stubs
-  (``serve``, ``optimize``, ``report``) each print a parseable ``not_implemented`` JSON
-  error and exit ``4`` - no traceback, no half-written file.  (``xml`` was the fourth and
-  is implemented since ``mini-yyl.4``: ``minirew xml write``; ``tests/test_minidsp_config_write.py``
-  covers what it does instead.)
+* ``minirew --help`` lists every documented subcommand, and the scaffold stubs still print a
+  parseable ``not_implemented`` JSON error and exit ``4`` - no traceback, no half-written file.
+  Only ``serve`` is left: ``report`` is the optimiser report since ``mini-lu3.6``
+  (``tests/test_report_cli.py``), ``xml`` writes presets since ``mini-yyl.4``
+  (``tests/test_minidsp_config_write.py``), and ``measure`` has worked from the start.
 * the installed package exposes the console script and the modules the epic promises
   (``cli``, ``config``, ``logging``), and ``pyproject.toml`` declares the dependencies
   and dev tools the CI jobs and the ``Makefile`` targets use;
@@ -36,7 +36,7 @@ from minirew.rig import Rig
 from minirew.util import SOUND_SPEED_M_S
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-STUBS = ("serve", "optimize", "report")
+STUBS = ("serve",)
 
 
 def run_cli(*argv: str, capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
@@ -88,6 +88,11 @@ class TestScaffoldStubs:
         names = subcommand_names()
         for command in STUBS:
             assert command in names
+
+    def test_optimize_is_implemented_and_is_no_longer_a_stub(self) -> None:
+        """``optimize`` graduated in ``mini-lu3.6``: it plans, and refuses instead of stubbing."""
+        assert "optimize" not in STUB_COMMANDS
+        assert "optimize" in subcommand_names()
 
     def test_xml_is_implemented_and_is_no_longer_a_stub(self) -> None:
         """The fourth stub graduated: ``xml`` writes presets now (mini-yyl.4)."""

@@ -1,11 +1,11 @@
-"""``minirew`` command line: measure, summarise, solve trims, identify, smoke test.
+"""``minirew`` command line: measure, summarise, solve trims, identify, optimise, report.
 
 The CLI is a thin, testable layer over the library: every subcommand calls one
 function and prints either a table (for humans) or JSON (for the HTTP layer and for
 scripts).  ``--backend fake`` makes every subcommand runnable with no hardware,
 which is exactly what CI needs.
 
-Three families of subcommands live here:
+Four families of subcommands live here:
 
 * the implemented measurement commands - ``devices``, ``measure``, ``summary``,
   ``trims``, ``delays``, ``merge``, ``identify``, ``smoke``, ``rig``, ``config``,
@@ -17,10 +17,14 @@ Three families of subcommands live here:
   table between two of them (exit ``1`` when a value moved), and ``validate`` runs the schema
   and device-limit checks with a non-zero exit and a line/addr pointer per finding
   (``minirew.minidsp.inspection``);
-* the scaffold stubs - ``serve``, ``optimize``, ``report`` - which parse their future
-  options, print a ``not_implemented`` JSON error and exit
-  :data:`NOT_IMPLEMENTED_EXIT`, so scripts and the web front end can be written
-  against the final command surface today.
+* ``optimize`` and ``report``, the optimiser's output (``minirew.report``, ``mini-lu3.6``):
+  ``optimize`` turns a measurement session into ``plan.json`` plus the markdown/HTML report,
+  the REW PEQ text and - given a template preset - the Flex HT XML, fully headless;
+  ``report`` re-renders those from a stored plan or validates a directory of them
+  (``--check``), which is the step CI runs;
+* the scaffold stub - ``serve`` - which parses its future options, prints a
+  ``not_implemented`` JSON error and exits :data:`NOT_IMPLEMENTED_EXIT`, so the web front end
+  can be written against the final command surface today.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ import os
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from . import __version__
@@ -51,6 +56,15 @@ from .minidsp.inspection import (
     inspect_file,
     validate_file,
 )
+from .report import (
+    ARTIFACT_NAMES,
+    OptimizerPlan,
+    plan_from_session,
+    plan_summary,
+    plan_table,
+    validate_artifacts,
+    write_artifacts,
+)
 from .rig import Rig, reference_rig
 from .session import Job, MeasurementSession, MeasurementStore
 from .signals import describe_sweep
@@ -64,10 +78,11 @@ NOT_IMPLEMENTED_EXIT = 4
 DEFAULT_IGNORE_TEXT = ", ".join(DEFAULT_IGNORE)
 
 #: Scaffold stubs and the promise each one makes (kept in sync with the epic).
+#:
+#: ``report`` and ``xml`` graduated (``mini-lu3.6`` and ``mini-yyl.4``); ``optimize`` joined
+#: them here - it plans now. What is left is the web front end.
 STUB_COMMANDS: dict[str, str] = {
     "serve": "it will run the FastAPI control API (uvicorn) over the run store",
-    "optimize": "it will generate the Flex HT biquads for a run against the target curve",
-    "report": "it will render the per-run HTML/PDF report",
 }
 
 
@@ -596,7 +611,170 @@ def cmd_xml_validate(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------------
-# Scaffold stubs (serve / optimize / report)
+# optimize / report: the plan and its four artefacts (mini-lu3.6)
+# ---------------------------------------------------------------------------------
+
+
+def _session_dir(args: argparse.Namespace) -> Path:
+    """Where the plan is built from: ``--session DIR``, or ``--root``/``--run-id``.
+
+    The ticket's spelling is ``--session DIR`` and it is kept: one flag, one directory, no
+    guessing.  ``--root``/``--run-id`` stay working because that is how every other run
+    subcommand names a run, and a flag that used to parse must not start failing.
+    """
+    session = getattr(args, "session", None)
+    if session:
+        return Path(session)
+    run_id = getattr(args, "run_id", None)
+    if not run_id:
+        raise ConfigError("needs a session: --session <run directory> (or --root and --run-id)")
+    return Path(getattr(args, "root", "runs")) / str(run_id)
+
+
+def _plan_out(args: argparse.Namespace, session: Path) -> Path:
+    """Where the artefacts go: ``--out``, else ``plan-<run>`` next to the current directory.
+
+    Deliberately not inside the session directory: the plan hashes every file in the session
+    it was built from, and an artefact living there would change the fingerprint of its own
+    inputs on the next run.
+    """
+    if getattr(args, "out", None):
+        return Path(args.out)
+    return Path(f"plan-{session.name}")
+
+
+def _config_with_overrides(args: argparse.Namespace) -> AppConfig:
+    """The config file, with the command-line overrides the optimiser exposes.
+
+    ``--target`` and ``--max-filters`` are overrides of ``[target]``/``[optimizer]``, not new
+    state: everything else (headroom, cut-only, the null rule, the crossover corners) comes
+    from the file so a plan is reproducible from the config that is committed, not from the
+    shell history that typed the command.
+    """
+    config = load_config(args.config) if getattr(args, "config", None) else AppConfig()
+    target = getattr(args, "target", None)
+    if target:
+        path = Path(target)
+        update = {"kind": "file", "path": str(path)} if path.is_file() else {"kind": str(target)}
+        config = config.model_copy(update={"target": config.target.model_copy(update=update)})
+    max_filters = getattr(args, "max_filters", None)
+    if max_filters:
+        config = config.model_copy(
+            update={
+                "optimizer": config.optimizer.model_copy(
+                    update={"max_filters_per_output": int(max_filters)}
+                )
+            }
+        )
+    return config
+
+
+def cmd_optimize(args: argparse.Namespace) -> int:
+    """``minirew optimize``: session in, plan + report + REW text + preset out.
+
+    Fully headless (the ticket's acceptance line): the session is read from disk, the report
+    is rendered on matplotlib's Agg backend and nothing asks for a terminal.  Refusals are
+    :class:`~minirew.errors.MinirewError` values and ``main`` turns them into one line on
+    stderr with exit 2 - which includes a plan whose preset would clip, because
+    ``config_write`` gets the last word.
+    """
+    config = _config_with_overrides(args)
+    session = _session_dir(args)
+    stamp = _plan_stamp(args.stamp)
+    plan = plan_from_session(
+        session,
+        config=config,
+        smoothing=args.smoothing,
+        position=args.position,
+        channels=args.channels,
+        with_multisub=not args.no_multisub,
+        stamp=stamp,
+    )
+    if args.dry_run:
+        payload = {
+            "dry_run": True,
+            "session": plan.session.get("dir"),
+            "out": str(_plan_out(args, session)),
+            "totals": plan.compute_totals(),
+            "warnings": list(plan.warnings),
+        }
+        return _emit(
+            payload, args.json, f"{plan_table(plan)}\n\n{plan_summary(plan, with_wall_clock=True)}"
+        )
+    out = _plan_out(args, session)
+    artifacts = write_artifacts(
+        plan,
+        out,
+        template=args.template,
+        plots=not args.no_plots,
+        config=config,
+    )
+    payload = artifacts.to_json_dict()
+    payload["schema"] = plan.schema
+    payload["generated_at"] = plan.generated_at
+    payload["totals"] = plan.compute_totals()
+    payload["warnings"] = list(plan.warnings)
+    payload["channels"] = list(plan.channel_names)
+    # The wall clock, for the operator only: the plan document itself does not carry it.
+    payload["fit_ms"] = plan.fit_wall_clock
+    text = (
+        f"{plan_table(plan)}\n\n{plan_summary(plan, with_wall_clock=True)}\n\n{artifacts.summary()}"
+    )
+    if plan.warnings:
+        text += "\n\nwarnings:\n" + "\n".join(f"  - {warning}" for warning in plan.warnings)
+    return _emit(payload, args.json, text)
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    """``minirew report``: re-render the human artefacts, or check what is already written.
+
+    Two modes, because there are two moments: right after a fit (build the plan and render
+    it) and any time afterwards (``--plan`` reads a ``plan.json`` and renders the same
+    report again, with no refit, so a report re-issued next month says what it said then).
+    ``--check DIR`` writes nothing and validates a directory instead - the step CI runs.
+    """
+    config = _config_with_overrides(args)
+    if args.check:
+        report = validate_artifacts(args.check, config=config)
+        return _emit_as(report.to_json_dict(), args.json, report.text(), report.exit_code)
+    if args.plan:
+        source = Path(args.plan)
+        plan_path = source / ARTIFACT_NAMES["plan"] if source.is_dir() else source
+        plan = OptimizerPlan.load(plan_path)
+        session_dir = Path(plan.session.get("dir", plan_path.parent))
+    else:
+        session_dir = _session_dir(args)
+        plan = plan_from_session(
+            session_dir,
+            config=config,
+            smoothing=args.smoothing,
+            position=args.position,
+            channels=args.channels,
+            stamp=_plan_stamp(args.stamp),
+        )
+    out = _plan_out(args, session_dir)
+    formats = {"md": ("md",), "markdown": ("md",), "html": ("html",), "both": ("md", "html")}[
+        args.format
+    ]
+    artifacts = write_artifacts(
+        plan,
+        out,
+        template=args.template,
+        plots=not args.no_plots,
+        formats=formats,
+        config=config,
+    )
+    payload = artifacts.to_json_dict()
+    payload["schema"] = plan.schema
+    payload["totals"] = plan.compute_totals()
+    payload["generated_at"] = plan.generated_at
+    payload["channels"] = list(plan.channel_names)
+    text = f"{plan_table(plan)}\n\n{artifacts.summary()}"
+    return _emit(payload, args.json, text)
+
+
+# ---------------------------------------------------------------------------------
+# Scaffold stubs (serve)
 # ---------------------------------------------------------------------------------
 
 
@@ -885,20 +1063,85 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dev", action="store_true", help="reload on source changes")
     p.set_defaults(func=cmd_not_implemented)
 
-    p = sub.add_parser("optimize", help="generate Flex HT biquads (not implemented yet)")
-    p.add_argument("--root", default="runs")
-    p.add_argument("--run-id", dest="run_id", help="run to optimise from (required once it works)")
-    p.add_argument("--target", help="target curve override (file or preset name)")
+    p = sub.add_parser(
+        "optimize",
+        help="turn a measurement session into a plan: report, REW text and Flex HT preset",
+    )
+    p.add_argument("--root", default="runs", help="run root directory (with --run-id)")
+    p.add_argument("--run-id", dest="run_id", help="run to optimise (with --root)")
+    p.add_argument(
+        "--session",
+        help="the run directory to plan from, e.g. runs/run-2026-12-25T10-00-00",
+    )
+    p.add_argument("--target", help="target override: a curve file or a preset name (flat, harman)")
     p.add_argument("--max-filters", type=int, help="override optimizer.max_filters_per_output")
-    p.add_argument("--out", help="write the generated filter set to this path")
-    p.set_defaults(func=cmd_not_implemented)
+    p.add_argument(
+        "--out",
+        help="directory for plan.json, report.md/html, peq/ and the preset (default: plan-<run>)",
+    )
+    p.add_argument(
+        "--template",
+        help="current Flex HT preset export to write the plan onto (writes flex-ht-settings.xml)",
+    )
+    p.add_argument(
+        "--position", help="listening position to time-align against (default: best covered)"
+    )
+    p.add_argument(
+        "--channel",
+        action="append",
+        dest="channels",
+        help="plan only this channel (repeatable; default: everything measured)",
+    )
+    p.add_argument("--smoothing", help="smoothing band to fit on (default: 1/6)")
+    p.add_argument(
+        "--no-multisub",
+        action="store_true",
+        help="fit each subwoofer on its own instead of consolidating the pair",
+    )
+    p.add_argument("--no-plots", action="store_true", help="skip the plots (no matplotlib needed)")
+    p.add_argument(
+        "--stamp",
+        help="ISO-8601 date-time to stamp the plan with, for byte-reproducible artefacts",
+    )
+    p.add_argument("--dry-run", action="store_true", help="build and print the plan, write nothing")
+    p.set_defaults(func=cmd_optimize)
 
-    p = sub.add_parser("report", help="render a run report (not implemented yet)")
-    p.add_argument("--root", default="runs")
-    p.add_argument("--run-id", dest="run_id", help="run to report on (required once it works)")
-    p.add_argument("--format", default="html", choices=["html", "pdf", "md"])
-    p.add_argument("--out", help="write the report to this path")
-    p.set_defaults(func=cmd_not_implemented)
+    p = sub.add_parser(
+        "report",
+        help="re-render a plan's report (md/html/REW text), or check a directory of artefacts",
+    )
+    p.add_argument("--root", default="runs", help="run root directory (with --run-id)")
+    p.add_argument("--run-id", dest="run_id", help="run to report on (with --root)")
+    p.add_argument("--session", help="the run directory to report on")
+    p.add_argument(
+        "--plan",
+        help="an existing plan.json (or the directory holding one) to render instead of refitting",
+    )
+    p.add_argument(
+        "--format",
+        default="both",
+        choices=["md", "html", "both"],
+        help="which report to write (the HTML is self-contained and printable; there is no PDF)",
+    )
+    p.add_argument("--out", help="directory to write to (default: plan-<run>)")
+    p.add_argument(
+        "--template", help="also write the Flex HT preset from this plan onto a template"
+    )
+    p.add_argument("--no-plots", action="store_true", help="skip the plots (no matplotlib needed)")
+    p.add_argument("--target", help="target override when re-fitting (curve file or preset name)")
+    p.add_argument("--max-filters", type=int, help="override optimizer.max_filters_per_output")
+    p.add_argument("--position", help="listening position to time-align against")
+    p.add_argument(
+        "--channel", action="append", dest="channels", help="report on one channel (repeatable)"
+    )
+    p.add_argument("--smoothing", help="smoothing band to fit on (default: 1/6)")
+    p.add_argument("--stamp", help="ISO-8601 date-time to stamp the plan with")
+    p.add_argument(
+        "--check",
+        metavar="DIR",
+        help="validate the artefacts in DIR (plan/report/REW/preset) and write nothing",
+    )
+    p.set_defaults(func=cmd_report)
 
     p = sub.add_parser("version", help="print the version")
     p.set_defaults(func=cmd_version)

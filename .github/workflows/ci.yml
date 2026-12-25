@@ -84,6 +84,12 @@ jobs:
       # total under the floor; its last line is always `COVERAGE: <pct>%`.
       - name: Install, test and gate coverage
         run: bash scripts/ci/test.sh --no-lint
+      # The optimiser's own end-to-end check, through the installed console script rather
+      # than in-process: measure a synthetic room on the fake backend, write plan.json +
+      # report.md + report.html + the Flex HT preset (+ the REW text and the plots), then
+      # validate the lot (`minirew report --check`).  Needs no sound card and no miniDSP.
+      - name: Optimiser plan check (four artefacts, validated)
+        run: bash scripts/ci/optimize_check.sh
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v4

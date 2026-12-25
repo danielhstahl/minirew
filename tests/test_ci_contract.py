@@ -242,6 +242,23 @@ def test_workflow_calls_scripts_instead_of_containing_logic() -> None:
             )
 
 
+def test_ci_workflow_checks_the_optimiser_end_to_end() -> None:
+    """The plan check is a CI step, not only a test (``mini-lu3.6``).
+
+    ``tests/test_report_cli.py`` calls ``minirew.cli.main`` in-process; the step runs the
+    console script over the fake backend and finishes with ``minirew report --check``, so CI
+    proves all four artefacts exist and validate on every push, without hardware.
+    """
+    runs = [command for _, command in _runs(_workflow())]
+    assert "bash scripts/ci/optimize_check.sh" in runs, runs
+    script = REPO / "scripts" / "ci" / "optimize_check.sh"
+    assert script.is_file(), "the workflow names a script that does not exist"
+    text = script.read_text(encoding="utf-8")
+    for step in ("measure", "optimize", "report --check"):
+        assert step in text, f"optimize_check.sh no longer runs: {step}"
+    assert "fake" in text, "the check must not need audio hardware"
+
+
 def test_ci_workflow_is_the_coverage_job() -> None:
     workflow = _workflow()
     text = WORKFLOW.read_text(encoding="utf-8")

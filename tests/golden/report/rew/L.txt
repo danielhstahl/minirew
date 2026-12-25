@@ -1,0 +1,12 @@
+REW Filter Settings File
+Format version: 1.0
+Created: 2026-12-25T10:00:00+00:00
+Source: minirew-optimizer-plan/1
+Channel: L
+Output: 1
+Number of Filters: 3
+
+Filter number, Freq Hz, Gain dB, Q
+1, 272.850000, -5.020000, 1.887000
+2, 1764.850000, -5.300000, 10.000000
+3, 3725.920000, -3.270000, 10.000000
