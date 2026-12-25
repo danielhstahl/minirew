@@ -30,6 +30,7 @@ from minirew.errors import PlanningError
 from minirew.impulse import ImpulseResponse
 from minirew.optimizer import (
     HeadroomRule,
+    PlanSet,
     SearchOptions,
     SubArray,
     SubConsolidation,
@@ -560,6 +561,28 @@ class TestObjective:
 
 class TestResult:
     """The figures a report and a plan JSON are made of."""
+
+    def test_the_merged_pair_is_an_ordinary_channel_in_the_plan_json(self) -> None:
+        """The ticket's "results land in the optimizer plan JSON", via the shipped plan set.
+
+        The merged sub is not a special case in the plan document: its EQ is a channel plan
+        like any other, and the consolidation itself rides along as its own block (schema
+        ``minirew-multisub/1``) that ``mini-lu3.6`` can embed.
+        """
+        room = recorded_room()
+        result = consolidate_subs(room.measurements, target=harman_target())
+        assert result.peq is not None
+        document = PlanSet(plans=(result.peq,)).to_json_dict()
+        assert document["channels"][0]["channel"] == "Sub (merged)"
+        assert document["channels"][0]["channel_class"] == "subwoofer"
+        assert document["channels"][0]["filters"] == [f.to_json_dict() for f in result.peq.filters]
+        assert document["totals"]["filters"] == len(result.peq.filters)
+        # and the whole consolidation survives a JSON round trip on its own
+        clone = json.loads(json.dumps(result.to_json_dict()))
+        assert clone["schema"] == "minirew-multisub/1"
+        assert clone["peq"]["channel"] == "Sub (merged)"
+        assert clone["cost"]["evaluations"] == result.cost.evaluations
+        assert clone["settings"][0]["delay_samples"] == result.settings[0].delay_samples
 
     def test_the_relative_figures_are_the_pair_invariant(self) -> None:
         room = recorded_room()
