@@ -117,6 +117,7 @@ on, `--log-format json` makes them machine-readable.
 | `src/minirew/identify.py` | which output drives which speaker |
 | `src/minirew/rig.py` | rig model: outputs, speakers, mic positions, targets (TOML/JSON) |
 | `src/minirew/config.py` | the operator config file: pydantic models, TOML/YAML/JSON loading, target curve and optimiser limits |
+| `src/minirew/minidsp/config_io.py` | the Flex HT settings XML: `parse` a preset into a `DeviceConfig`, keep every element verbatim, `serialize` it back byte-for-byte |
 | `src/minirew/logging.py` | process logging: one handler, level from CLI/env, `text` or one-JSON-object-per-line |
 | `src/minirew/cli.py` | the `minirew` console script, including the `serve`/`optimize`/`report`/`xml` stubs |
 | `configs/minirew.example.toml` | the documented config file (kept in sync by a test) |

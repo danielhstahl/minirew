@@ -18,6 +18,7 @@ Module map (see ``docs/architecture.md``):
 ``minirew.session``      the measurement session / run store / resume
 ``minirew.merge``        multi-position merging and averaging
 ``minirew.identify``     which output drives which speaker
+``minirew.minidsp``      the Flex HT settings XML: read a preset into a DeviceConfig
 ``minirew.cli``          ``minirew measure`` and friends
 """
 

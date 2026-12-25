@@ -478,4 +478,53 @@ Each of these needs a different file to answer; until then, preserve, don't gues
 | [`scripts/dev/minidsp_addrmap.py`](../scripts/dev/minidsp_addrmap.py) | regenerates it from the fixtures (`--check` for CI, `--dump` for a table); refuses if the family set drifts |
 | [`scripts/dev/minidsp_spike.py`](../scripts/dev/minidsp_spike.py) | the float32/delay codecs, the PK design formula, the LR4/BW4 section generators, and a `report()` that recomputes every number quoted above |
 | [`tests/test_minidsp_xml_schema.py`](../tests/test_minidsp_xml_schema.py) | the assertions, including "every citation in this file points at the element it names" and "the committed address map is what the fixtures produce" |
+| [`src/minirew/minidsp/config_io.py`](../src/minirew/minidsp/config_io.py) | §9's reader, as a library: the word codecs, the 29 families compiled in, `DeviceConfig` and the byte-exact serializer (§12) |
+| [`tests/test_minidsp_config_io.py`](../tests/test_minidsp_config_io.py) | that reader, asserted over all three presets: parsed values against `expected.json`, the round trip, and the typed errors |
 | [ADR 0001](adr/0001-flex-ht-settings-xml-schema.md) | the interpretation choices, with their alternatives and consequences |
+
+## 12. The reader that implements this (`mini-yyl.2`)
+
+[`src/minirew/minidsp/config_io.py`](../src/minirew/minidsp/config_io.py) implements §9's
+reader half, and [`tests/test_minidsp_config_io.py`](../tests/test_minidsp_config_io.py)
+asserts it against all three presets:
+
+```python
+from pathlib import Path
+from minirew.minidsp import parse
+
+cfg = parse(Path("tests/fixtures/minidsp/Flex HTx-settings-2.xml"))
+cfg.channel(7).gain_db                    # 0.7 as a float32: the SubFront trim
+cfg.channel(7).delay_ms                   # 1.33 ms, i.e. the 64-sample word
+cfg.slot("PEQ_7_1").applied               # True - MSO's first section is live
+cfg.entry("Meter_In_1").hex_text          # raw text for anything the model does not model
+cfg.serialize() == Path(...).read_bytes() # True, byte for byte
+```
+
+| guarantee, and where it comes from | where it is asserted |
+| --- | --- |
+| `hex` is decoded and `dec` kept as text; big-endian binary32 for floats, unsigned int for `*_status` and `Delay_*` (§3) | `TestWordCodecs` |
+| the 29 families compiled into `FAMILIES`, equal to `data/minidsp_addr_map.json`, and every element's `addr` equal to the address its name derives (§2, §9.3) | `TestAddressMap` |
+| 690 elements tiling 1 656 words, no overlap and no gap; `applied = bypass == "0"`; `adv` metadata flagged as decoration (§2, §6.1, §6.3, §7) | `TestAddressMap`, `TestFilterSlots` |
+| the owner's numbers: the SPL and MSO trims, the +1 dB between A and B, the LR4 pairs at 100 Hz (80 Hz for the centre in the earlier preset), MSO's six sections bit-for-bit against `tests/fixtures/mso/` (§4.1, §6.2, §6.3) | `TestPrologueAndLabels`, `TestFilterSlots` |
+| status words, meters, mixer cells and the template crossover pair preserved verbatim, signed zeros included (§8, ADR 8) | `TestRawMap` |
+| an unmodified file re-serialises byte for byte - missing trailing newline included - and one modified gain dirties exactly one element (§1, §9 writer rule 3) | `TestRoundTrip`, `TestWriteBack` |
+| typed errors: `UnknownFilterTypeError`, `HexWordError`, `AddressMapError`, `MalformedSettingsError` | `TestTypedErrors` |
+
+Two choices that the next tickets should keep:
+
+* **the family table is compiled into the module**, mirrored from
+  `data/minidsp_addr_map.json` and compared against it by a test. Reading a preset
+  therefore does not depend on a data file being installed beside the package, and the map
+  cannot silently drift: `make addrmap` changes the JSON, the test then names the family
+  that disagrees.
+* **the model is deliberately mutable**: `set_gain_db`, `set_delay_ms`,
+  `refresh_lastsaved` and the plain dataclass fields. A changed element drops its verbatim
+  bytes and is re-rendered in the canonical two-space layout; every other element is
+  emitted from its own bytes unchanged. That is how §8's "preserve means copy through"
+  is enforced by the code rather than remembered by the writer - `mini-yyl.4` only has to
+  touch the slots §8 marks `rewrite`.
+
+`bypass` also gets one repetition here, because the reader now encodes it: a slot with
+identity coefficients is *not* "off" (empty PEQ slots are `bypass=0`), and a slot with real
+coefficients may be switched off (`bypass=1`, docs §7). Read and write `applied`; do not
+infer either from the words.

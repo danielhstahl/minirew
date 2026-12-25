@@ -49,14 +49,53 @@ class PlanningError(MinirewError):
     """A measurement/identification plan cannot be built (bad rig, ...)."""
 
 
+class SettingsXmlError(MinirewError):
+    """Base class for failures while reading or writing a Flex HT settings XML.
+
+    Raised by :mod:`minirew.minidsp.config_io`; the three subclasses say *which* of the
+    contract in ``docs/minidsp-xml.md`` the file breaks, which is what a CLI or an API
+    needs in order to tell "your file is corrupt" from "that preset is for another box".
+    """
+
+
+class MalformedSettingsError(SettingsXmlError):
+    """The XML is not well-formed, or is missing elements the format always carries."""
+
+
+class HexWordError(SettingsXmlError):
+    """A ``<hex>`` word is not 8 hex digits, or a value does not fit in one word."""
+
+
+class AddressMapError(SettingsXmlError):
+    """A name or an ``addr`` is outside the documented word map.
+
+    Per ``docs/minidsp-xml.md`` §9.3 that is not a file to repair: it is a different
+    device or a newer format, and guessing would write a preset the unit ignores.
+    """
+
+
+class UnknownFilterTypeError(SettingsXmlError):
+    """A ``<filter><type>`` is outside the vocabulary the reference presets show."""
+
+    def __init__(self, message: str, *, filter_type: str, slot: str) -> None:
+        super().__init__(message)
+        self.filter_type = filter_type
+        self.slot = slot
+
+
 __all__ = [
+    "AddressMapError",
     "BackendError",
     "CalibrationError",
     "CaptureError",
     "ClippedCaptureError",
     "ConfigError",
     "DeviceNotFoundError",
+    "HexWordError",
+    "MalformedSettingsError",
     "MeasurementFailed",
     "MinirewError",
     "PlanningError",
+    "SettingsXmlError",
+    "UnknownFilterTypeError",
 ]
