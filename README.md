@@ -125,9 +125,12 @@ on, `--log-format json` makes them machine-readable.
 | `src/minirew/hardware_smoke.py` | the smoke checks themselves, so they are unit-tested |
 | `scripts/ci/`, `scripts/benchmark/` | CI entry points (lint, coverage + its floor guard, benchmarks + its gate) |
 | `scripts/ci/run_all.sh` | runs both workflows after a commit through act-mcp (`act`/local fallbacks) |
-| `scripts/dev/` | the post-commit hook source + its installer (`make hooks`), the fixture manifest tool and its fetcher |
+| `scripts/dev/` | the post-commit hook source + its installer (`make hooks`), the fixture manifest tool and its fetcher, the Flex HT XML spike (`minidsp_spike.py`) and its address-map generator (`minidsp_addrmap.py`) |
 | `tests/fixtures/` | vendored reference data from a real 5.2 Flex HT rig (presets, UMIK calibration, MSO exports) + `expected.json`, the known-good outcomes transcribed from it |
 | `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only |
+| `docs/minidsp-xml.md` | the reverse-engineered Flex HT settings-XML contract: word address map, float32/delay encodings, `<bypass>` polarity, biquad conventions |
+| `docs/adr/` | architecture decision records; 0001 records how the Flex HT XML was interpreted |
+| `data/minidsp_addr_map.json` | the generated Flex HT word map: 29 name families, address formulas, units, write policies and the evidence line for each |
 | `benchmarks/baseline.json` | the committed benchmark baseline (ns/op per case) that the benchmark job gates on |
 | `Makefile` | `lint` / `test` / `cov` / `bench` / `floor` / `ci` / `hooks`, one line each around `scripts/ci/` |
 
@@ -154,6 +157,8 @@ make hooks                # post-commit hook that runs `make ci` after every com
 make fixtures             # verify the vendored reference fixtures against their manifest
 make fixtures-refresh     # re-record that manifest after a deliberate fixture change
 make fixtures-fetch       # re-pull the fixtures from the pinned upstream commit
+make addrmap              # regenerate data/minidsp_addr_map.json from the Flex HT presets
+make spike                # re-derive every numeric claim in docs/minidsp-xml.md
 make install / make sync  # pip -e '.[dev]' / uv sync
 ```
 
@@ -171,6 +176,8 @@ scripts/ci/run_all.sh            # both workflows, after a commit, through act-m
 scripts/dev/install-hooks.sh     # install the post-commit hook that runs the line above
 scripts/dev/fixtures.py --check  # verify tests/fixtures/ against tests/fixtures/expected.json
 scripts/dev/fetch_fixtures.sh    # re-pull tests/fixtures/ from the pinned upstream commit
+scripts/dev/minidsp_spike.py     # recompute every numeric claim in docs/minidsp-xml.md
+scripts/dev/minidsp_addrmap.py --check  # data/minidsp_addr_map.json is still what the fixtures say
 scripts/benchmark/run_benchmarks.py --list    # the case ids and what each one measures
 ```
 
