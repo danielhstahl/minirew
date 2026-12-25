@@ -20,6 +20,8 @@ optimised in MiniDSP MSO. Its recorded numbers live in
 [`tests/fixtures/expected.json`](../tests/fixtures/expected.json) and are what
 "matches the user's room" means in this repo's tests.
 
+Scope policy: [docs/adr/0003-scope-and-settings-budget.md](adr/0003-scope-and-settings-budget.md)
+(the one-sentence scope, the non-goals list, the defaults table and the settings budget).
 Reference pages: [docs/cli.md](cli.md) (every command), [docs/api.md](api.md) (the control
 API), and the engine contracts [docs/optimizer-peq.md](optimizer-peq.md),
 [docs/optimizer-multisub.md](optimizer-multisub.md),
@@ -36,7 +38,7 @@ API), and the engine contracts [docs/optimizer-peq.md](optimizer-peq.md),
 | `implemented` | a command does it, on this machine, today; a test or a CI script pins the behaviour |
 | `partial` | the capability is there but a knob, a spelling or a display is missing - the row says which, and no row is `partial` without naming the gap |
 | `open` | not there yet, and there is a ticket for it (linked) |
-| `deliberately not` | outside the scope of "the REW+MSO half of a 5.2 calibration"; the candidate list for the non-goals decision `mini-e39.3` |
+| `deliberately not` | outside the scope of "the REW+MSO half of a 5.2 calibration"; the policy that refuses it is [ADR 0003](adr/0003-scope-and-settings-budget.md) (`mini-e39.3`), which gives every refusal a reason, an alternative and a reopening trigger |
 
 Everything was exercised with `--backend fake`, i.e. with no sound card, no UMIK and no
 Flex HT in the loop. That is deliberate: a row that only worked with hardware attached would
@@ -60,9 +62,9 @@ not be checkable by the next person to read this page.
 | Phase and group delay | `partial` | stored per channel: `<run>/<chan>/fr.csv` is `freq_hz,magnitude_db,phase_deg,group_delay_ms`; the library has `TransferFunction.with_minimum_phase`, `minimum_phase_deg`, `group_delay_from_phase`. Nothing *plots* phase, and the optimiser is magnitude-only | [docs/optimizer-peq.md §10](optimizer-peq.md), [docs/target-curves.md §7](target-curves.md); gap: no phase/group-delay figure (no ticket) |
 | Per-measurement quality control (REW has none: you eyeball the plot) | `implemented` | every job gets a verdict (`ok` / `clipped` / `low-snr` / `no-signal` / `off-level`, plus `failed` / `skipped`; `QC_VERDICTS`); `minirew quality-checks --run-id ID` exits 1 unless all are `ok`, `measure --fail-on-qc` gates the run itself, `--allow off-level` whitels a deliberate one | `mini-7ys.7`, [docs/api.md §quality checks](api.md) |
 | Which output drives which speaker (REW has nothing) | `implemented` | `minirew identify` (probe + level/delay match against the rig geometry, `--confirm`/`--apply`) | `mini-7ys.10`, [docs/cli.md](cli.md) |
-| Live RTA | `deliberately not` | - | scope: nothing in a sweep-based calibration needs one → `mini-e39.3` |
-| Waterfall, spectrogram, cumulative spectral decay, polar plots | `deliberately not` | the raw IR is on disk (`<run>/<chan>/ir.npz`) for whoever wants to plot one externally | `mini-e39.3` |
-| Harmonic-distortion / non-linearity measurement | `deliberately not` | - | `mini-e39.3` |
+| Live RTA | `deliberately not` | - | scope: nothing in a sweep-based calibration needs one → [ADR 0003](adr/0003-scope-and-settings-budget.md) |
+| Waterfall, spectrogram, cumulative spectral decay, polar plots | `deliberately not` | the raw IR is on disk (`<run>/<chan>/ir.npz`) for whoever wants to plot one externally | [ADR 0003](adr/0003-scope-and-settings-budget.md) |
+| Harmonic-distortion / non-linearity measurement | `deliberately not` | - | [ADR 0003](adr/0003-scope-and-settings-budget.md) |
 | Importing a REW measurement (`.mdat`, REW's exported curve) as input | `open` | `minirew.transfer.read_response_txt` reads REW/MSO `f mag [phase]` text and `optimize --target <file>` uses such a file as a *target*; there is no command that takes a REW *measurement* and plans from it | **`mini-lu3.9`** (import REW-exported measurements as optimizer input); interim: `fr.csv` from a `minirew measure` run |
 
 ### 1.2 Correction (REW's EQ generator + MSO)
@@ -77,9 +79,9 @@ not be checkable by the next person to read this page.
 | Bass management: crossover pairs, redirected bass, LFE arithmetic | `implemented` | `[bass_management]` → the plan's crossover + `BM_DGain` columns → the preset | `mini-lu3.4`, [docs/bass-management.md](bass-management.md) |
 | **Multi-sub optimisation (MSO's whole point)**: a sub group's relative gain, relative delay and joint PEQ | `implemented` (pair, or trio) | on by default in `minirew optimize`; `--no-multisub` fits each sub alone; the pair's figures are in `plan.json`'s `sub_consolidation` block, and `minirew delays --sub-merged-offset / --sub-relative-delay` accepts numbers MSO already chose | `mini-lu3.5`, [docs/optimizer-multisub.md](optimizer-multisub.md) (+/-20 ms, +/-12 dB, the recorded 11.78 ms / 4.21 dB reproduced from the fixture) |
 | Re-measure and iterate until the gain stops improving (MSO's loop) | `open` | `minirew verify --remote ... --plan-id ID --session ID` compares a post-preset re-measurement with the plan's prediction (and says which channel moved); the *loop*, and a local plan-on-disk spelling of `verify`, are not there - asking locally is a refusal that names `--remote` | verification command: `mini-pep.6`; the loop is **`mini-lu3.8`** |
-| FIR filter design (MSO can emit FIR) | `deliberately not` | the Flex HT gives 10 biquad slots per output and the writer writes biquads; a FIR path would be a second signal chain, a second set of limits and a second set of goldens | `mini-e39.3`; ADR [0002](adr/0002-the-writer-turns-a-plan-into-a-preset.md) |
-| Re-import MSO's *exported biquad* text (`b0=…, b1=…`) | `deliberately not` (the preset is the container) | MSO's filters are already inside the Flex HT preset as `type="adv"` slots: `minirew xml inspect` lists them as `imported (coefficients authoritative)`, `xml write` keeps them unless a plan overwrites one and *warns* when it does. The coefficient text itself has no reader - `parse_rew_peq_text` refuses that shape by design | `mini-yyl.2` (reader), `mini-yyl.4` (writer), [docs/minidsp-xml.md §6.3](minidsp-xml.md); the REW/MSO *filter* text (freq / Q / gain) *is* read - `read_rew_peq_file`, which is what `report --check` re-imports with. A reader for the coefficient text would be a `mini-e39.3` scope call, not an omission |
-| Manual filter editing in a GUI (REW's EQ1 / MSO's editor) | `deliberately not` | the interface is a plan document plus a preset; a hand-written write plan (`xml write --plan plan.toml`) is the "I know exactly what I want" path | `mini-e39.3`; worked example `tests/golden/minidsp/plan.toml` |
+| FIR filter design (MSO can emit FIR) | `deliberately not` | the Flex HT gives 10 biquad slots per output and the writer writes biquads; a FIR path would be a second signal chain, a second set of limits and a second set of goldens | [ADR 0003](adr/0003-scope-and-settings-budget.md); ADR [0002](adr/0002-the-writer-turns-a-plan-into-a-preset.md) |
+| Re-import MSO's *exported biquad* text (`b0=…, b1=…`) | `deliberately not` (the preset is the container) | MSO's filters are already inside the Flex HT preset as `type="adv"` slots: `minirew xml inspect` lists them as `imported (coefficients authoritative)`, `xml write` keeps them unless a plan overwrites one and *warns* when it does. The coefficient text itself has no reader - `parse_rew_peq_text` refuses that shape by design | `mini-yyl.2` (reader), `mini-yyl.4` (writer), [docs/minidsp-xml.md §6.3](minidsp-xml.md); the REW/MSO *filter* text (freq / Q / gain) *is* read - `read_rew_peq_file`, which is what `report --check` re-imports with. A reader for the coefficient text would be a scope change against [ADR 0003](adr/0003-scope-and-settings-budget.md), not an omission |
+| Manual filter editing in a GUI (REW's EQ1 / MSO's editor) | `deliberately not` | the interface is a plan document plus a preset; a hand-written write plan (`xml write --plan plan.toml`) is the "I know exactly what I want" path | [ADR 0003](adr/0003-scope-and-settings-budget.md); worked example `tests/golden/minidsp/plan.toml` |
 
 ### 1.3 Outputs, the device, and how you drive it
 
@@ -291,14 +293,17 @@ workflow was when MSO was done with it.
 | nothing writes to the Flex HT over USB | XML file out, load it in the console | **`mini-yyl.6`** (decision) |
 | no measurement history / artefact browser in the UI | runs and plans are on disk and listed by `sessions` / `report --list` | **`mini-pep.4`** |
 | no on-device preset / input-source management | read and preserved, not edited | **`mini-pep.7`** |
-| no phase or group-delay plot; the optimiser is magnitude-only | phase and group delay are stored per channel in `fr.csv` | `mini-e39.3` (scope), [docs/optimizer-peq.md](optimizer-peq.md) |
+| no phase or group-delay plot; the optimiser is magnitude-only | phase and group delay are stored per channel in `fr.csv` | [ADR 0003](adr/0003-scope-and-settings-budget.md) (scope), [docs/optimizer-peq.md](optimizer-peq.md) |
 | IR window shape (taper type, symmetric pre-arrival taper) is library-only | `window_flat_s` / `window_taper_s` on the rig | no ticket; `src/minirew/impulse.py::window_ir` |
 | no CLI spelling of the REW 3-column response export | `TransferFunction.write_rew_txt` exists; per-channel CSVs are written anyway | no ticket |
-| waterfall / spectrogram / CSD / RTA / distortion | raw IR is on disk for external tools | `mini-e39.3` (proposed non-goal) |
-| FIR filters, per-seat EQ windows, GUI filter editing | biquads only, plan-only interface | `mini-e39.3` (proposed non-goal) |
+| waterfall / spectrogram / CSD / RTA / distortion | raw IR is on disk for external tools | [ADR 0003](adr/0003-scope-and-settings-budget.md) (non-goal, with a reopening trigger) |
+| FIR filters, per-seat EQ windows, GUI filter editing | biquads only, plan-only interface | [ADR 0003](adr/0003-scope-and-settings-budget.md) (non-goal, with a reopening trigger) |
 
-`mini-e39.3` is where the "deliberately not" column becomes a policy instead of a list of
-opinions.
+[ADR 0003](adr/0003-scope-and-settings-budget.md) is where the "deliberately not" column became a policy instead of a list of
+opinions: it states v1's one-sentence scope, refuses each of those capabilities by name (with the
+alternative and the evidence that would reopen it), fixes the shipped defaults and says how far
+from the reference rig they deliberately sit, and budgets the settings surface so this page cannot
+slowly turn into REW. `tests/test_settings_budget.py` checks all of it against the code.
 
 ---
 

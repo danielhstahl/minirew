@@ -4,7 +4,9 @@ Scope: the single-page console that ships inside the wheel - rig/profile editing
 measurement runs, live SSE progress, QC verdicts and inline plots. Ticket `mini-pep.2`.
 For the API it drives, see [api.md](api.md) - in particular its
 [quality-check section](api.md#quality-checks-and-the-plot-data), which is where the verdict
-rules are written down.
+rules are written down.  The console deliberately grows no settings of its own: it is a form
+over the rig document and the plan document, and the rule that keeps it that way is
+[ADR 0003](adr/0003-scope-and-settings-budget.md).
 
 ---
 

@@ -74,12 +74,34 @@ fails if it drifts from the code.  Sections:
 | `[mic]` | UMIK calibration file path, capsule, SPL weighting and time weight |
 | `[layout]` | the speakers - the shipped default is **5 satellites + 2 subs**, and the layout name is checked against the entries |
 | `[target]` | target curve source (`flat`, `harman`, inline `points`, or a `file`) plus shelf/tilt shaping - see [Target curves](#target-curves) |
-| `[optimizer]` | biquad limits: frequency, gain, Q, filters per output, target tolerance |
+| `[optimizer]` | biquad limits: frequency, gain, Q, filters per output, target tolerance, the cut-only policy and the 18 dB head-room budget |
 | `[bass_management]` | crossover corners per class and per channel (100 Hz satellites / 80 Hz centre), LR/BW and order, the -10 dB bass-management gain and the LFE +10 dB policy - see [Bass management](#bass-management) |
 | `[logging]` | log level, `text` or `json` format, optional log file |
+| `[api]` | `minirew serve`: bind, port, bearer token, run root, SSE event buffer - see [docs/api.md](docs/api.md) |
 
 A bad key or value is one line on stderr naming the config path that broke
 (`audio.backend: audio.backend must be one of (...)`), never a traceback.
+
+### Scope, non-goals and the settings budget
+
+v1 does one job: measure a 5.2 miniDSP Flex HT rig with a UMIK, level-match it, time-align it,
+merge positions, design LR4 bass management and biquad correction against a target curve inside
+the device's own limits (with the sub pair consolidated the way MSO does it), write the preset and
+verify it by re-measuring. What that sentence does not cover is **out of scope by decision**, with
+a reason and a reopening trigger for each item - live RTA, waterfall/spectrogram/CSD plots,
+distortion measurement, a filter-editing GUI, FIR, sample rates other than 48 kHz, mixer/phase
+authoring on the box, non-miniDSP targets. And the surface is budgeted: **a new user-facing
+setting has to replace or default an existing one, not join them**, at the lowest surface that can
+carry it (better default → rig key → config key → flag → API field → UI control).
+
+[`docs/adr/0003-scope-and-settings-budget.md`](docs/adr/0003-scope-and-settings-budget.md) is the
+full decision: the one-sentence scope, the non-goals table, the settings rule with its current
+budget (**77 config keys, 29 rig keys, 22 commands, 235 flags, 10 environment variables,
+35 web-console controls**), **the defaults table** with where each number comes from in the recorded
+reference rig, the four places our default deliberately differs from that rig, and the power-user
+escape hatch (profile JSON, plan TOML, config file, API - no new knobs). The numbers and the
+defaults are re-derived from the code and from `tests/fixtures/expected.json` by
+`tests/test_settings_budget.py`, so neither the budget nor the table can rot silently.
 
 ### Target curves
 
@@ -427,7 +449,7 @@ the recorded rig's delays are reproduced to 0.1 ms by the tests
 | `docs/optimizer-report.md` | what a plan is: `plan.json` block by block, the four artefacts and the REW text, how a stamped plan is byte-reproducible, what the goldens pin and with what tolerance, and the `report --check` contract CI runs |
 | `docs/optimizer-peq.md` | the PEQ-fitter contract: the response model (the device's own), the objective and its weights, the limits and the null rule, the search and its fallbacks, and the headroom accounting |
 | `docs/parity.md` | the REW/MSO parity matrix - every capability graded `implemented` / `partial` / `deliberately not` / `open`, each row linked to its ticket - and the migration guide keyed to the reference repo's own folders, including re-creating its calibrated preset from scratch |
-| `docs/adr/` | architecture decision records; 0001 records how the Flex HT XML was interpreted, 0002 how a plan becomes a preset (clamps, refusals, timestamps) |
+| `docs/adr/` | architecture decision records; 0001 records how the Flex HT XML was interpreted, 0002 how a plan becomes a preset (clamps, refusals, timestamps), 0003 the scope boundaries, the non-goals list and the settings budget (enforced by `tests/test_settings_budget.py`) |
 | `data/minidsp_addr_map.json` | the generated Flex HT word map: 29 name families, address formulas, units, write policies and the evidence line for each |
 | `benchmarks/baseline.json` | the committed benchmark baseline (ns/op per case) that the benchmark job gates on |
 | `Makefile` | `lint` / `test` / `cov` / `bench` / `floor` / `ci` / `hooks`, one line each around `scripts/ci/` |

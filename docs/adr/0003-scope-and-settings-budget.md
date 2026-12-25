@@ -1,0 +1,279 @@
+# ADR 0003 — scope boundaries and the per-feature settings budget
+
+Date: 2026-12-25
+Deciders: mini-e39.3 (decision), over the candidate list `mini-e39.2` left in
+[`docs/parity.md`](parity.md)'s `deliberately not` column
+Evidence: `configs/minirew.example.toml`, `src/minirew/config.py`, `src/minirew/signals.py`,
+`src/minirew/rig.py`, `rigs/ht52.toml`, `src/minirew/server/static/index.html`,
+[`tests/fixtures/expected.json`](../../tests/fixtures/expected.json) (the recorded rig's own
+choices), [`tests/fixtures/README.md`](../../tests/fixtures/README.md),
+[`docs/parity.md`](parity.md)
+Relates to: `mini-e39` (epic: "the project has an explicit non-goals list so *much simpler than
+REW* stays true as it grows"), `mini-e39.2` (the parity matrix this ADR turns into a policy),
+ADR [0001](0001-flex-ht-settings-xml-schema.md) (what the device format is *known* to be),
+ADR [0002](0002-the-writer-turns-a-plan-into-a-preset.md) (what a plan may be asked to do),
+`mini-yyl.6` (control path), `mini-lu3.8`/`.9`/`.10` (open work that is *not* out of scope)
+
+> Naming note: the ticket asked for `0001-scope-and-settings-budget.md`. 0001 and 0002 were
+> taken by the Flex HT XML spike and the writer before this ticket ran, so the scope decision
+> is 0003. Everything else in the ticket is here under the same headings.
+
+---
+
+## Context
+
+REW is being replaced because it has too many settings. That is not a joke about REW, it is the
+stated reason in the epic: a tool whose every measurement has twelve checkboxes and three
+dropdowns before it can run is a tool whose output depends on settings nobody remembers setting.
+`minirew` earns its existence by having *fewer* decisions, each one made once, in the open, with
+a default that is right for the rig this repo is built around.
+
+The cost of a knob is not the line of code that reads it. It is:
+
+* **a second path through the code** - every boolean doubles the states a later ticket has to
+  reason about, and the interesting bugs live in the combination nobody tested;
+* **a second path through the tests** - a setting with no test is a setting that silently stops
+  working, and this repo's coverage floor is the only reason that has not happened yet;
+* **a second meaning for a plan** - two ways to express the same intent means two ways for a plan
+  and a preset to disagree, which is the failure mode ADR 0002 exists to prevent;
+* **a worse first run** - each added knob is a question a newcomer has to answer before the tool
+  does anything, which is exactly the thing we are replacing.
+
+So "much simpler" is not a feeling this project protects by temperament; it has to be a rule with
+a number attached, or the parity matrix quietly turns into REW with a nicer font. As of this
+commit the user-facing surface is:
+
+| surface | count | measured by |
+| --- | --- | --- |
+| config-file keys (`AppConfig`, leaf keys incl. the per-speaker fields) | **77** | `tests/test_settings_budget.py` |
+| rig-document keys (`Rig`'s own fields; `[[positions]]`/`[[channels]]` count once each) | **29** | same |
+| `minirew` subcommands | **22** | same (`build_parser()`) |
+| long CLI flags, summed over subcommands | **235** | same |
+| `MINIREW_*` environment variables | **10** | same (grep of `src/`) |
+| controls in the web console's static shell (`<input>` + `<select>`) | **35** | same |
+
+Those numbers are a ratchet, not a quota: being under them is not a reason to spend them.
+
+Two other facts shape the decision. First, the parity matrix already grades a pile of REW
+capabilities as `deliberately not` - live RTA, waterfall/spectrogram/CSD, distortion sweeps, FIR
+filters, GUI filter editing - but a column of opinions is not a policy, and every one of those
+rows is one well-meaning ticket away from "why don't we just add a checkbox?". Second, the
+defaults themselves need a home: the epic's definition of done is *reproducing a specific
+recorded calibration*, and `tests/fixtures/expected.json` already carries that rig's own choices
+(100 Hz LR4 everywhere, a Harman +6 dB shelf, cuts only, a 12 ms reserve). Where the shipped
+default differs from the recorded rig - and in four places it does - that has to be written down
+rather than discovered by somebody whose regression test fails.
+
+---
+
+## Decision 1 — v1's scope is one sentence, and everything else is out
+
+**v1 reproduces the REW + MSO half of one loudspeaker calibration on one device family:**
+
+> Measure every output of a 5.2 miniDSP Flex HT rig with a UMIK on a Linux sound card, at one or
+> more listening positions; level-match the outputs; time-align them; merge the positions; design
+> LR4 bass management and biquad correction against a target curve inside the device's own limits
+> - with the subwoofer pair consolidated the way MSO does it; write the Flex HT preset; and
+> verify the result by re-measuring.
+
+Everything that is a step in that sentence is in scope, has a command, and is graded in
+[docs/parity.md](parity.md). Everything that is not is out until a ticket makes it in
+through Decision 6. The sentence is deliberately narrow in each of its qualifiers, and each
+qualifier is a non-goal in disguise:
+
+| qualifier | what it excludes |
+| --- | --- |
+| "the REW + MSO half" | REW's other halves: room-mode tools, distortion measurement, polar/beam plotting, the EQ editor |
+| "one calibration" | continuous monitoring, live RTA, auto-EQ, per-program/per-source presets |
+| "5.2 ... one device family" | every other speaker layout shape as a *supported target* (the models allow more; the evidence covers this), and every device that is not a Flex HT |
+| "with a UMIK" | microphones whose calibration we cannot read and check |
+| "biquad correction" | FIR, and any filter the device has no slot family for |
+
+## Decision 2 — the explicit non-goals, each with a reason and a reopening trigger
+
+A non-goal is not a refusal, it is a documented deferral with a named cost. The "reopen when"
+column is the honest part: it says what evidence would change the answer, so the argument does
+not have to be had from scratch in six months.
+
+| out of scope for v1 | why not | what to use instead | reopen when |
+| --- | --- | --- | --- |
+| **Live RTA / real-time analyser** | Nothing in a sweep-based calibration needs a live display. REW's RTA is used to read a level; ours reads an absolute, mic-calibrated SPL and attaches a QC verdict (`ok`/`clipped`/`low-snr`/`no-signal`/`off-level`) to every job, which is more than a needle tells you | `minirew measure spl --channel L`, `minirew quality-checks --run-id ID`; any external RTA against the same card | A ticket that cannot gate a measurement without a continuous spectrum - i.e. a QC rule that needs a *stream*, not a run |
+| **Waterfall, spectrogram, cumulative spectral decay, polar/beam plots** | Interpretation aids, not inputs: every one of them is a transform of an IR we already store, plus a plotting stack, a viewer and a set of figures nobody in the pipeline reads. They are also the single biggest surface in REW | the IR is on disk at `<run>/<chan>/ir.npz`; plot it with any external tool (`numpy.load` + `scipy.signal.spectrogram`) | A correction decision that is provably wrong without one (e.g. a fixture where a plan fixes a mode only a waterfall would have revealed) |
+| **Phase / group-delay plots, minimum-phase EQ** | The optimiser is magnitude-only by contract, and the biquad budget is spent on magnitude. Phase is *stored* per channel, so nothing is lost - only not drawn | `<run>/<chan>/fr.csv` carries `phase_deg,group_delay_ms`; `TransferFunction.with_minimum_phase` exists in the library | A target curve that cannot be met in magnitude alone, demonstrated on a fixture |
+| **Harmonic-distortion / non-linearity measurement** | A second signal chain: separate level discipline, harmonic extraction, its own QC verdicts and goldens, and no consumer in a room-correction plan | measure with an external generator + analyser | A head-room decision that needs distortion (not level) as its bound - plausibly with `mini-lu3.10` |
+| **Free-form filter GUI** (REW's EQ editor, MSO's editor) | A GUI editor is a second source of truth for a plan, and a second validator. ADR 0002's whole point is that exactly one thing decides what a preset holds | the plan document is the editor: hand-write `plan.toml` and `minirew xml write --plan plan.toml`; worked example `tests/golden/minidsp/plan.toml` | An edit that cannot be expressed in a plan at all (not "awkward in a plan" - impossible) |
+| **FIR filter design** | The Flex HT gives 10 biquad slots per output; FIR would be a second chain, second limits, second goldens, and would invalidate the slot-accounting in ADR 0002 | biquads within `optimizer.*`; the device's own FIR (if a future target has it) would need its own map + ADR | A vendored preset that *uses* FIR slots, so their encoding stops being speculation |
+| **Arbitrary sample rates / sample formats** | Delay words in a preset are whole samples **at 48 kHz** (ADR 0001 D3), which is the only rate the vendored evidence supports; a second rate means re-deriving the codec, the sweeps and the QC thresholds | 48 kHz float, `audio.samplerate` exists but anything else is unsupported and unproven | A real preset at another rate, with its delay words explained (the same way the 48 kHz ones were) |
+| **Surround phase tuning, per-seat EQ windows, output-matrix authoring** (`Out_Mixer_*`, `BM_Mixer_*`, `*_pol`) | The encodings are *undetermined* - every mixer cell is `00000000` in all three vendored presets and the status words beside them are not a function of the cells (ADR 0001 D8, ADR 0002 D6). Writing them is guessing with a room attached | the LR4 crossover pair + `BM_DGain` is how the recorded rig does bass management, and it is reproduced exactly | A vendored preset with a non-default matrix, delay-per-seat or polarity arrangement - at which point it becomes a ticket, not a guess |
+| **Binaural / headphone EQ, other mic families, multi-capsule arrays** | The calibration reader handles the UMIK `.txt`/`.cal`/`.csv` shape and records serial, `Sens Factor` and `AGain` in the run manifest; a second mic family is a second parser plus a second trust story, and a wrong sensitivity is a wrong SPL everywhere | `mic.calibration_path` with a UMIK-family file (the vendored `mic/7103798*.txt` are the fixtures); a manually measured sensitivity as a flat correction | A user with a different interface/calibration format who cannot express it as a flat offset |
+| **Non-miniDSP targets** (Dirac, Audyssey, miniSHARC, DDRC-24, a second miniDSP model) | The word map, the inverted `bypass` polarity, the 10-slot budget, the `-10 dB` `BM_DGain` arithmetic and the LR4 pair convention are all *device-specific evidence*, not portable design | the plan format is device-agnostic on purpose (`[[channel]]` intents), so the engine's output survives a port | A second device, a vendored preset set for it, and an ADR of its own - the Flex HT's took three tickets of spike work to pin down |
+| **Competing with the device driver** (USB control, input-source switching on the box) | The daemon already owns that path; duplicating it means owning a moving target (see `mini-yyl.6`) | XML in, XML out; load it in the vendor console (today) or through the daemon once `mini-yyl.6` lands | `mini-yyl.6` decides that direct control is the right call - that ticket owns the answer, not this one |
+| **PDF report generation** | `report.html` is print-styled and prints to PDF from the browser; a renderer of our own is a font, a layout engine and a second definition of what a report contains | `minirew report --format html` (or the `/plots` endpoints) and "Print → Save as PDF" | A deliverable that must be a PDF *byte-for-byte* on a machine with no browser |
+| **Reading MSO's exported biquad *coefficient* text** (`b0=…, b1=…`) | The preset is the container: MSO's filters are already inside it as `type="adv"` slots, reproduced bit-for-bit, and `xml inspect` shows them as *imported (coefficients authoritative)* while `xml write` keeps one and warns when it overwrites one. The *freq/Q/gain* text is read (`read_rew_peq_file`, which is what `report --check` re-imports); a second reader for raw coefficients would be a second, weaker path into the same slots | load the preset and let `xml inspect` / `xml diff` read the slots, or set the slot with `xml write --plan` | A vendored preset whose filters demonstrably did not come from the device, so the text is the only copy |
+
+**Not in that table, on purpose:** REW-measurement import (`mini-lu3.9`), the apply-and-iterate
+loop (`mini-lu3.8`), the head-room *calculator* (`mini-lu3.10`), measurement history in the UI
+(`mini-pep.4`), on-device preset management (`mini-pep.7`), the control path (`mini-yyl.6`).
+Those are open work with tickets, not non-goals; the distinction is the one
+[docs/parity.md §5](parity.md) already draws between `open` and `deliberately not`.
+
+## Decision 3 — the settings budget: a new knob must replace or default an old one
+
+**Rule.** A user-facing setting may be added only if it does one of these three things:
+
+1. **replaces** an existing setting (the count goes down, or stays level and the retirement is
+   named in the same commit);
+2. **defaults** an existing one - i.e. it is a *value* of a key that already exists, or the
+   behaviour is folded into a default so no new key is needed (the common case: "make the
+   derived answer good enough that nobody needs to override it");
+3. **is justified by an amendment to this ADR** that states, in writing, what it costs (which
+   second code path, which new test), which knob or behaviour it makes unnecessary, and which
+   step of Decision 1's sentence it is needed for.
+
+**Placement order.** A setting is introduced at the *lowest* surface that can carry it, never the
+most visible one:
+
+```
+better default  →  derived from data already measured  →  rig key  →  config key
+                 →  CLI flag  →  API field  →  web-UI control
+```
+
+A UI control is the most expensive place for a setting (it is the one users remember) and the UI
+therefore exposes what the model already has and grows none of its own. Every step down the list
+costs roughly an order of magnitude more in docs, tests and future confusion, which is the
+reason it is ordered that way.
+
+**Hygiene for anything that survives.** Every setting must: have a default that is right for the
+reference rig (Decision 4); be documented once, in the file that owns its family
+(`configs/minirew.example.toml` for config keys, `rigs/ht52.toml` for rig keys,
+`docs/cli.md` for flags, `docs/api.md` for API fields); be refused if unknown - an unrecognised
+key is an error, not a typo nobody notices; and have an assertion somewhere (test, golden or CI
+check). A knob with no assertion is a knob that rots.
+
+**The ratchet.** `tests/test_settings_budget.py` measures the six counts above from the code and
+fails when one grows, printing this ADR's path and the three options - so "we did not really add a
+setting" is not available: the number moves or the rule is followed. The same file checks that the
+ADR states the counts it is enforcing, that its defaults table is the live defaults, and that every
+`deliberately not` row in [docs/parity.md](parity.md) is argued for here. Being under the number is
+fine and expected - most features should add **zero**, and a feature that nets *minus* one is the
+kind this project wants.
+
+## Decision 4 — the shipped defaults, and where each one comes from
+
+These are the defaults a fresh `minirew` ships with, i.e. what `AppConfig()` /
+`DEFAULT_SWEEPS` / `rigs/ht52.toml` produce with no config file at all. The provenance column
+names the recorded rig's choice from
+[`tests/fixtures/expected.json`](../../tests/fixtures/expected.json) where the rig made one; the
+four rows where our default deliberately differs are in Decision 5's table, not hidden here.
+
+| setting | default | lives in | why this number |
+| --- | --- | --- | --- |
+| satellite sweep | log sweep **100 Hz – 20 kHz, 6.0 s**, 50 ms lead, 300 ms tail, 5 ms fade | `signals.DEFAULT_SWEEPS["satellite"]` | the band starts at the crossover corner, so a satellite is never asked to reproduce bass it does not have; 6 s puts the tail comfortably past the 0.4 s analysis window |
+| subwoofer sweep | **10 – 150 Hz, 8.0 s**, 500 ms tail | `DEFAULT_SWEEPS["sub"]` | straddles the crossover region on both sides - the band the multi-sub fit works in |
+| full-range sweep | **20 Hz – 20 kHz, 8.0 s** | `DEFAULT_SWEEPS["full"]` | for a rig whose mains are full-range |
+| sweep level | **−20 dBFS peak** | `SweepSpec.level_dbfs` | headroom for a cascade of ten outputs and a hot sub; QC flags `clipped` and the rig backs off `clip_retry_step_db = 6.0`, up to `max_clip_retries = 2` |
+| sample rate / block | **48 kHz / 256** | `audio.*` | the only rate the preset word map is proven against (ADR 0001 D3) |
+| smoothing (fit band) | **1/6 octave** (`--smoothing`, `[target] smoothing`) | `AppConfig.target.smoothing`, `PeqLimits.smoothing` | fine enough to see the ±3 dB room features the null rule protects, coarse enough that a 10-slot plan is not asked to chase a 1/12-oct wiggle it cannot fix |
+| smoothing (stored curves) | **1/12, 1/6, 1/3** | `[mic] smoothing`, rig `smoothing` | a report should not force one resolution after the fact; the fit still happens at 1/6 |
+| SPL weighting / weight | **C, slow** | `[mic] weighting`, `time_weight` | matches how the recorded levels were read (an absolute SPL with a mic calibration file) |
+| SPL target | **75.0 dB per speaker** | `Speaker.spl_target_db` | see Decision 5 (the recorded rig used 68 dB) |
+| target curve | **`kind = "harman"`** - a Harman shelf with **+6 dB bass lift** | `target.kind`, `target.harman_target()` | the recorded rig's own words: *"I use the Harman curve (which boosts bass by 6db)"*; `harman_target()` matches the vendored `target/harman_target_curve.txt` to <0.05 dB, pinned by a test |
+| EQ policy | **`cut_only = true`** | `[optimizer] cut_only` | the rig's MSO export is all cuts, each exactly −6.0 dB, and its satellites carry *no* PEQ for head-room; boosts are available (`--no-cut-only`) but are not the default |
+| filters per output | **10** | `optimizer.max_filters_per_output` | the Flex HT's slot count, minus nothing - the device's own ceiling binds an override (ADR 0002) |
+| head-room budget | **18.0 dB summed boost per output** (`max_total_gain_db`), 36.0 dB summed cut | `[optimizer]` | one number, one place; `xml write` *refuses* a plan over it rather than letting a limiter eat the correction |
+| filter ranges | 20 Hz – 8 kHz, **−12 to +12 dB**, Q 0.1–20 (fitter ceiling 10), 0.5 dB step | `[optimizer]` | the device's vocabulary; `min_useful_q = 2.0` and the null rule (`≤300 Hz`, `≤12 dB`) stop the fitter buying a deep narrow notch that is a measurement artefact |
+| fit tolerance / give-up | 1.5 dB tolerance, give up past 18.0 dB, **1.5 s per channel** | `[optimizer]` | a plan must be produced interactively, and a room that needs more than 18 dB of correction has a placement problem, not an EQ problem |
+| multi-sub bounds | **±20 ms, ±12 dB** relative | `optimizer.multisub.DEFAULT_DELAY_BOUND_MS`, `DEFAULT_GAIN_BOUND_DB` | MSO's working range; reproduces the recorded pair's 11.78 ms / 4.21 dB |
+| delay head-room | **12.0 ms** on the reference speaker, `offset-mode = headroom`, whole samples | `delay.DEFAULT_HEADROOM_MS` | the recorded rig's reserve, forced by unsigned device delays |
+| crossover | **100 Hz, Linkwitz-Riley 4th order (LR4)**, per-channel overrides available | `[bass_management] crossover_hz`, `family`, `order` | the calibrated preset's `LRLPF_4`/`LRHPF_4` pair at 100 Hz on every satellite and both subs |
+| centre corner | **80 Hz** | `bass_management.center_hz` | see Decision 5 (the calibrated preset moved C to 100 Hz too) |
+| bass-management gain | **−10.0 dB** on managed outputs, LFE offset **+10.0 dB**, `lfe_through_bm_gain = true` | `[bass_management]` | the rig's own arithmetic: `BM_DGain = -10` per managed output, so the LFE's −10 dB cancels and the sub trim owes nothing extra |
+| IR window | 0.4 s length, 2 ms pre-roll, 20 dB arrival threshold | rig keys | the deconvolution contract in `docs/delay-alignment.md` |
+| QC thresholds | `min_snr_db = 20.0` | rig | below that a curve is a floor, not a response |
+| runs / artefacts | `runs_root = "runs"`, `plan.json` + report + REW text + XML | `runs_root` | a run directory is the audit trail; `report --check` re-imports the REW text so an artefact cannot lie |
+| logging | `WARNING`, text | `[logging]` | stderr only, so `--json` stays parseable |
+| API | `127.0.0.1:8080`, bearer token required off-loopback | `[api]` | a LAN control surface, not a public endpoint |
+
+## Decision 5 — the four places our default is *not* the recorded rig's choice
+
+`tests/fixtures/expected.json` is the regression target, so a difference between it and a shipped
+default must be stated, reasoned and reversible. There are four, and each is reversible with data
+rather than a new flag.
+
+| key | recorded rig | shipped default | why we ship what we ship | reproduce the rig exactly |
+| --- | --- | --- | --- | --- |
+| `bass_management.center_hz` | 100 Hz in the calibrated preset (80 Hz survives in the earlier `channel_and_bm.xml`) | **80 Hz** | a 80 Hz centre corner is the more common arrangement, a mixed corner is *warned about* rather than hidden, and the shipped value reproduces a documented stage of the rig instead of inventing a third | `center_hz = 100.0` |
+| `layout.speakers[].spl_target_db` | **68 dB SPL** reference (`68 − measured SPL` is their trim rule), subs measured 73.3/73.8 dB | **75.0 dB** for every speaker | an absolute SPL is a property of the monitor gain and the room, not of the tool; 75 dB is a safe reference for the UMIK-2 + Flex HT pairing this repo is built around, and the *rule* - `reference − measured` - is what is reproduced, not the number | `spl_target_db = 68.0` per channel (`--target SubFront=78` style overrides exist for the subs) |
+| sweep play level | **−10 dBFS pink**, Flex HT at −34 dB, for the gain stage | **−20 dBFS peak** log sweep | one notch of peak headroom keeps the sub cascade out of the clip verdict at the SPL the reference rig ran at, and clip-retry exists precisely because a level can be wrong | `--level -10` (and the Flex HT at −34 dB), as [docs/parity.md §3/§4](parity.md) spell out |
+| no PEQ on the satellites | their `doingpeq.txt` is a decision to leave the satellites alone - head-room over accuracy | cut-only PEQ designed on **every** class, within the budget | designing cuts *is* the product, and a bounded cut is a better result than no correction; the difference is one flag, not a rebuild | `minirew optimize --channel SubFront --channel SubBack` - plan the subs only, so the satellites get trims, delays and crossovers and no PEQ (this is the worked version in [docs/parity.md §4](parity.md); `--max-filters` is global and is *not* how you silence one class) |
+
+The same table is the answer to "does the default match what the user did?" - yes for
+the crossover topology and corner, the target curve, the cut-only policy, the delay reserve, the
+bass-management arithmetic and the multi-sub figures; and for these four rows the difference is
+deliberate, priced, and one key away from identical.
+
+## Decision 6 — the escape hatch is a document, not a knob
+
+When the defaults are wrong for somebody's rig, the answer is **data they can write**, at the
+lowest surface that works (Decision 3's order). Four documents, one validator each, no new
+settings:
+
+1. **the profile JSON** - the web console's rig store (`POST /api/profiles`, `minirew profiles`)
+   takes a whole rig *document*: every `Rig` key, per-channel `sweep = { ... }` overrides
+   (band, duration, level, tail), positions, groups, roles, per-channel SPL targets, notes. The
+   UI's rig form is a form over that document - it is not a second settings system, and the
+   validation is the same model the CLI's `--rig` uses, so a profile and a rig file cannot
+   disagree. This is where "my sweep needs to be 12 s" and "my centre is a coax with its own
+   corner" live.
+2. **the write plan TOML** - `[[channel]]` intents: trim, delay, PEQ list, crossover, parked
+   slots (`xml write --plan plan.toml`, worked example `tests/golden/minidsp/plan.toml`). This is
+   the replacement for a filter editor: "I know exactly what I want" is expressible as text,
+   diffable, and goes through the same clamps and refusals as a generated plan.
+3. **the config file** - TOML, YAML or JSON, unknown keys refused; `minirew config` prints the
+   resolved result, so "what am I actually running?" needs no UI page.
+4. **the API** - every command has a remote spelling (`--remote`, `docs/api.md`), so remote use
+   adds no settings of its own; precedence is flag → `$MINIREW_*` → config file.
+
+What the escape hatch does **not** buy is an exception to a refusal. A hand-written plan is
+clamped, budget-checked and read back exactly like a generated one (ADR 0002): freedom is in what
+you may ask for, not in whether the tool checks it. A profile may ask for an unreasonable sweep;
+it may not smuggle a preset past the head-room budget.
+
+**And the corollary this ADR exists for:** if a power user needs something none of those four
+documents can say, the fix is a new key in one of them - under Decision 3 - and *not* a checkbox
+in the browser. "The web UI has no knobs of its own" is a testable claim (the control count in
+`index.html` is pinned), and it is the one that keeps the parity matrix from turning into REW.
+
+## Decision 7 — how a non-goal gets reopened, and where this ADR is checked
+
+* A proposal to reopen a Decision 2 row is a ticket, and its description must answer the row's
+  own four columns: which step of Decision 1 fails without it, what default makes it invisible in
+  the common case, what it costs, and what it replaces or defaults.
+* If it lands, this ADR is amended in the same commit: the row moves from Decision 2 to Decision 1
+  (or to "open with a ticket"), the defaults table changes if a default did, and
+  `docs/parity.md`'s row is re-graded with a link.
+* If the settings ratchet fires on a legitimate addition, the amendment is the sentence in
+  Decision 3's terms plus the new number in `tests/test_settings_budget.py`. That is the whole
+  ceremony, and it is short on purpose: the goal is a written cost, not a bureaucracy.
+
+---
+
+## Consequences
+
+* **Answerable from a file.** "Are we going to add X?" and "why is the default 75 dB and not 68?"
+  are now lookups, not arguments. The parity matrix's `deliberately not` column resolves here.
+* **The counts are tests, not prose.** `tests/test_settings_budget.py` pins the six surface
+  counts, checks this ADR is linked from the README and from `docs/parity.md`, and - the part the
+  acceptance criterion asked for - re-derives every row of Decision 4's table from the code and
+  the ones the rig recorded from `tests/fixtures/expected.json`. A default that moves without the
+  table moving fails CI, which is the difference between a decision and a screenshot.
+* **Cost of the ratchet.** A future ticket that genuinely needs a knob now has to spend a sentence
+  saying why, and sometimes retire a knob. That is the intended tax; it is much cheaper than the
+  version of this project where every feature adds one and nobody retires any.
+* **Cost of the non-goals.** Somebody will want a waterfall plot. The answer is now "the IR is on
+  disk, here is the four-line script, and here is the trigger that would make it in-scope", which
+  is a better answer than a slow roadmap.
+* **Known soft spots.** `audio.samplerate` accepts values other than 48 kHz that this ADR calls
+  unsupported (a refusal, not a doc fix, is the right closure - no ticket yet, because no user
+  has hit it); and Decision 2's device-family row will be tested the day a second target shows
+  up, at which point the plan format is expected to survive and the word map is not.
