@@ -68,7 +68,7 @@ Exit codes are the contract a shell loop branches on:
 | `xml write/inspect/diff/validate` | the Flex HT preset codec (§ [docs/minidsp-xml.md](minidsp-xml.md)) | no - it is a file tool |
 | `optimize` | a session in, a plan out: `plan.json`, report, REW text, preset | yes (`--remote-session ID`) |
 | `report` | re-render a stored plan, `--check` a directory of artefacts | yes (`--list`, `--plan-id`) |
-| `verify` | did the plan survive being loaded and re-measured | yes (`--plan-id`, `--session`) |
+| `verify` | the closed loop: apply the plan, re-measure, score it, refine until the gains plateau (§ below) | yes (`--plan-id`, `--session`) - and locally without `--remote` |
 | `serve` | host the control API (§ [docs/api.md](api.md)) | it *is* the server |
 
 The `no` rows are a rule, not a gap: a command that never touches a sound card has no reason
@@ -234,6 +234,99 @@ back under their content-addressed names (`plan-39f7f007b9c4.json` style URLs, t
 on disk); a digest that does not match stops the fetch rather than writing a file you would
 later trust. `optimize --out` prints what it wrote with its digest, so the artefacts can be
 archived next to the plan id.
+
+## `verify`: the closed loop
+
+`optimize` answers "what should the room play". `verify` answers the question after it - **did it
+work?** - by putting the plan in the path, measuring again, scoring what came back against what
+the plan predicted, and deciding whether to call it done or fit another pass. It is the last clause
+of the scope sentence in [ADR 0003](adr/0003-scope-and-settings-budget.md), and it is the command
+that turns "a plan" into "a verified plan".
+
+```bash
+minirew verify --session runs/pre --out plan-out          # fit, re-measure, score, refine
+minirew verify --session runs/pre --post-session runs/post   # the operator already measured it
+minirew verify --session runs/pre --plan plan-out/plan.json  # verify a plan in hand
+```
+
+Four situations, and the command works out which one it is in:
+
+| what you have | what you say | what happens |
+| --- | --- | --- |
+| a second run, measured after the preset went in | `--post-session DIR` (repeatable, one per pass) | scored against your runs, nothing simulated; this is the real-hardware path |
+| no box at all (CI, a laptop, this file's examples) | the default `--backend fake` | the plan is applied to the fake world the rig implies and re-measured there: the loop, the verdicts and the artefacts are real, the room is not, and every artefact says so (`re-measured by the fake world the rig implies (a simulation, not a room)`) |
+| a real backend, plan already loaded | `--preset-loaded` | the command runs the sweep set again itself, on your word that the plan is in the box |
+| none of the above | - | the plan and its artefacts are written, the report prints the import-and-measure steps, and the verdict is **not verified**: a prediction that never met a measurement is not a verification |
+
+### What a pass is scored on
+
+Every number is measured-minus-target, read at 1/6-octave smoothing, over the unit's own band:
+
+| column | what it is | what it is for |
+| --- | --- | --- |
+| `before` | the pre-EQ curve's 1/6-oct **in-band RMS with its mean removed** | the starting point, so `improvement` is a measurement, not a claim |
+| `predicted` | the same score applied to what the plan said the room would do | the plan's own promise |
+| `measured` | the same score on the re-measurement | what happened |
+| `delta` | `measured - predicted`, dB | the plan's optimism, which is what the whole command exists to make visible |
+| `gain` | the trims' delivered level error, dB SPL | the trims live in the SPL frame, so they are measured next to the SPL target rather than smuggled into a shape score |
+| `worst band` | the largest deviation in any 1/1-octave band | an RMS can hide one 9 dB band; this one cannot |
+| `verdict` | `in-tolerance`, `residual`, `null-limited`, `rolled-back`, `not measured` | what the residual is made of, which is what decides whether another pass would help |
+
+A residual that is mostly a **null** - a dip wider than a third of an octave, or deeper than the
+policy can boost, or above `null_max_hz` - is a different animal from a residual that is modes:
+no legal filter set removes it, so the loop stops and says *non-minimum-phase* instead of burning
+filters on a notch. The rule is the one the plan was already fitted under (`[optimizer] null_max_hz`,
+`null_max_depth_db`, `cut_only`), and each row's audit lists the dips it found and what each is worth.
+
+### Why it stops
+
+| decision | meaning |
+| --- | --- |
+| `accept` | every unit inside tolerance, the octave-band bound and the level bound |
+| `refine` | still behind, still improvable, slots left: fit another pass on the *measured* residual (filters compose, the trim moves by the measured level error) |
+| `stop-nulls` | what is left is non-minimum-phase: said out loud, with the dips and their widths |
+| `stop-plateau` | the largest gain since the last pass was under `--min-gain-db` |
+| `stop-rolled-back` | a later pass measured worse than an earlier one, so the better plan is the one written out |
+| `stop-no-slots` | the channels still behind have no PEQ slots left inside the device's limits |
+| `stop-pass-limit` | `--max-passes` plans, room still off target |
+| `stop-budget` | `--budget-seconds` of wall clock went by, room still off target |
+| `stop-not-measured` | nothing was re-measured, so this is a prediction and says so |
+
+```console
+$ minirew verify --session /tmp/docdemo/pre --out plan-out --no-plots --tolerance-db 2.5
+closed loop: 2 pass(es) in 19.8 s - stopped at the gains plateau: another pass would cost filters and buy nothing
+  re-measured by the fake world the rig implies (a simulation, not a room)
+  why: worst channel SL measures 4.10 dB RMS against target (tolerance 2.50 dB), mean across channels 2.75 dB; worst octave band bound 10.00 dB
+  why: stopped: the last pass bought less than the plateau threshold, so another would buy less still (the most any channel still behind moved was +0.24 dB); null-limited among them, i.e. non-minimum-phase dips no legal filter can fill: SL, SR
+  pass 1: worst channel 4.10 dB RMS (mean 2.80), 20 filter(s) in the plan -> refine
+  pass 2: worst channel 4.10 dB RMS (mean 2.75), 26 filter(s) in the plan, mean +0.05 dB -> stop-plateau <- the plan written out
+
+    channel       out  peq  before  predicted  measured  delta   gain  worst band  level  verdict
+       L            1    6    3.31       2.66      2.89  +0.23  +0.42        7.72  -0.43  residual
+  SubFront+SubBack    6    1    1.01       0.55      0.63  +0.08  +0.38        1.62  -0.27  in-tolerance
+```
+
+Exit code is `0` unless `--strict` is set and the verdict is not `accept` - a room that is
+null-limited is a fact about the room, not a failed command.
+
+### What it writes
+
+Into `--out`, next to the plan: `plan.json` (the plan the loop *recommends*, which after a
+rollback is not the last one), `report.md`/`report.html` (the plan's own report, as `optimize`
+writes it), `verification.json`, `verification.md`, `verification.html`, and one plot per unit
+with the before/after/predicted curves in it (`--no-plots` skips them). `verification.json` is
+the machine-readable one: `schema` `minirew-plan-verification/1`, the options it was judged
+against, `re_measured_by`, and per pass the decision, its reasons, its session directory and one
+row per unit with its `before`/`predicted`/`after` scores, its per-octave-band table and its null
+audit. `minirew report --check DIR` reads it too: a directory whose plan and verification disagree -
+a different decision, an empty pass list, a foreign schema - fails the check.
+
+### Over the API
+
+`minirew verify --remote URL --plan-id ID --session ID` asks a server for the same verdict about a
+stored plan (see [docs/api.md](api.md)); `--verify-id` asks for a particular verification, and
+`--strict` makes a channel the plan never fitted (no-fit) fail the exit code. The remote half
+scores a plan the server has; the local half is the loop.
 
 ## Errors
 

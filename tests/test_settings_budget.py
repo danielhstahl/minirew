@@ -56,7 +56,7 @@ UI_INDEX = REPO / "src" / "minirew" / "server" / "static" / "index.html"
 MAX_CONFIG_KEYS = 77
 MAX_RIG_KEYS = 29
 MAX_CLI_COMMANDS = 22
-MAX_CLI_FLAGS = 235
+MAX_CLI_FLAGS = 245
 MAX_ENV_VARS = 10
 MAX_UI_CONTROLS = 35
 
@@ -509,7 +509,7 @@ class TestTheAdrIsWiredIn:
 
     def test_open_work_is_not_claimed_as_out_of_scope(self) -> None:
         """A ticket is `open`, not a non-goal; the ADR separates the two and must keep doing it."""
-        open_tickets = ("mini-lu3.8", "mini-lu3.9", "mini-lu3.10", "mini-pep.4", "mini-pep.7")
+        open_tickets = ("mini-lu3.9", "mini-lu3.10", "mini-pep.4", "mini-pep.7")
         listed = " ".join(keyed_rows("Decision 2"))
         for ticket in open_tickets:
             assert ticket in ADR_TEXT, f"{ticket} is open work and should be named as such"

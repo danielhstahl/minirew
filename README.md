@@ -96,7 +96,7 @@ carry it (better default → rig key → config key → flag → API field → U
 
 [`docs/adr/0003-scope-and-settings-budget.md`](docs/adr/0003-scope-and-settings-budget.md) is the
 full decision: the one-sentence scope, the non-goals table, the settings rule with its current
-budget (**77 config keys, 29 rig keys, 22 commands, 235 flags, 10 environment variables,
+budget (**77 config keys, 29 rig keys, 22 commands, 245 flags, 10 environment variables,
 35 web-console controls**), **the defaults table** with where each number comes from in the recorded
 reference rig, the four places our default deliberately differs from that rig, and the power-user
 escape hatch (profile JSON, plan TOML, config file, API - no new knobs). The numbers and the
@@ -428,6 +428,7 @@ the recorded rig's delays are reproduced to 0.1 ms by the tests
 | `src/minirew/remote.py` | the CLI's side of `--remote`: one small HTTP client (bearer header, SSE follow, verified artefact downloads) so every remote command is the command it mirrors, and no client needs FastAPI |
 | `src/minirew/kinds.py` | the one measurement-kind vocabulary (`level`/`sweep`/`ir`, and the CLI's `spl`), what a rig does when a session only wants levels, and what a run journal records it ran |
 | `src/minirew/report.py`, `src/minirew/plots.py` | the optimiser's output: `plan.json`, the markdown/HTML report, the REW PEQ text codec, the figures and `report --check` (§ [docs/optimizer-report.md](docs/optimizer-report.md)) |
+| `src/minirew/verify.py` | the closed loop after the plan: score it against the re-measurement (1/6-oct RMS, worst octave band, delivered level), the null audit, the accept/refine/stop decision and `verification.json`/`.md` (§ [docs/cli.md](docs/cli.md#verify-the-closed-loop)) |
 | `configs/minirew.example.toml` | the documented config file (kept in sync by a test) |
 | `rigs/ht52.toml` | the reference rig (measurement-side only: devices, geometry, sweeps) |
 | `scripts/hw_smoke.py` | hardware smoke test for the UMIK-2 + Flex HT path (thin wrapper) |
@@ -437,7 +438,7 @@ the recorded rig's delays are reproduced to 0.1 ms by the tests
 | `scripts/dev/` | the post-commit hook source + its installer (`make hooks`), the fixture manifest tool and its fetcher, the Flex HT XML spike (`minidsp_spike.py`), its address-map generator (`minidsp_addrmap.py`) and the xml CLI snapshot recorder (`minidsp_snapshots.py`) |
 | `tests/fixtures/` | vendored reference data from a real 5.2 Flex HT rig (presets, UMIK calibration, MSO exports) + `expected.json`, the known-good outcomes transcribed from it |
 | `tests/golden/` | this repo's own expected output - a write plan and the preset it generates - byte-compared by the tests, and deliberately outside `tests/fixtures/` so the manifest keeps claiming only upstream data |
-| `tests/validation/` | the optimiser validation corpus (`mini-lu3.7`): five seeded synthetic rooms, the measurement path, the quality floors (improvement, prediction honesty, runtime) and the end-to-end preset check - the same corpus the `optimiser_validation_corpus` benchmark case fits (§ [tests/validation/README.md](tests/validation/README.md)) |
+| `tests/validation/` | the optimiser validation corpus (`mini-lu3.7`): five seeded synthetic rooms, the measurement path, the quality floors (improvement, prediction honesty, runtime), the end-to-end preset check and the closed-loop acceptance runs (`mini-lu3.8`) - the same corpus the `optimiser_validation_corpus` benchmark case fits (§ [tests/validation/README.md](tests/validation/README.md)) |
 | `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only |
 | `docs/api.md` | the control API contract: settings and their precedence, bearer auth, the error envelope and its codes, the session lifecycle, the SSE event stream, profiles, devices and plans |
 | `docs/minidsp-xml.md` | the reverse-engineered Flex HT settings-XML contract: word address map, float32/delay encodings, `<bypass>` polarity, biquad conventions, and (§14) the writer that implements it |

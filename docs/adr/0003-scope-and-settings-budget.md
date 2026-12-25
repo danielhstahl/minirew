@@ -12,7 +12,7 @@ Relates to: `mini-e39` (epic: "the project has an explicit non-goals list so *mu
 REW* stays true as it grows"), `mini-e39.2` (the parity matrix this ADR turns into a policy),
 ADR [0001](0001-flex-ht-settings-xml-schema.md) (what the device format is *known* to be),
 ADR [0002](0002-the-writer-turns-a-plan-into-a-preset.md) (what a plan may be asked to do),
-`mini-yyl.6` (control path), `mini-lu3.8`/`.9`/`.10` (open work that is *not* out of scope)
+`mini-yyl.6` (control path), `mini-lu3.9`/`.10` (open work that is *not* out of scope)
 
 > Naming note: the ticket asked for `0001-scope-and-settings-budget.md`. 0001 and 0002 were
 > taken by the Flex HT XML spike and the writer before this ticket ran, so the scope decision
@@ -48,7 +48,7 @@ commit the user-facing surface is:
 | config-file keys (`AppConfig`, leaf keys incl. the per-speaker fields) | **77** | `tests/test_settings_budget.py` |
 | rig-document keys (`Rig`'s own fields; `[[positions]]`/`[[channels]]` count once each) | **29** | same |
 | `minirew` subcommands | **22** | same (`build_parser()`) |
-| long CLI flags, summed over subcommands | **235** | same |
+| long CLI flags, summed over subcommands | **245** | same (see the `mini-lu3.8` amendment under Decision 3) |
 | `MINIREW_*` environment variables | **10** | same (grep of `src/`) |
 | controls in the web console's static shell (`<input>` + `<select>`) | **35** | same |
 
@@ -111,8 +111,7 @@ not have to be had from scratch in six months.
 | **PDF report generation** | `report.html` is print-styled and prints to PDF from the browser; a renderer of our own is a font, a layout engine and a second definition of what a report contains | `minirew report --format html` (or the `/plots` endpoints) and "Print → Save as PDF" | A deliverable that must be a PDF *byte-for-byte* on a machine with no browser |
 | **Reading MSO's exported biquad *coefficient* text** (`b0=…, b1=…`) | The preset is the container: MSO's filters are already inside it as `type="adv"` slots, reproduced bit-for-bit, and `xml inspect` shows them as *imported (coefficients authoritative)* while `xml write` keeps one and warns when it overwrites one. The *freq/Q/gain* text is read (`read_rew_peq_file`, which is what `report --check` re-imports); a second reader for raw coefficients would be a second, weaker path into the same slots | load the preset and let `xml inspect` / `xml diff` read the slots, or set the slot with `xml write --plan` | A vendored preset whose filters demonstrably did not come from the device, so the text is the only copy |
 
-**Not in that table, on purpose:** REW-measurement import (`mini-lu3.9`), the apply-and-iterate
-loop (`mini-lu3.8`), the head-room *calculator* (`mini-lu3.10`), measurement history in the UI
+**Not in that table, on purpose:** REW-measurement import (`mini-lu3.9`), the head-room *calculator* (`mini-lu3.10`), measurement history in the UI
 (`mini-pep.4`), on-device preset management (`mini-pep.7`), the control path (`mini-yyl.6`).
 Those are open work with tickets, not non-goals; the distinction is the one
 [docs/parity.md §5](parity.md) already draws between `open` and `deliberately not`.
@@ -157,6 +156,39 @@ ADR states the counts it is enforcing, that its defaults table is the live defau
 `deliberately not` row in [docs/parity.md](parity.md) is argued for here. Being under the number is
 fine and expected - most features should add **zero**, and a feature that nets *minus* one is the
 kind this project wants.
+
+### Amendment (`mini-lu3.8`) - ten flags for the last clause of Decision 1's sentence
+
+`minirew verify` was a remote stub. It is now the closed loop the scope sentence asks for in its
+last clause - *"and verify the result by re-measuring"* - which means: apply the plan, measure the
+room again, score plan against measurement, decide accept/refine/stop, and refine until the gains
+plateau. The local half needed ten flags:
+
+| flag | why no lower surface could carry it |
+| --- | --- |
+| `--post-session` | the re-measurement *is* the input; nothing measured earlier can derive it |
+| `--preset-loaded` | the honesty gate: no code can see that a preset went into the box, so the operator says so and a real backend may be re-measured |
+| `--plan` | verify a plan the operator already has, instead of fitting a new one |
+| `--max-passes` | a loop needs a bound the operator can lower on the day (default 3) |
+| `--budget-seconds` | the same for wall clock, because a pass is a sweep set (default 120 s) |
+| `--min-gain-db` | where the plateau is: a room question, not a code question (default 0.25) |
+| `--band-max-db` | the per-octave-band bound, which defaults to 4x the RMS tolerance and only needs saying for a room with one bad band |
+| `--out`, `--template`, `--no-plots` | artefact parity with `optimize`: the same three names carrying the same three meanings, on the command that produces the same four artefacts |
+
+**What it costs.** A second path in `cmd_verify` (local loop vs `--remote`), `src/minirew/verify.py`
+as a module, `tests/test_verify.py` for the parts, `tests/validation/test_closed_loop.py` for the
+loop on corpus rooms, and a section of [docs/cli.md](../docs/cli.md).
+
+**What it defaults or replaces.** No new config keys and no new rig keys: every acceptance number
+comes from `[optimizer]` already (`target_tolerance_db`, `null_max_hz`, `null_max_depth_db`,
+`cut_only`), and the loop's own bounds have defaults that need no configuration. The first draft of
+the command also had `--root` and `--stamp`; both were dropped before merge because a better
+default made them noise - re-measurements land next to the run they verify, and a plan stamps
+itself with now. This is the ratchet working: ten flags, not twelve.
+
+**Which step of Decision 1's sentence needs it.** The last one. Without a re-measurement the tool
+stops at "here is a plan", which is the half of REW + MSO that everyone can already do.
+
 
 ## Decision 4 — the shipped defaults, and where each one comes from
 

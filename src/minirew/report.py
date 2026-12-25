@@ -129,6 +129,12 @@ ARTIFACT_NAMES: dict[str, str] = {
     "rew_dir": "peq",
     "plots_dir": "plots",
     "xml": "flex-ht-settings.xml",
+    # The closed loop's own artefacts (``mini-lu3.8``): the plan plus the measurement that
+    # checked it live in one directory, so a plan can never be handed over without its proof.
+    "verification": "verification.json",
+    "verification_md": "verification.md",
+    "verification_html": "verification.html",
+    "verification_dir": "verification",
 }
 
 #: Points per curve kept in ``plan.json`` and plotted: log-spaced, so the 20-100 Hz sub band
@@ -141,6 +147,12 @@ DECIMALS = {"hz": 3, "db": 2, "ms": 3, "db3": 3}
 #: Number formats in the REW text: fixed decimals, so the file is a pure function of the data
 #: (``%r`` would print 4.5 as ``4.5`` and 2.6999999999 as eleven digits).
 REW_DECIMALS = {"freq_hz": 6, "gain_db": 6, "q": 6}
+
+#: What a REW round trip is allowed to move a biquad coefficient, as ``report --check`` reads
+#: it. Not zero: the text prints six decimals, and six printed decimals of Q or frequency are
+#: already ~1e-6 of coefficient at a low-frequency high-Q section - a ten-filter cascade runs
+#: that arithmetic ten times. Anything above this is a real disagreement, not the text.
+REW_ROUND_TRIP_TOLERANCE: float = 4.0 * 10.0 ** -REW_DECIMALS["q"]
 
 #: The trace keys a channel's ``curves`` mapping holds.
 CURVE_KEYS: tuple[str, ...] = ("measured_db", "target_db", "eq_db", "corrected_db")
@@ -1622,6 +1634,20 @@ def _markdown_table(columns: Sequence[str], rows: Sequence[Sequence[str]]) -> li
     return out
 
 
+def _fmt_hz(value: object) -> str:
+    """A frequency for the prose tables - ``?`` when a plan (or a hand-written one) omits it."""
+    try:
+        return f"{float(value):g}"  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "?"
+
+
+def _fmt_band(value: object) -> str:
+    """``low-high`` for a band a document may not have at all (the prose lines use "... Hz")."""
+    parts = list(value) if isinstance(value, (list, tuple)) and len(value) == 2 else [None, None]
+    return f"{_fmt_hz(parts[0])}\u2013{_fmt_hz(parts[1])}"
+
+
 def render_markdown(
     plan: OptimizerPlan,
     *,
@@ -1648,7 +1674,7 @@ def render_markdown(
         f"{plan.session.get('input_bytes', 0) / 1e6:.1f} MB, sha256 `{str(plan.session.get('inputs_sha256', ''))[:16]}…` |",
         f"| target | `{plan.target.get('name', '?')}` fingerprint "
         f"`{str(plan.target.get('fingerprint', ''))[:16]}…`, crossover "
-        f"{plan.target.get('crossover_hz', '?'):g} Hz |",
+        f"{_fmt_hz(plan.target.get('crossover_hz'))} Hz |",
         "",
         "## The plan",
         "",
@@ -1687,7 +1713,7 @@ def render_markdown(
             lines += ["No PEQ on this output.", ""]
         facts = [
             f"target `{entry.target.get('name', '?')}` over "
-            f"{entry.target.get('band_hz', ['?', '?'])[0]:g}–{entry.target.get('band_hz', ['?', '?'])[1]:g} Hz",
+            f"{_fmt_band(entry.target.get('band_hz'))} Hz",
             _fit_line(entry),
         ]
         if entry.spl:
@@ -1753,7 +1779,7 @@ def _markdown_lines_for_multisub(document: Mapping[str, Any]) -> list[str]:
     lines = [
         f"Reference `{document.get('reference', '?')}`; "
         f"{len(document.get('positions', []))} seat(s) over "
-        f"{document.get('band_hz', ['?', '?'])[0]:g}–{document.get('band_hz', ['?', '?'])[1]:g} Hz.",
+        f"{_fmt_band(document.get('band_hz'))} Hz.",
         "",
         *_markdown_table(
             ("sub", "gain dB", "delay ms", "samples", "note"),
@@ -1834,7 +1860,7 @@ def render_html(plan: OptimizerPlan, *, inline_svg: Mapping[str, str] | None = N
         "target",
         f"<code>{html.escape(str(plan.target.get('name', '?')))}</code> fingerprint "
         f"<code>{html.escape(str(plan.target.get('fingerprint', ''))[:16])}…</code>, crossover "
-        f"{plan.target.get('crossover_hz', '?'):g} Hz",
+        f"{_fmt_hz(plan.target.get('crossover_hz'))} Hz",
     )
     out.append("</tbody></table>")
     out.append("<h2>The plan</h2>")
@@ -1876,9 +1902,7 @@ def render_html(plan: OptimizerPlan, *, inline_svg: Mapping[str, str] | None = N
             out.append("<p>No PEQ on this output.</p>")
         out.append("<ul>")
         for fact in (
-            f"target {entry.target.get('name', '?')} over "
-            f"{entry.target.get('band_hz', ['?', '?'])[0]:g}–"
-            f"{entry.target.get('band_hz', ['?', '?'])[1]:g} Hz",
+            f"target {entry.target.get('name', '?')} over {_fmt_band(entry.target.get('band_hz'))}",
             _fit_line(entry),
             f"crossover: {entry.crossover_text}",
         ):
@@ -1932,8 +1956,7 @@ def _multisub_html(document: Mapping[str, Any]) -> list[str]:
     out: list[str] = [
         f"<p>Reference <code>{html.escape(str(document.get('reference', '?')))}</code>; "
         f"{len(document.get('positions', []))} seat(s) over "
-        f"{document.get('band_hz', ['?', '?'])[0]:g}\u2013"
-        f"{document.get('band_hz', ['?', '?'])[1]:g} Hz.</p>"
+        f"{_fmt_band(document.get('band_hz'))}.</p>"
     ]
     out.append(
         _html_table(
@@ -2241,7 +2264,10 @@ def validate_artifacts(
     ``rew``             one text file per channel with filters, and each re-imports - through
                         :func:`minirew.minidsp.biquads.peaking` - to the same coefficients;
     ``write_plan``      the plan's own preset mapping is one ``xml write`` would accept;
-    ``flex-ht XML``     the preset is there (when one was written) and validates.
+    ``flex-ht XML``     the preset is there (when one was written) and validates;
+    ``verification``    if a ``verification.json`` is there (``mini-lu3.8`` wrote the plan by
+                        running the closed loop), it parses, names a decision, scored at least
+                        one channel, and has its markdown beside it.
 
     A directory with something missing fails with a line saying what, which is the whole
     point: silence is not a pass.
@@ -2354,8 +2380,11 @@ def validate_artifacts(
             )
             continue
         worst = biquad_agreement(entry.filters, parsed.filters, sample_rate_hz=plan.samplerate_hz)
-        if worst > 1e-6:
-            offenders.append(f"{entry.channel}: worst coefficient difference {worst:.3g}")
+        if worst > REW_ROUND_TRIP_TOLERANCE:
+            offenders.append(
+                f"{entry.channel}: worst coefficient difference {worst:.3g} "
+                f"(bound {REW_ROUND_TRIP_TOLERANCE:.1e})"
+            )
     check(
         "rew",
         not offenders,
@@ -2372,6 +2401,36 @@ def validate_artifacts(
     except MinirewError as exc:
         check("write_plan", False, str(exc))
 
+    verification = root / ARTIFACT_NAMES["verification"]
+    if verification.is_file():
+        try:
+            document = json.loads(verification.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            check("verification", False, f"{verification.name} is not JSON: {exc}")
+        else:
+            from .verify import VERIFICATION_SCHEMA
+
+            schema = str(document.get("schema", ""))
+            passes = document.get("passes") or []
+            rows = (passes[-1].get("rows") if passes else None) or []
+            faults: list[str] = []
+            if schema != VERIFICATION_SCHEMA:
+                faults.append(f"schema {schema!r} is not {VERIFICATION_SCHEMA!r}")
+            if not document.get("decision"):
+                faults.append("no decision: the report does not say why it stopped")
+            if not rows:
+                faults.append("no channels: nothing was scored")
+            markdown = root / ARTIFACT_NAMES["verification_md"]
+            if not markdown.is_file():
+                faults.append(f"no {ARTIFACT_NAMES['verification_md']} beside it")
+            check(
+                "verification",
+                not faults,
+                f"{len(passes)} pass(es), decision {document.get('decision')}, "
+                f"{len(rows)} channel(s) scored"
+                if not faults
+                else "; ".join(faults),
+            )
     xml_file = root / ARTIFACT_NAMES["xml"]
     if xml_file.is_file():
         limits = (

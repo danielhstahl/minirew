@@ -37,6 +37,7 @@ __all__ = [
     "PLOT_SIZE_IN",
     "PANEL_BAND_OCTAVES",
     "TRACES",
+    "VERIFY_TRACES",
     "figure_svg",
     "is_available",
     "panel_figure_svg",
@@ -59,6 +60,19 @@ TRACES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("predicted", "predicted: what the filters add", ("eq_db",)),
 )
 
+#: The same story as :data:`TRACES`, with one thing added to the middle panel: what the plan
+#: *predicted* the after curve would be, so a verification plot shows the claim and the
+#: measurement in the same axes (``mini-lu3.8``).
+VERIFY_TRACES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("before", "before: measured against the target", ("measured_db", "target_db")),
+    (
+        "after",
+        "after: re-measured with the plan, against what it predicted",
+        ("corrected_db", "predicted_db", "target_db"),
+    ),
+    ("predicted", "predicted: what the filters add", ("eq_db",)),
+)
+
 #: Line style per trace key: ``(colour, dash, width)``.  Colours are chosen to stay apart
 #: for the two common kinds of colour-blindness (blue/orange, not red/green).
 _STYLE: dict[str, tuple[str, str, float]] = {
@@ -66,6 +80,7 @@ _STYLE: dict[str, tuple[str, str, float]] = {
     "target_db": ("#8c8c8c", "--", 1.0),
     "corrected_db": ("#c25e00", "", 1.1),
     "eq_db": ("#1b7f4b", "", 1.3),
+    "predicted_db": ("#7a5cad", ":", 1.0),
 }
 
 _LABEL: dict[str, str] = {
@@ -73,6 +88,7 @@ _LABEL: dict[str, str] = {
     "target_db": "target",
     "corrected_db": "with plan",
     "eq_db": "PEQ",
+    "predicted_db": "predicted",
 }
 
 
@@ -149,7 +165,8 @@ def _draw_panel(
     ax.set_xlim(lo / pad, min(hi * pad, 24_000.0))
     ax.set_ylim(-24.0, 14.0)
     ax.set_ylabel("level (dB)")
-    ax.legend(loc="lower right", ncols=len(keys))
+    if ax.get_legend_handles_labels()[0]:
+        ax.legend(loc="lower right", ncols=len(keys))
 
 
 def _mark_filters(ax: Any, filters: Sequence[Mapping[str, Any]]) -> None:

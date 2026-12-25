@@ -356,11 +356,24 @@ class TestAudioSessionsProfiles:
 
 
 class TestGuards:
+    def test_verify_is_a_local_job_now_and_says_which_session_it_could_not_read(
+        self,
+    ) -> None:
+        """``verify`` grew a local half, so a bare ``verify`` is no longer a remote-only verb."""
+        code, _, err = run_cli("verify", "--session", "nowhere")
+        assert code == 2
+        assert "not a session" in err, err
+        assert "--remote" not in err
+
+    def test_verify_over_the_api_still_names_the_plan_it_should_check(self) -> None:
+        code, _, err = run_cli("verify", "--remote", "http://127.0.0.1:1/")
+        assert code == 2
+        assert "--plan-id" in err, err
+
     @pytest.mark.parametrize(
         "argv",
         [
             ["fetch", "--session", "x"],
-            ["verify", "--plan-id", "p", "--session", "s"],
             ["ping"],
         ],
     )

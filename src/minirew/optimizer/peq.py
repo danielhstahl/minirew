@@ -84,6 +84,7 @@ __all__ = [
     "PeqPlan",
     "PlanSet",
     "eq_curve_db",
+    "eq_response",
     "fit_peq",
     "fit_plan",
 ]
@@ -578,7 +579,43 @@ def eq_curve_db(
     num = (1.0 + alpha * a) + c * e + (1.0 - alpha * a) * (e * e)
     den = (1.0 + alpha / a) + c * e + (1.0 - alpha / a) * (e * e)
     magnitude = np.abs(num) / np.maximum(np.abs(den), 1e-300)
+    # Summed in the dB domain, exactly as the device's own cascade adds them: this is the
+    # arithmetic the committed goldens were generated with, and :func:`eq_response` agrees
+    # with it to float64 (a test pins that to 1e-6 dB).
     return np.sum(20.0 * np.log10(np.maximum(magnitude, 1e-300)), axis=0)
+
+
+def eq_response(
+    freqs: Sequence[float] | np.ndarray,
+    filters: Any,
+    *,
+    sample_rate_hz: int = DEFAULT_SAMPLE_RATE_HZ,
+) -> np.ndarray:
+    """The *complex* response of a filter set at ``freqs`` (same arithmetic, phase included).
+
+    :func:`eq_curve_db` is ``20 log10`` of this.  The phase matters when a plan is applied to
+    more than one measured transfer - a consolidated sub pair runs one biquad list per leg and
+    a different delay per leg, and the two legs' *sum* depends on their relative phase, so a
+    magnitude-only model cannot predict what the pair will measure (``mini-lu3.8``).
+    """
+    grid = np.asarray(freqs, dtype=float).reshape(-1)
+    params = _as_params(filters)
+    if grid.size == 0:
+        return np.zeros(0, dtype=complex)
+    if params.shape[0] == 0:
+        return np.ones(grid.size, dtype=complex)
+    fs = float(sample_rate_hz)
+    w = 2.0 * math.pi * grid[None, :] / fs
+    w0 = 2.0 * math.pi * params[:, 0:1] / fs
+    a = 10.0 ** (params[:, 2:3] / 40.0)
+    alpha = np.sin(w0) / (2.0 * params[:, 1:2])
+    c = -2.0 * np.cos(w0)
+    e = np.exp(-1j * w)
+    num = (1.0 + alpha * a) + c * e + (1.0 - alpha * a) * (e * e)
+    den = (1.0 + alpha / a) + c * e + (1.0 - alpha / a) * (e * e)
+    magnitude = np.abs(num) / np.maximum(np.abs(den), 1e-300)
+    phase = np.angle(num) - np.angle(den)
+    return np.prod(magnitude * np.exp(1j * phase), axis=0)
 
 
 # =====================================================================================

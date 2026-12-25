@@ -78,7 +78,7 @@ not be checkable by the next person to read this page.
 | Time alignment / speaker delays (REW's "Delay Centers") | `implemented` | `minirew delays --reference L --headroom-ms 12` (arrival modes `auto/threshold/max_energy/peak/reference`, `--offset-mode headroom\|tight`, whole-sample device output) | `mini-lu3.2`, [docs/delay-alignment.md](delay-alignment.md) |
 | Bass management: crossover pairs, redirected bass, LFE arithmetic | `implemented` | `[bass_management]` → the plan's crossover + `BM_DGain` columns → the preset | `mini-lu3.4`, [docs/bass-management.md](bass-management.md) |
 | **Multi-sub optimisation (MSO's whole point)**: a sub group's relative gain, relative delay and joint PEQ | `implemented` (pair, or trio) | on by default in `minirew optimize`; `--no-multisub` fits each sub alone; the pair's figures are in `plan.json`'s `sub_consolidation` block, and `minirew delays --sub-merged-offset / --sub-relative-delay` accepts numbers MSO already chose | `mini-lu3.5`, [docs/optimizer-multisub.md](optimizer-multisub.md) (+/-20 ms, +/-12 dB, the recorded 11.78 ms / 4.21 dB reproduced from the fixture) |
-| Re-measure and iterate until the gain stops improving (MSO's loop) | `open` | `minirew verify --remote ... --plan-id ID --session ID` compares a post-preset re-measurement with the plan's prediction (and says which channel moved); the *loop*, and a local plan-on-disk spelling of `verify`, are not there - asking locally is a refusal that names `--remote` | verification command: `mini-pep.6`; the loop is **`mini-lu3.8`** |
+| Re-measure and iterate until the gain stops improving (MSO's loop) | `implemented` | `minirew verify --session DIR` runs the loop on this machine: plan, re-measure (the operator's `--post-session` runs, the fake world, or a real backend once `--preset-loaded` says the preset is in), score plan-against-measurement per output - 1/6-oct RMS, worst octave band, delivered level - and refine on the *measured* residual until it is accepted, plateaus, runs out of slots, or turns out to be a null; `--remote --plan-id --session` still scores a stored plan | verification command: `mini-pep.6`; the loop: **`mini-lu3.8`** |
 | FIR filter design (MSO can emit FIR) | `deliberately not` | the Flex HT gives 10 biquad slots per output and the writer writes biquads; a FIR path would be a second signal chain, a second set of limits and a second set of goldens | [ADR 0003](adr/0003-scope-and-settings-budget.md); ADR [0002](adr/0002-the-writer-turns-a-plan-into-a-preset.md) |
 | Re-import MSO's *exported biquad* text (`b0=…, b1=…`) | `deliberately not` (the preset is the container) | MSO's filters are already inside the Flex HT preset as `type="adv"` slots: `minirew xml inspect` lists them as `imported (coefficients authoritative)`, `xml write` keeps them unless a plan overwrites one and *warns* when it does. The coefficient text itself has no reader - `parse_rew_peq_text` refuses that shape by design | `mini-yyl.2` (reader), `mini-yyl.4` (writer), [docs/minidsp-xml.md §6.3](minidsp-xml.md); the REW/MSO *filter* text (freq / Q / gain) *is* read - `read_rew_peq_file`, which is what `report --check` re-imports with. A reader for the coefficient text would be a scope change against [ADR 0003](adr/0003-scope-and-settings-budget.md), not an omission |
 | Manual filter editing in a GUI (REW's EQ1 / MSO's editor) | `deliberately not` | the interface is a plan document plus a preset; a hand-written write plan (`xml write --plan plan.toml`) is the "I know exactly what I want" path | [ADR 0003](adr/0003-scope-and-settings-budget.md); worked example `tests/golden/minidsp/plan.toml` |
@@ -263,8 +263,9 @@ USB directly), then re-measure and:
 $ minirew --remote http://measurement-box:8033 verify --plan-id <id> --session <post-preset session>
 ```
 
-`verify` says whether the room came out as the plan predicted, per channel; the iterate-until-
-plateau loop around it is `mini-lu3.8`.
+`verify` says whether the room came out as the plan predicted, per output - and locally it *is*
+the loop: `minirew verify --session DIR` re-measures, scores, and refines until the gains stop
+([docs/cli.md § `verify`](cli.md#verify-the-closed-loop)).
 
 ### The short version, if you already have MSO's numbers
 
@@ -288,7 +289,6 @@ workflow was when MSO was done with it.
 | gap | today | ticket |
 | --- | --- | --- |
 | REW measurements cannot be fed in | `optimize` needs a `minirew measure` run; the library can read REW text curves | **`mini-lu3.9`** |
-| no apply-and-iterate loop; `verify` is remote-only | `verify --plan-id` needs `--remote`; the refusal says so | **`mini-lu3.8`** |
 | no head-room *calculator*, only head-room enforcement | `xml write --dry-run` tells you a plan is over budget, not what is left | **`mini-lu3.10`** |
 | nothing writes to the Flex HT over USB | XML file out, load it in the console | **`mini-yyl.6`** (decision) |
 | no measurement history / artefact browser in the UI | runs and plans are on disk and listed by `sessions` / `report --list` | **`mini-pep.4`** |
@@ -348,7 +348,7 @@ vendored fixtures; `minirew` was invoked as `.venv/bin/python -m minirew.cli`.
 | 17 | `xml write --template channel_and_bm.xml --plan tests/golden/minidsp/plan.toml --dry-run` | `95026 bytes rendered, no file written` - the "I already have the numbers" path |
 | 18 | `audio probe`, `rig --rig rig52.toml`, `sessions`, `profiles save … --name preset2` + `profiles show preset2` + `profiles list`, `config -c configs/minirew.example.toml`, `summary` | all fine: probe `PASS` with the measured round trip (`input_latency_correction_s = 0.010666`), `rig` prints `5 satellite(s) + 2 sub(s) @ 48000 Hz, 2 mic position(s)`, `profiles save` writes `runs/profiles/preset2.json` and `measure --profile preset2` reads it back |
 | 19 | `serve --root remote --bind 127.0.0.1 --port 8391 --token …`, then `ping --remote …` and `--remote … measure spl --profile default --channel L` | `ok minirew 0.1.0 at http://127.0.0.1:8391 (api minirew-api/1, backend fake, auth required)`, then a normal SPL table over the API |
-| 20 | `verify --plan-id p1 --run-id cal` (local) | refusal, exit as documented: `minirew verify needs --remote (the plan and its verification live in the server's plan store)` - the gap in §5, stated by the tool itself |
+| 20 | `verify --session cal --out plan-out` (local), then `verify --plan-id p1 --session <post> --remote ...` | the local loop: plan, re-measure, score, refine, and a `verification.json` beside `plan.json` saying why it stopped; over the API, the same verdict about a stored plan |
 
 The repo's own end-to-end versions of these, if you want one command each:
 

@@ -90,7 +90,15 @@ from .rig import Rig, reference_rig
 from .session import Job, MeasurementSession, MeasurementStore
 from .signals import describe_sweep
 from .spl import SPLReading, TrimLimits, solve_gain_trims
-from .util import dumps, format_table
+from .util import dumps, format_table, read_json
+from .verify import (
+    DEFAULT_SMOOTHING,
+    BackendReMeasurer,
+    FakeWorldReMeasurer,
+    SessionReMeasurer,
+    VerifyOptions,
+    verify_session,
+)
 
 #: Exit code of a subcommand that is scaffolded but not implemented yet.
 NOT_IMPLEMENTED_EXIT = 4
@@ -1706,6 +1714,11 @@ def remote_report(args: argparse.Namespace, client: RemoteClient) -> int:
 
 def remote_verify(args: argparse.Namespace, client: RemoteClient) -> int:
     """``POST /api/plans/{id}/verify``: did the room agree with the plan it got?"""
+    if not args.plan_id:
+        raise ConfigError(
+            "`minirew verify --remote` needs --plan-id (which stored plan to check); a local "
+            "closed loop is `minirew verify --session DIR [--plan plan.json]`"
+        )
     body: dict[str, Any] = {"session_id": _session_id_of(args)}
     if args.tolerance_db is not None:
         body["tolerance_db"] = float(args.tolerance_db)
@@ -1802,12 +1815,138 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     )
 
 
+def _verify_rig(session: Path, args: argparse.Namespace) -> Rig:
+    """The rig a session was measured with (its manifest), or ``--profile``/the reference rig."""
+    if getattr(args, "profile", None):
+        return _load_rig(None if args.profile == "default" else args.profile)
+    manifest: dict[str, Any] = {}
+    path = Path(session) / MeasurementStore.MANIFEST
+    if path.is_file():
+        manifest = read_json(path)
+    if manifest.get("rig"):
+        return Rig.from_mapping(manifest["rig"])
+    return reference_rig()
+
+
+#: What an operator has to do between "plan" and "verified" on real hardware.
+VERIFY_IMPORT_INSTRUCTIONS = """the plan is written, not applied: load it and measure again.
+  1. load the preset (or import the REW text) - the artefacts are in {out}:
+       {xml}
+       {rew}
+  2. run the sweep set again:  minirew measure --session ... (same rig, same seats)
+  3. verify what came back:    minirew verify --session <pre-run> --post-session <post-run>
+Or, if you have already loaded it and want this command to do the sweep: add
+--preset-loaded. Nothing here can check that the preset went in, so it asks instead of guessing."""
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
-    """``minirew verify`` compares a plan with a re-measurement through the API."""
-    raise ConfigError(
-        "`minirew verify` needs --remote (the plan and its verification live in the server's"
-        " plan store): minirew verify --remote URL --plan-id ID --session ID"
+    """``minirew verify --session DIR``: the closed loop, headless (``mini-lu3.8``).
+
+    Three situations, and the command works out which one it is in:
+
+    * **``--post-session DIR``** - the operator applied the plan, measured again, and is
+      handing over the run: the honest real-hardware path, no simulation anywhere;
+    * **``--backend fake``** (the default) - CI and a bench with no box: the plan is applied
+      to the fake world implied by the rig and the sweep set is re-run through it, so the
+      loop, the verdict and the artefacts are all exercised without a sound card;
+    * **a real backend without ``--preset-loaded``** - the loop cannot know the plan is in the
+      box, so it writes the plan's artefacts, says what to do next, and returns *unverified*
+      rather than dress a prediction up as a measurement.
+
+    Exit 1 with ``--strict`` unless the verdict is "accepted"; a null-limited room is a fact
+    about the room, not a failed command.
+    """
+    config = _config_with_overrides(args)
+    session = _session_dir(args)
+    smoothing = args.smoothing or DEFAULT_SMOOTHING
+    options = VerifyOptions.from_config(
+        config,
+        **{
+            key: value
+            for key, value in {
+                "smoothing": smoothing,
+                "tolerance_db": args.tolerance_db,
+                "band_max_db": args.band_max_db,
+                "min_gain_db": args.min_gain_db,
+                "max_passes": args.max_passes,
+                "budget_s": args.budget_seconds,
+            }.items()
+            if value is not None
+        },
     )
+    #: Where a re-measurement goes when the loop does the measuring: next to the run it
+    #: verifies, the way ``minirew measure`` would have put it there.
+    root = session.parent
+    plan: OptimizerPlan | None = None
+    if args.plan:
+        source = Path(args.plan)
+        plan = OptimizerPlan.load(source / ARTIFACT_NAMES["plan"] if source.is_dir() else source)
+    out = _plan_out(args, session)
+    rig = _verify_rig(session, args)
+    remeasure: Any
+    notes: list[str] = []
+    if args.post_session:
+        remeasure = SessionReMeasurer(list(args.post_session))
+        notes.append(f"verified against {len(args.post_session)} operator-measured session(s)")
+    elif str(getattr(args, "backend", "fake")) == "fake":
+        remeasure = FakeWorldReMeasurer(rig=rig, root=root, run_id=f"verify-{session.name}")
+        notes.append(
+            "re-measured on the fake world implied by the rig (not a real room): this proves "
+            "the loop, the verdicts and the artefacts, not the room"
+        )
+    elif args.preset_loaded:
+        remeasure = BackendReMeasurer(
+            rig=rig,
+            backend=getattr(args, "backend", "alsa"),
+            root=root,
+            run_id=f"verify-{session.name}",
+        )
+        notes.append("re-measured on the real rig, as confirmed by --preset-loaded")
+    else:
+        remeasure = None
+        notes.append(
+            VERIFY_IMPORT_INSTRUCTIONS.format(
+                out=out,
+                xml=str(out / ARTIFACT_NAMES["xml"]),
+                rew=f"{out / ARTIFACT_NAMES['rew_dir']}/*.rew.txt",
+            )
+        )
+    report = verify_session(
+        session,
+        out=out,
+        template=args.template,
+        plots=not args.no_plots,
+        config=config,
+        rig=rig,
+        plan=plan,
+        remeasure=remeasure,
+        options=options,
+        position=args.position,
+        channels=channels_from_args(args),
+    )
+    payload = report.to_json_dict()
+    payload["notes"] = notes
+    text = f"{report.summary()}\n\n{report.table()}"
+    if notes:
+        text += "\n\n" + "\n".join(notes)
+    if report.artifacts:
+        named = sorted(
+            Path(value).name
+            for key, value in report.artifacts.items()
+            if not key.startswith(("plot:", "verify-plot:", "rew:"))
+        )
+        rew = sum(1 for key in report.artifacts if key.startswith("rew:"))
+        plots = sum(1 for key in report.artifacts if key.startswith(("plot:", "verify-plot:")))
+        extra = [
+            f"{count} {noun}(s)" for count, noun in ((rew, "REW file"), (plots, "plot")) if count
+        ]
+        text += (
+            f"\n\nwrote {len(report.artifacts)} file(s) to {out}: "
+            + ", ".join(named)
+            + (", plus " + ", ".join(extra) if extra else "")
+        )
+    failed = args.strict and not report.accepted
+    return _emit_as(payload, args.json, text, RESULT_FAILED_EXIT if failed else 0)
 
 
 # ---------------------------------------------------------------------------------
@@ -2486,12 +2625,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser(
         "verify",
-        help="check a plan against the re-measurement made after its preset was loaded",
+        help="the closed loop: apply the plan, re-measure, score it, refine until gains plateau",
     )
     p.add_argument(
-        "--plan-id", dest="plan_id", required=True, help="the plan to check (needs --remote)"
+        "--plan-id", dest="plan_id", help="--remote: the stored plan to check (required there)"
     )
-    p.add_argument("--session", help="the session measured *after* the preset went in")
+    p.add_argument(
+        "--plan",
+        help="a plan.json (or the directory holding one) to verify instead of fitting one",
+    )
+    p.add_argument(
+        "--session",
+        help="the pre-EQ session to verify against (or, with --post-session, the run measured "
+        "*after* the preset went in)",
+    )
     p.add_argument("--run-id", dest="run_id", help="same as --session")
     p.add_argument(
         "--tolerance-db",
@@ -2504,12 +2651,59 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--channel", action="append", dest="channels", help="narrow the comparison (repeatable)"
     )
+    p.add_argument(
+        "--post-session",
+        dest="post_session",
+        action="append",
+        metavar="DIR",
+        help="a run measured *after* the plan was applied (repeatable: pass 1, pass 2, ...)",
+    )
     p.add_argument("--verify-id", dest="verify_id", help="ask for a specific verification id")
     p.add_argument(
         "--strict",
         action="store_true",
-        help="a channel the plan never fitted (no-fit) fails the check too",
+        help="exit 1 unless the verdict is accepted (local), or a no-fit channel fails (remote)",
     )
+    p.add_argument(
+        "--max-passes",
+        dest="max_passes",
+        type=int,
+        help="plans the loop may produce, first one included (default 3)",
+    )
+    p.add_argument(
+        "--budget-seconds",
+        dest="budget_seconds",
+        type=float,
+        help="wall-clock budget for the whole loop, re-measurements included (default 120)",
+    )
+    p.add_argument(
+        "--min-gain-db",
+        dest="min_gain_db",
+        type=float,
+        metavar="DB",
+        help="a pass that buys less than this is the plateau (default 0.25)",
+    )
+    p.add_argument(
+        "--band-max-db",
+        dest="band_max_db",
+        type=float,
+        metavar="DB",
+        help="acceptance bound on the worst octave band (default 4x the RMS tolerance)",
+    )
+    p.add_argument(
+        "--out", help="directory for the plan and its verification (default: plan-<run>)"
+    )
+    p.add_argument(
+        "--template",
+        help="current Flex HT preset to write the verified plan onto (writes flex-ht-settings.xml)",
+    )
+    p.add_argument(
+        "--preset-loaded",
+        dest="preset_loaded",
+        action="store_true",
+        help="confirm the plan is already in the box, so a real backend may be re-measured",
+    )
+    p.add_argument("--no-plots", action="store_true", help="skip the plots (no matplotlib needed)")
     _add_remote_options(p)
     p.set_defaults(func=cmd_verify)
 
