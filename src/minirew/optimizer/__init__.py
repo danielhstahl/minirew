@@ -5,6 +5,12 @@ that turns a smoothed measured curve plus a target into *up to N* peaking biquad
 output - frequency, Q and gain - inside the limits the device and the operator allow.
 The objective, the limits and the algorithm are written up in ``docs/optimizer-peq.md``.
 
+``minirew.optimizer.multisub`` is the step that has to happen *before* a sub's PEQ means
+anything (``mini-lu3.5``): it solves a two-sub pair for relative gain and relative delay
+so they behave as one virtual subwoofer, then fits the PEQ of that merged pair against
+the sub target under the head-room rule.  Its objective, bounds and cost are written up in
+``docs/optimizer-multisub.md``.
+
 What deliberately lives elsewhere:
 
 * the target the fit aims at - :mod:`minirew.target` (``mini-lu3.1``);
@@ -18,6 +24,17 @@ What deliberately lives elsewhere:
 from __future__ import annotations
 
 from ..errors import PeqFitError
+from .multisub import (
+    HeadroomRule,
+    SearchCost,
+    SearchOptions,
+    SubArray,
+    SubConsolidation,
+    SubMeasurement,
+    SubSetting,
+    consolidate_subs,
+    synthetic_sub_room,
+)
 from .peq import (
     ChannelInput,
     FitMetrics,
@@ -34,6 +51,15 @@ from .peq import (
 
 __all__ = [
     "ChannelInput",
+    "HeadroomRule",
+    "SearchCost",
+    "SearchOptions",
+    "SubArray",
+    "SubConsolidation",
+    "SubMeasurement",
+    "SubSetting",
+    "consolidate_subs",
+    "synthetic_sub_room",
     "FitMetrics",
     "FitOptions",
     "NullPolicy",
