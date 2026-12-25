@@ -10,6 +10,7 @@ a later ticket needs to read:
 ``[target]``    the target curve the optimiser aims at (built-in, points or file)
 ``[optimizer]`` the limits a generated filter set must respect
 ``[logging]``   log level and format
+``[api]``       ``minirew serve``: bind address, port and bearer token
 
 Load with :func:`load_config` (or ``AppConfig.load``/``AppConfig.find``); every parser
 failure is reported as :class:`~minirew.errors.ConfigError` with the offending key in
@@ -48,6 +49,7 @@ __all__ = [
     "DEFAULT_CONFIG_NAMES",
     "ENV_CONFIG_PATH",
     "HARMAN_HT_TARGET_POINTS",
+    "ApiConfig",
     "BassManagement",
     "Layout",
     "LoggingConfig",
@@ -810,6 +812,36 @@ class LoggingConfig(_Model):
 # ---------------------------------------------------------------------------------
 
 
+class ApiConfig(_Model):
+    """``minirew serve``: the HTTP control API (``mini-pep.1``).
+
+    The token is a secret, so the file is only one way to supply it: ``--token`` and
+    ``$MINIREW_API_TOKEN`` both win over it, and the shipped example leaves it commented.
+    A server bound anywhere but loopback has to have one - see
+    :meth:`minirew.server.ServerSettings.validate`.
+    """
+
+    #: Loopback by default: the API is a LAN control surface, not a public endpoint.
+    bind: str = "127.0.0.1"
+    port: int = Field(default=8080, ge=1, le=65535)
+    #: Bearer token every request must carry (``None`` means auth is off).
+    token: str | None = None
+    #: Progress events kept per session for the SSE stream (and for a late subscriber).
+    max_events: int = Field(default=512, ge=16, le=100_000)
+    #: One structured log line per request (method, path, status, duration).
+    log_requests: bool = True
+
+    @field_validator("bind")
+    @classmethod
+    def _strip_bind(cls, value: str) -> str:
+        return str(value).strip() or "127.0.0.1"
+
+    @field_validator("token", mode="before")
+    @classmethod
+    def _empty_token_is_none(cls, value: Any) -> Any:
+        return None if value == "" else value
+
+
 class AppConfig(_Model):
     """Everything ``minirew`` reads from a config file."""
 
@@ -825,6 +857,7 @@ class AppConfig(_Model):
     optimizer: OptimizerLimits = Field(default_factory=OptimizerLimits)
     bass_management: BassManagement = Field(default_factory=BassManagement)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
     #: Set by the loader, never part of the file itself.
     source_path: Path | None = Field(default=None, exclude=True, repr=False)
 

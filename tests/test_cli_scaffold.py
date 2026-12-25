@@ -2,11 +2,13 @@
 
 Three things are pinned here, because every later ticket hangs off them:
 
-* ``minirew --help`` lists every documented subcommand, and the scaffold stubs still print a
-  parseable ``not_implemented`` JSON error and exit ``4`` - no traceback, no half-written file.
-  Only ``serve`` is left: ``report`` is the optimiser report since ``mini-lu3.6``
+* ``minirew --help`` lists every documented subcommand, and a scaffolded stub prints a
+  parseable ``not_implemented`` JSON error and exits ``4`` - no traceback, no half-written
+  file. Nothing is a stub now: ``report`` joined in ``mini-lu3.6``
   (``tests/test_report_cli.py``), ``xml`` writes presets since ``mini-yyl.4``
-  (``tests/test_minidsp_config_write.py``), and ``measure`` has worked from the start.
+  (``tests/test_minidsp_config_write.py``), and ``serve`` became the control API in
+  ``mini-pep.1`` (``tests/test_server_routes.py``) - which is why it must never be run
+  in-process here.
 * the installed package exposes the console script and the modules the epic promises
   (``cli``, ``config``, ``logging``), and ``pyproject.toml`` declares the dependencies
   and dev tools the CI jobs and the ``Makefile`` targets use;
@@ -36,7 +38,10 @@ from minirew.rig import Rig
 from minirew.util import SOUND_SPEED_M_S
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-STUBS = ("serve",)
+#: Driven by the live registry so the next scaffolded command is covered by one line in
+#: ``cli.py``. Empty today - and ``serve`` in particular must never be dispatched in-process,
+#: because it now binds a socket and runs until interrupted.
+STUBS: tuple[str, ...] = tuple(STUB_COMMANDS)
 
 
 def run_cli(*argv: str, capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
@@ -89,6 +94,11 @@ class TestScaffoldStubs:
         for command in STUBS:
             assert command in names
 
+    def test_serve_is_the_api_now_and_must_not_be_run_in_process(self) -> None:
+        """``serve`` graduated in ``mini-pep.1``; dispatching it here would block on uvicorn."""
+        assert "serve" not in STUB_COMMANDS
+        assert "serve" in subcommand_names()
+
     def test_optimize_is_implemented_and_is_no_longer_a_stub(self) -> None:
         """``optimize`` graduated in ``mini-lu3.6``: it plans, and refuses instead of stubbing."""
         assert "optimize" not in STUB_COMMANDS
@@ -122,7 +132,7 @@ class TestScaffoldStubs:
 class TestCommandSurface:
     def test_documented_subcommands_are_all_wired(self) -> None:
         names = subcommand_names()
-        for command in (*STUBS, "measure", "config", "devices", "summary", "version"):
+        for command in ("serve", "measure", "config", "devices", "summary", "version"):
             assert command in names, f"minirew {command} is missing"
 
     def test_help_lists_the_stubs_without_a_traceback(

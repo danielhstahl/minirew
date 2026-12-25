@@ -30,8 +30,8 @@ apt install libportaudio2                 # only for real audio I/O (ALSA)
 ```
 
 Python >= 3.11. Runtime deps: numpy, scipy, sounddevice (ALSA/PortAudio), pydantic and
-PyYAML (the config file), fastapi/uvicorn/click (the control API `minirew serve` will
-host). `sounddevice` is imported lazily, so nothing needs a sound card to import.
+PyYAML (the config file), fastapi/uvicorn (the control API `minirew serve` hosts).
+`sounddevice` is imported lazily, so nothing needs a sound card to import.
 
 ## Quick start
 
@@ -156,7 +156,7 @@ is `00000000` in every preset anyone has read, so the writer preserves them.
 | `xml inspect`, `xml diff`, `xml validate` | implemented: read a preset as a table, diff two of them, check one against the format and the device limits (§ [docs/minidsp-xml.md §15](docs/minidsp-xml.md)) |
 | `optimize` | implemented: a measurement session in, `plan.json` + `report.md`/`report.html` + REW PEQ text + (with `--template`) the Flex HT preset out, headless; `make optimize-check` runs it end to end (§ [docs/optimizer-report.md](docs/optimizer-report.md)) |
 | `report` | implemented: re-render a stored plan's report (`--plan`), or validate a directory of artefacts with `--check DIR` and a non-zero exit (§ [docs/optimizer-report.md](docs/optimizer-report.md) §6) |
-| `serve` | scaffolded stub: it parses its final option set, prints a `not_implemented` JSON error and exits **4** |
+| `serve` | implemented: the REST + SSE control API over the run store - start a session, watch it, download it, plan it (§ [docs/api.md](docs/api.md)) |
 
 ```console
 $ minirew xml write --template "tests/fixtures/minidsp/Flex HTx-settings-2.xml" \
@@ -284,18 +284,39 @@ PASS    plan.json    schema minirew-optimizer-plan/1, 3 channels, 28 input hashe
 ...
 ```
 
-The one remaining stub, so the web front end can be written against it today:
+The control API, for a web front end that drives one rig (one measurement at a time, bearer
+token, SSE progress):
 
 ```console
-$ minirew serve --run-id demo
-{
-  "error": "not_implemented",
-  "command": "minirew serve",
-  "message": "minirew serve is scaffolded but not implemented yet: it will run the FastAPI control API (uvicorn) over the run store",
-  "exit_code": 4,
-  "options": { "root": "runs" }
-}
+$ minirew serve --root runs --port 8033 --token "$TOKEN"
+minirew 0.1.0 control API on http://127.0.0.1:8033 (docs at /docs)
+  auth: bearer token required
+  run store: runs  backend: fake
 ```
+
+```console
+$ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+       -d '{"channels":["L","R"],"positions":["mlp"]}' localhost:8033/api/sessions
+{"session_id": "run-20260310-091500-a1b2c3", "status": "queued", "jobs_total": 2, ...}
+
+$ curl -sN -H "Authorization: Bearer $TOKEN" localhost:8033/api/sessions/run-20260310-091500-a1b2c3/events
+id: 1
+event: session_started
+data: {"session_id": "run-20260310-091500-a1b2c3", "jobs": ["L@mlp", "R@mlp"], "kinds": ["ir"]}
+
+id: 2
+event: job_started
+data: {"job": "L@mlp", "channel": "L", "position": "mlp", "index": 1, "jobs_total": 2}
+...
+id: 7
+event: session_completed
+data: {"status": "completed", "counts": {"done": 2}, "duration_s": 2.31, "ok": true}
+```
+
+A session id is a run id: the same directory `minirew summary --run-id` reads, so a run
+started in the browser is archived by the CLI unchanged. `minirew serve --print-config` prints
+the resolved settings and exits without binding, for deployment smoke tests. The contract -
+auth, the error envelope, every endpoint and event type - is [docs/api.md](docs/api.md).
 
 Exit codes: `0` ok, `1` a measurement or check failed, `2` bad config / bad input (the
 message is on stderr), `4` subcommand not implemented yet.  Logs go to stderr - never
@@ -366,6 +387,7 @@ the recorded rig's delays are reproduced to 0.1 ms by the tests
 | `tests/golden/` | this repo's own expected output - a write plan and the preset it generates - byte-compared by the tests, and deliberately outside `tests/fixtures/` so the manifest keeps claiming only upstream data |
 | `tests/validation/` | the optimiser validation corpus (`mini-lu3.7`): five seeded synthetic rooms, the measurement path, the quality floors (improvement, prediction honesty, runtime) and the end-to-end preset check - the same corpus the `optimiser_validation_corpus` benchmark case fits (§ [tests/validation/README.md](tests/validation/README.md)) |
 | `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only |
+| `docs/api.md` | the control API contract: settings and their precedence, bearer auth, the error envelope and its codes, the session lifecycle, the SSE event stream, profiles, devices and plans |
 | `docs/minidsp-xml.md` | the reverse-engineered Flex HT settings-XML contract: word address map, float32/delay encodings, `<bypass>` polarity, biquad conventions, and (§14) the writer that implements it |
 | `docs/target-curves.md` | the target-curve contract: the file format and its refusals, the shaping formulas, the per-class/LFE bands, the reference-level normalization and the stored-target schema |
 | `docs/delay-alignment.md` | the time-alignment contract: which IR-start rule each mode implements and how biased it is, why the reference speaker keeps 12 ms of headroom, the merged-subwoofer rule, and how the recorded rig's delays are reproduced to 0.1 ms |

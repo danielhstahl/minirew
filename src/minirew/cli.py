@@ -22,9 +22,10 @@ Four families of subcommands live here:
   the REW PEQ text and - given a template preset - the Flex HT XML, fully headless;
   ``report`` re-renders those from a stored plan or validates a directory of them
   (``--check``), which is the step CI runs;
-* the scaffold stub - ``serve`` - which parses its future options, prints a
-  ``not_implemented`` JSON error and exits :data:`NOT_IMPLEMENTED_EXIT`, so the web front end
-  can be written against the final command surface today.
+* ``serve``, the remote control API (``minirew.server``, ``mini-pep.1``): it hosts the REST +
+  SSE control surface over the run store with bearer-token auth, and it is the one command
+  that imports fastapi/uvicorn - lazily, so every other command stays fast and hardware- and
+  web-framework-free.
 """
 
 from __future__ import annotations
@@ -78,12 +79,11 @@ NOT_IMPLEMENTED_EXIT = 4
 DEFAULT_IGNORE_TEXT = ", ".join(DEFAULT_IGNORE)
 
 #: Scaffold stubs and the promise each one makes (kept in sync with the epic).
-#:
-#: ``report`` and ``xml`` graduated (``mini-lu3.6`` and ``mini-yyl.4``); ``optimize`` joined
-#: them here - it plans now. What is left is the web front end.
-STUB_COMMANDS: dict[str, str] = {
-    "serve": "it will run the FastAPI control API (uvicorn) over the run store",
-}
+#: Nothing is scaffolded right now: ``report``, ``xml`` and ``optimize`` graduated in
+#: ``mini-lu3.6``/``mini-yyl.4``/``mini-yyl.5`` and ``serve`` in ``mini-pep.1``.  The stub
+#: machinery below stays - ``cmd_not_implemented`` is how the next scaffolded command lands,
+#: and a caller that tries a stub still gets parseable JSON and a stable exit code.
+STUB_COMMANDS: dict[str, str] = {}
 
 
 def _load_rig(path: str | None) -> Rig:
@@ -773,8 +773,54 @@ def cmd_report(args: argparse.Namespace) -> int:
     return _emit(payload, args.json, text)
 
 
+def cmd_serve(args: argparse.Namespace) -> int:
+    """``minirew serve``: the REST + SSE control API (``mini-pep.1``).
+
+    The import is inside the function on purpose: fastapi and uvicorn are runtime
+    dependencies of *this command*, and nothing else should pay their import cost (or
+    require them at all on a machine that only measures).
+
+    Everything about where it listens is resolved by
+    :meth:`minirew.server.settings.ServerSettings.resolve` - flag, then environment
+    (``$MINIREW_API_TOKEN`` and friends), then the config file's ``[api]`` section - and
+    a routable bind without a token is refused before the socket opens.
+    """
+    from .server import ServerSettings, serve
+    from .server.settings import ENV_API_TOKEN
+
+    config = load_config(args.config)
+    settings = ServerSettings.resolve(
+        config=config,
+        config_path=None if not args.config else str(args.config),
+        bind=args.bind,
+        port=args.port,
+        token=args.token,
+        root=args.root,
+        backend=args.backend,
+        allow_unauthenticated=bool(getattr(args, "allow_unauthenticated", False)),
+    )
+    settings.validate()
+    if bool(getattr(args, "print_config", False)):
+        # A deployment smoke test: `minirew serve --print-config | jq .port` proves the flags,
+        # the environment and [api] all agree - without taking a port.
+        return _emit(settings.public_dict(), True, "")
+    if args.json:
+        # Machine-readable first line, then the server: stdout is otherwise never written by
+        # this command, so a supervisor can read the bound address out of the log instead.
+        print(dumps(settings.public_dict(), indent=2))
+    log = get_logger("serve")
+    log.debug(
+        "serving %s (auth=%s, backend=%s)", settings.url, bool(settings.token), settings.backend
+    )
+    if not settings.auth_required:
+        get_logger("serve").warning(
+            "serving without a bearer token; set --token or $%s to require one", ENV_API_TOKEN
+        )
+    return serve(settings, dev=bool(args.dev))
+
+
 # ---------------------------------------------------------------------------------
-# Scaffold stubs (serve)
+# Scaffold stubs (none right now; see STUB_COMMANDS)
 # ---------------------------------------------------------------------------------
 
 
@@ -1055,13 +1101,48 @@ def build_parser() -> argparse.ArgumentParser:
     )
     v.set_defaults(func=cmd_xml_validate)
 
+    # --- serve: the control API (implemented in mini-pep.1) --------------------
+    p = sub.add_parser(
+        "serve",
+        help="host the control API: REST + SSE progress, bearer-token auth",
+    )
+    p.add_argument(
+        "--bind",
+        "--host",
+        dest="bind",
+        default=None,
+        help="bind address (default: [api] bind, else 127.0.0.1)",
+    )
+    p.add_argument(
+        "--port", type=int, default=None, help="bind port (default: [api] port, else 8080)"
+    )
+    p.add_argument(
+        "--token",
+        default=None,
+        help="bearer token every request must carry (or $MINIREW_API_TOKEN, or [api] token)",
+    )
+    p.add_argument(
+        "--root",
+        default=None,
+        help="store root: run directories, profiles and plans (default: runs_root)",
+    )
+    p.add_argument(
+        "--allow-unauthenticated",
+        action="store_true",
+        help="allow a non-loopback bind with no token (a trusted network is assumed)",
+    )
+    p.add_argument(
+        "--dev", action="store_true", help="reload on source changes (needs the source tree)"
+    )
+    p.add_argument(
+        "--print-config",
+        action="store_true",
+        help="print the resolved settings as JSON and exit, without binding a socket",
+    )
+    p.set_defaults(func=cmd_serve)
+
     # --- scaffold stubs: real option surface, not-implemented bodies ------------
-    p = sub.add_parser("serve", help="serve the HTTP control API (not implemented yet)")
-    p.add_argument("--host", default="127.0.0.1", help="bind address")
-    p.add_argument("--port", type=int, default=8080, help="bind port")
-    p.add_argument("--root", default="runs", help="run store to serve")
-    p.add_argument("--dev", action="store_true", help="reload on source changes")
-    p.set_defaults(func=cmd_not_implemented)
+    # (none right now - STUB_COMMANDS is empty; see cmd_not_implemented)
 
     p = sub.add_parser(
         "optimize",

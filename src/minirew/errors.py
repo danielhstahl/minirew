@@ -43,6 +43,17 @@ class MeasurementFailed(MinirewError):
     """A measurement job failed after all retries."""
 
 
+class SessionCancelled(MeasurementFailed):
+    """A running measurement session was cancelled by an operator or the HTTP API.
+
+    Raised between jobs (and inside an injected backend's ``play_capture``) by the
+    session runner in :mod:`minirew.server`, because :class:`~minirew.session.MeasurementSession`
+    is a synchronous loop and the only honest way to stop one is to refuse the next job.
+    A cancelled job is put back to ``pending`` in the journal, so ``--resume`` re-measures
+    exactly the jobs that never ran.
+    """
+
+
 class DelayExtractionError(MeasurementFailed):
     """A channel's impulse response cannot be timed (``mini-lu3.2``).
 
@@ -213,6 +224,7 @@ __all__ = [
     "MinirewError",
     "PeqFitError",
     "PlanningError",
+    "SessionCancelled",
     "SettingsPlanError",
     "SettingsXmlError",
     "TargetCurveError",

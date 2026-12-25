@@ -230,3 +230,22 @@ format = "text"
 # file = "logs/minirew.log"
 # [logging.module_levels]
 # audio_io = "DEBUG"
+
+# --------------------------------------------------------------------------
+# [api] `minirew serve`: the REST + SSE control API over the run store.
+# Every one of these is also a flag and an environment variable (see
+# docs/api.md); the precedence is flag, then $MINIREW_API_*, then this file.
+# The token is a secret, so a real deployment usually leaves it out of the file
+# and passes $MINIREW_API_TOKEN instead.
+# --------------------------------------------------------------------------
+[api]
+# Loopback by default: this is a LAN control surface, not a public endpoint. A
+# bind that is not loopback is refused at startup unless a token is set (or
+# --allow-unauthenticated was passed deliberately).
+bind = "127.0.0.1"
+port = 8080
+# bearer token every request must carry; comment it out only on loopback.
+# token = "change-me"
+# root = "runs"          # run directories, plus profiles/ and plans/ beside them
+max_events = 512         # progress events kept per session for the SSE stream
+log_requests = true      # one structured log line per request

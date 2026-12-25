@@ -12,8 +12,11 @@ delay, the default operator config, and a scratch directory.
 
 from __future__ import annotations
 
+import json
 import math
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +25,7 @@ import pytest
 
 from minirew.audio_io import FakeBackend
 from minirew.config import AppConfig
+from minirew.errors import SessionCancelled
 from minirew.fake import fake_backend_for
 from minirew.rig import ChannelSpec, MicPosition, Rig, reference_positions, reference_rig
 from minirew.signals import SweepSpec, make_log_sweep, sweep_start_index
@@ -348,3 +352,247 @@ def report_artifacts(fixture_session: Path, tmp_path_factory: pytest.TempPathFac
     out = tmp_path_factory.mktemp("report-out")
     plan = plan_from_session(fixture_session, stamp=REPORT_STAMP)
     return write_artifacts(plan, out, template=VENDOR_PRESET)
+
+
+# --------------------------------------------------------------------------------
+# The control API fixtures (ticket mini-pep.1)
+#
+# What the HTTP tests share: a server root under tmp, a three-channel rig with short
+# sweeps (so a whole session measures in about half a second), the bearer header, and
+# ``GateBackend`` - a backend that blocks inside ``play_capture`` until a test releases
+# it.  The gate is what makes the interesting concurrency cases deterministic instead of
+# racy: "a second session while the first holds the device" and "cancel mid-run" both need
+# a measurement that is *known* to be in flight, and a fake that finishes in 0.2 s never
+# gives you that reliably.
+# --------------------------------------------------------------------------------
+
+#: The token every API test's server is configured with (``--token`` for a real one).
+API_TOKEN = "test-token"
+
+
+def bearer(token: str = API_TOKEN) -> dict[str, str]:
+    """The ``Authorization`` header a request has to carry."""
+    return {"Authorization": f"Bearer {token}"}
+
+
+def short_sweep(low: float, high: float, duration_s: float = 0.6) -> dict[str, float]:
+    """A rig-file sweep mapping short enough for a test suite."""
+    return {
+        "fstart": low,
+        "fend": high,
+        "duration_s": duration_s,
+        "level_dbfs": -18.0,
+        "trailing_silence_s": 0.1,
+    }
+
+
+def api_rig_document() -> dict[str, Any]:
+    """The API fixture rig as a rig *document* (the shape ``POST /api/profiles`` takes)."""
+    return {
+        "name": "api-fixture",
+        "ir_length_s": 0.2,
+        "smoothing": ["1/6"],
+        "channels": [
+            {
+                "name": "L",
+                "output": 1,
+                "kind": "satellite",
+                "group": "mains",
+                "spl_target_db": 75.0,
+                "position_m": [-1.5, 2.6, 0.9],
+                "sweep": short_sweep(200.0, 8000.0),
+            },
+            {
+                "name": "R",
+                "output": 2,
+                "kind": "satellite",
+                "group": "mains",
+                "spl_target_db": 75.0,
+                "position_m": [1.5, 2.6, 0.9],
+                "sweep": short_sweep(200.0, 8000.0),
+            },
+            {
+                "name": "SubFront",
+                "output": 6,
+                "kind": "sub",
+                "group": "subs",
+                "spl_target_db": 78.0,
+                "position_m": [-2.2, 3.0, 0.0],
+                "sweep": short_sweep(20.0, 120.0),
+            },
+        ],
+        "positions": [
+            {"name": "mlp", "xyz_m": [0.0, 0.0, 1.0]},
+            {"name": "seat", "xyz_m": [0.4, 0.0, 1.0]},
+        ],
+    }
+
+
+class GateBackend:
+    """A backend whose captures block until a test releases the gate.
+
+    It wraps the ordinary fake world, so once released it measures normally.  Each
+    capture waits for the gate and then clears it again (a turnstile), so a test can walk a
+    session job by job: release, read the ``job_done`` event, release again.  It polls the
+    run's ``cancel`` event while it waits, which is what makes a mid-run cancellation
+    observable without a sleep anywhere.
+    """
+
+    def __init__(self, inner: Any, gate: threading.Event, cancel: threading.Event | None = None):
+        self.inner = inner
+        self.gate = gate
+        self.cancel = cancel if cancel is not None else threading.Event()
+        self.entered: list[dict[str, Any]] = []
+
+    @property
+    def name(self) -> str:
+        return str(getattr(self.inner, "name", "gated"))
+
+    def wait_for_gate(self, context: Mapping[str, Any] | None = None) -> None:
+        self.entered.append(dict(context or {}))
+        while not self.gate.is_set():
+            if self.cancel.is_set():
+                raise SessionCancelled("the gated backend was cancelled while waiting")
+            time.sleep(0.005)
+        self.gate.clear()
+
+    def play_capture(self, playback: Any, **kwargs: Any) -> Any:
+        self.wait_for_gate(kwargs.get("context"))
+        return self.inner.play_capture(playback, **kwargs)
+
+    def record(self, **kwargs: Any) -> Any:
+        self.wait_for_gate(kwargs.get("context"))
+        return self.inner.record(**kwargs)
+
+    def __getattr__(self, item: str) -> Any:  # devices(), close(), rooms, ...
+        return getattr(self.inner, item)
+
+
+@pytest.fixture
+def api_root(tmp_path: Path) -> Path:
+    """An empty server root (it creates ``profiles/`` and ``plans/`` itself)."""
+    root = tmp_path / "server-root"
+    root.mkdir()
+    return root
+
+
+@pytest.fixture(scope="session")
+def api_rig() -> Rig:
+    """Three channels, two seats, sub-second sweeps: the API tests' default profile."""
+    return Rig.from_mapping(api_rig_document())
+
+
+@pytest.fixture
+def make_api_client(api_rig: Rig) -> Any:
+    """Build a ``TestClient`` over a fresh server (see :func:`minirew.server.create_app`).
+
+    ``backend_factory`` is the injection point the ticket is built around: pass
+    ``gate_factory(gate)`` to get a session that waits for permission to make a sound.
+    """
+
+    def factory(
+        root: Path,
+        *,
+        token: str | None = API_TOKEN,
+        rig: Rig | None = None,
+        backend_factory: Any = None,
+        settings: dict[str, Any] | None = None,
+        hub: Any = None,
+    ) -> Any:
+        from fastapi.testclient import TestClient
+
+        from minirew.server import ServerSettings, create_app
+        from minirew.server.store import ProfileStore
+
+        resolved = ServerSettings.resolve(root=root, token=token, **(settings or {}))
+        app = create_app(
+            resolved,
+            backend_factory=backend_factory,
+            profiles=ProfileStore(resolved.profiles_dir, default_rig=rig or api_rig),
+            hub=hub,
+        )
+        return TestClient(app)
+
+    return factory
+
+
+@pytest.fixture
+def client(api_root: Path, make_api_client: Any) -> Any:
+    """The default API client: fake backend, bearer auth on, three-channel default profile."""
+    return make_api_client(api_root)
+
+
+@pytest.fixture
+def gate() -> threading.Event:
+    """A closed gate for :class:`GateBackend` (release it with ``gate.set()``)."""
+    return threading.Event()
+
+
+@pytest.fixture
+def gate_factory(gate: threading.Event) -> Any:
+    """A ``backend_factory`` that gates every capture; keeps the last instance in ``.last``."""
+    state: dict[str, Any] = {"last": None}
+
+    def factory(rig: Rig, ctx: Any) -> GateBackend:
+        backend = GateBackend(fake_backend_for(rig), gate, ctx.cancel)
+        state["last"] = backend
+        return backend
+
+    factory.state = state  # type: ignore[attr-defined]
+    return factory
+
+
+def wait_until(predicate: Callable[[], bool], timeout: float = 10.0, step: float = 0.01) -> bool:
+    """Poll ``predicate`` until it is true (bounded); the tests' only "sleep"."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(step)
+    return bool(predicate())
+
+
+def drain_gate(gate: threading.Event, backend: GateBackend, jobs: int) -> None:
+    """Let ``jobs`` captures through a :class:`GateBackend`, one release per job.
+
+    The gate is a turnstile (each capture waits for its own release), which is what lets a
+    test walk a session job by job; a run with several jobs needs that many releases.
+    """
+    for index in range(jobs):
+        assert wait_until(lambda want=index + 1: len(backend.entered) >= want), (
+            f"capture {index + 1} never arrived"
+        )
+        gate.set()
+
+
+def parse_sse(text: str) -> list[dict[str, Any]]:
+    """Parse an SSE body into ``[{id, event, data}]`` (what the event-order tests read)."""
+    events: list[dict[str, Any]] = []
+    for block in text.strip().split("\n\n"):
+        if not block.strip() or block.startswith(":"):
+            continue
+        frame: dict[str, Any] = {}
+        for line in block.splitlines():
+            key, _, value = line.partition(":")
+            value = value.strip()
+            if key == "id":
+                frame["id"] = int(value)
+            elif key == "event":
+                frame["event"] = value
+            elif key == "data":
+                frame["data"] = json.loads(value)
+        if frame:
+            events.append(frame)
+    return events
+
+
+__all__ += [
+    "API_TOKEN",
+    "GateBackend",
+    "api_rig_document",
+    "bearer",
+    "drain_gate",
+    "parse_sse",
+    "short_sweep",
+    "wait_until",
+]
