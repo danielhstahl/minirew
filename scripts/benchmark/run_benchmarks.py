@@ -33,8 +33,9 @@ so nothing in them depends on the clock.
 from __future__ import annotations
 
 import argparse
-import importlib
+import importlib.util
 import json
+import math
 import platform
 import statistics
 import sys
@@ -215,6 +216,11 @@ class Work:
         """The shipped house target curve, i.e. what ``minirew eq fit`` aims at by default."""
         return self._once("target", lambda: AppConfig().target.resolve())
 
+    @property
+    def validation_corpus(self) -> list[dict[str, Any]]:
+        """The mini-lu3.7 validation corpus: every room's fit-ready curves, built once."""
+        return self._once("validation_corpus", lambda: _validation_corpus().benchmark_work())
+
 
 # ---------------------------------------------------------------------------------
 # Cases.  A case returns ``(detail, bytes_touched)``: the detail string goes in the
@@ -367,6 +373,55 @@ def _c_peq(work: Work) -> tuple[str, int]:
     )
 
 
+VALIDATION_CORPUS = _REPO / "tests" / "validation"
+
+
+def _validation_corpus() -> Any:
+    """Import ``tests/validation/corpus.py`` (scripts/ and tests/ are not packages).
+
+    Same file the acceptance suite runs on, so the benchmark and the quality floors
+    (``mini-lu3.7``) measure the identical corpus - one room list, one seed set.
+    """
+    path = VALIDATION_CORPUS / "corpus.py"
+    if not path.is_file():
+        raise CaseUnavailable(f"no validation corpus at {path.relative_to(_REPO)}")
+    spec = importlib.util.spec_from_file_location("minirew_validation_corpus", path)
+    if spec is None or spec.loader is None:
+        raise CaseUnavailable(f"cannot import {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _c_corpus(work: Work) -> tuple[str, int]:
+    """One pass of the PEQ optimiser over the validation corpus (``mini-lu3.7``).
+
+    Five synthetic rooms x two channel classes: each curve is the room model itself (no
+    microphone), fitted against the reference config's own target assignment. The case
+    is the optimiser's quality workload, not just one curve; the detail prints the
+    filter count and the aggregate RMS before/after so a change that buys speed by
+    fitting less shows up as what it is.
+    """
+    optimizer = _require(
+        ("minirew.optimizer", "minirew.peq"), what="the PEQ optimiser", ticket="mini-lu3.3"
+    )
+    items = work.validation_corpus
+    plans = [optimizer.fit_peq(item["label"], item["measured"], item["target"]) for item in items]
+    n = max(1, len(plans))
+    before = math.sqrt(sum(p.metrics.rms_before_db**2 for p in plans) / n)
+    after = math.sqrt(sum(p.metrics.rms_after_db**2 for p in plans) / n)
+    rooms = len({item["room"] for item in items})
+    nbytes = sum(
+        item["measured"].magnitude_db.nbytes + item["measured"].freqs.nbytes for item in items
+    )
+    return (
+        f"{len(items)} curves from {rooms} rooms -> {sum(p.metrics.n_filters for p in plans)} "
+        f"filters, aggregate rms {before:.2f}->{after:.2f} dB",
+        nbytes,
+    )
+
+
 def _c_flex_xml(work: Work) -> tuple[str, int]:
     """Flex HT settings XML: read a real 690-element preset, then write it back.
 
@@ -481,6 +536,12 @@ CASES: tuple[Case, ...] = (
         label="PEQ optimiser iteration",
         op="one constrained PEQ fit of one measured channel (greedy selection + refinement)",
         run=_c_peq,
+    ),
+    Case(
+        id="optimiser_validation_corpus",
+        label="PEQ optimiser: validation corpus",
+        op="one fit per curve of the mini-lu3.7 synthetic-room corpus (5 rooms, 10 curves)",
+        run=_c_corpus,
     ),
     Case(
         id="flex_xml_parse_write_per_config",

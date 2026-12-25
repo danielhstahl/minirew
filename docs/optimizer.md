@@ -15,6 +15,12 @@ hands the merged curve to `fit_peq` under a `HeadroomRule`. What comes out of al
 a plan - [`docs/optimizer-report.md`](optimizer-report.md) is what a plan contains, how it is
 made reproducible, and what `minirew optimize` and `minirew report --check` do with it.
 
+A separate suite grades whether the plans are any *good*, on rooms that look like rooms:
+the validation corpus in [`../tests/validation/`](../tests/validation/README.md)
+(`mini-lu3.7`) - improvement floors, prediction honesty, wall-clock budgets and the written
+Flex preset, all pinned per room, with the same corpus feeding the
+`optimiser_validation_corpus` benchmark case.
+
 ---
 
 ## Multi-sub {#multi-sub}
