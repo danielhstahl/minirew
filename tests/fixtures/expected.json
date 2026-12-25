@@ -1,0 +1,947 @@
+{
+  "channels": {
+    "C": {
+      "label": "Sat C",
+      "output": 4,
+      "role": "satellite"
+    },
+    "L": {
+      "label": "Sat Left",
+      "output": 1,
+      "role": "satellite"
+    },
+    "R": {
+      "label": "Sat Right",
+      "output": 2,
+      "role": "satellite"
+    },
+    "SL": {
+      "label": "Sat SL",
+      "output": 5,
+      "role": "satellite"
+    },
+    "SR": {
+      "label": "Sat SR",
+      "output": 6,
+      "role": "satellite"
+    },
+    "SubBack": {
+      "label": "SubBack",
+      "mso_biquads": "mso/Sub Channel 2.txt",
+      "output": 8,
+      "peq_prefix": "PEQ_8",
+      "role": "sub"
+    },
+    "SubFront": {
+      "label": "SubFront",
+      "mso_biquads": "mso/Sub Channel 1.txt",
+      "output": 7,
+      "peq_prefix": "PEQ_7",
+      "role": "sub"
+    }
+  },
+  "device": {
+    "coefficient_encoding": "dec holds the design value (double), hex holds what the device loads: one big-endian float32 word per coefficient",
+    "delay_unit": "whole samples (hex word is the sample count written in hex; dec word is ms rounded to 2 dp)",
+    "dgain_quantum_db": 0.1,
+    "dspversion": "113",
+    "model": "miniDSP 2x4x9 Flex HT",
+    "output_count": 8,
+    "peq_sections_per_output": 10,
+    "samplerate_hz": 48000,
+    "settings_defn": "2.0",
+    "settings_version": "1.1.17",
+    "unused_outputs": [
+      3
+    ]
+  },
+  "expected": {
+    "crossover": {
+      "device_hp_type": "LRHPF_4",
+      "device_lp_type": "LRLPF_4",
+      "pre_mso_c_hz": 80.0,
+      "rule": "every satellite low-pass and every sub high-pass is a 4th-order Linkwitz-Riley pair at satellites_hz in the final preset; channel_and_bm.xml is the earlier stage where C was still at pre_mso_c_hz.",
+      "satellites_hz": 100.0,
+      "source": "REW/README.md",
+      "topology": "LR4"
+    },
+    "mso": {
+      "device_dgain_db": {
+        "SubBack": 4.9,
+        "SubFront": 0.7
+      },
+      "dgain_quantum_db": 0.1,
+      "lfe_compensation_db": 10.0,
+      "note": "MSO config 1 puts a floor on PEQ size to leave head-room for the subs, so every exported section is a cut exactly 6.0 dB deep; the export is the set that the final preset loads as 'adv' filters on the two sub outputs.",
+      "peq_cut_depth_db": 6.0,
+      "reference_spl_db": 68.0,
+      "rule": "sub_trims_db = {SubBack: sub_peq_gain_db, SubFront: sub_peq_gain_db + subfront_extra_gain_db}; device_dgain_db[c] = sub_trims_db[c] + lfe_compensation_db rounded to dgain_quantum_db (LFE arrives 10 dB low).",
+      "source": "REW/MSO/README.md",
+      "sub_peq_gain_db": -5.09,
+      "sub_trims_db": {
+        "SubBack": -5.09,
+        "SubFront": -9.3
+      },
+      "subback_delay_ms": 11.78,
+      "subfront_extra_gain_db": -4.21
+    },
+    "peq": {
+      "device_type_of_mso_slots": "adv",
+      "rule": "no PEQ on the five satellites (all their slots bypassed or pass-through); the only active non-trivial PEQs in the final preset are the three MSO sections per sub output.",
+      "satellite_active_sections": 0,
+      "source": "REW/peq_by_speaker/doingpeq.txt + REW/README.md",
+      "sub_active_sections": 3
+    },
+    "spl": {
+      "dsp_volume_db": -34.0,
+      "gains_db": {
+        "C": -2.2,
+        "L": 0.4,
+        "R": 1.2,
+        "SL": -0.3,
+        "SR": -0.6,
+        "SubBack": -5.3,
+        "SubFront": -5.8
+      },
+      "measured_spl_db": {
+        "C": 70.2,
+        "L": 67.6,
+        "R": 66.8,
+        "SL": 68.3,
+        "SR": 68.6,
+        "SubBack": 73.3,
+        "SubFront": 73.8
+      },
+      "note": "the sub entries are kept as a complementary data point only: MSO sets the sub levels, so the Flex HT sub DGains come from mso.device_dgain_db, not from gains_db.",
+      "reference_spl_db": 68.0,
+      "rule": "gains_db[c] = reference_spl_db - measured_spl_db[c] (-10 dBFS pink sweep, full range, -34 dB on the Flex HT, no filters).",
+      "source": "REW/gains_by_speaker/README.md",
+      "sweep_level_dbfs": -10.0
+    },
+    "time_alignment": {
+      "delays_ms": {
+        "C": 11.3525,
+        "L": 12.0,
+        "R": 12.3,
+        "SL": 9.6032,
+        "SR": 10.0665,
+        "SubBack": 13.1187,
+        "SubFront": 1.3387
+      },
+      "measured_offset_ms": {
+        "C": -0.6475,
+        "L": 0.0,
+        "R": 0.3,
+        "SL": -2.3968,
+        "SR": -1.9335,
+        "SubBack": -6.6748,
+        "SubFront": -1.9887
+      },
+      "mso_subback_delay_ms": 11.78,
+      "post_mso_sub_offset_ms": -10.6613,
+      "quantised_delay_samples_at_48k": {
+        "C": 545,
+        "L": 576,
+        "R": 590,
+        "SL": 461,
+        "SR": 483,
+        "SubBack": 630,
+        "SubFront": 64
+      },
+      "reference_channel": "L",
+      "reference_delay_ms": 12.0,
+      "rule": "delays_ms[c] = reference_delay_ms + measured_offset_ms[c] for the five satellites; SubFront is re-measured after MSO merged the subs (reference + post_mso_sub_offset_ms); SubBack = SubFront + mso_subback_delay_ms (MSO sets the sub-to-sub delay).",
+      "source": "REW/delays_by_speaker/README.md"
+    }
+  },
+  "fixtures": [
+    {
+      "bytes": 94423,
+      "expect": {
+        "active_peq_sections": 0,
+        "output_delay_samples": 0,
+        "output_dgain_db": 0.0,
+        "output_labels_are_defaults": true,
+        "satellite_crossover_hz": {
+          "C": 80.0,
+          "L": 100.0,
+          "R": 100.0,
+          "SL": 100.0,
+          "SR": 100.0
+        },
+        "stage": "routing + bass management, before time alignment and level trims"
+      },
+      "kind": "flex_ht_xml",
+      "note": "Oldest of the three presets (lastsaved 1717889126144 = 2024-06-08). C is crossed over at 80 Hz here; the final preset moves it to 100 Hz.",
+      "path": "minidsp/channel_and_bm.xml",
+      "sha256": "50d738a55401e2168bde97c2090fefa90980fefb1ed61726b70c9b8521b48676",
+      "shape": {
+        "active_peq_per_output": {},
+        "bm_dgain_db": {
+          "1": -10.0,
+          "2": -10.0,
+          "3": 0.0,
+          "4": -10.0,
+          "5": -10.0,
+          "6": -10.0,
+          "7": -10.0,
+          "8": -10.0
+        },
+        "coefficients_with_both_encodings": 320,
+        "crossover": {
+          "1": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "2": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "3": {
+            "hp": {
+              "active": false,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 120.0,
+              "type": "BWLPF_4"
+            }
+          },
+          "4": {
+            "hp": {
+              "active": true,
+              "freq_hz": 80.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 80.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "5": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "6": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "7": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "8": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          }
+        },
+        "dec_within_float32_of_hex": true,
+        "defn": "2.0",
+        "delay_ms_text": {
+          "1": 0.0,
+          "2": 0.0,
+          "3": 0.0,
+          "4": 0.0,
+          "5": 0.0,
+          "6": 0.0,
+          "7": 0.0,
+          "8": 0.0
+        },
+        "delay_samples": {
+          "1": 0,
+          "2": 0,
+          "3": 0,
+          "4": 0,
+          "5": 0,
+          "6": 0,
+          "7": 0,
+          "8": 0
+        },
+        "dgain_db": {
+          "1": 0.0,
+          "2": 0.0,
+          "3": 0.0,
+          "4": 0.0,
+          "5": 0.0,
+          "6": 0.0,
+          "7": 0.0,
+          "8": 0.0
+        },
+        "dspversion": "113",
+        "elements": 710,
+        "filters": 114,
+        "items": 576,
+        "labels": 16,
+        "other_element_tags": [
+          "dspversion",
+          "lastsaved",
+          "link",
+          "timestamp"
+        ],
+        "output_count": 8,
+        "output_labels": {
+          "OutputOutput1": "Output 1",
+          "OutputOutput2": "Output 2",
+          "OutputOutput3": "Output 3",
+          "OutputOutput4": "Output 4",
+          "OutputOutput5": "Output 5",
+          "OutputOutput6": "Output 6",
+          "OutputOutput7": "Output 7",
+          "OutputOutput8": "Output 8"
+        },
+        "peq_slots_per_output": [
+          10
+        ],
+        "root": "setting",
+        "version": "1.1.17"
+      },
+      "upstream_path": "preset_2/channel_and_bm.xml"
+    },
+    {
+      "bytes": 94951,
+      "expect": {
+        "carries_delays": "expected.time_alignment.delays_ms",
+        "carries_satellite_dgains": "expected.spl.gains_db",
+        "carries_sub_dgains": "expected.mso.device_dgain_db",
+        "satellite_crossover_hz": {
+          "C": 100.0,
+          "L": 100.0,
+          "R": 100.0,
+          "SL": 100.0,
+          "SR": 100.0
+        },
+        "stage": "final calibrated preset (post-MSO)",
+        "sub_crossover_hz": 100.0
+      },
+      "kind": "flex_ht_xml",
+      "note": "The reference preset: delays, level trims, bass management and the MSO sub filters all in one file (lastsaved 1718375424701 = 2024-06-14).",
+      "path": "minidsp/Flex HTx-settings-2.xml",
+      "sha256": "400ad5a367b2d66e0b4a3a495eefffbdc9ced8278639e864f51d40402715fa1e",
+      "shape": {
+        "active_peq_per_output": {
+          "7": 3,
+          "8": 3
+        },
+        "bm_dgain_db": {
+          "1": -10.0,
+          "2": -10.0,
+          "3": 0.0,
+          "4": -10.0,
+          "5": -10.0,
+          "6": -10.0,
+          "7": -10.0,
+          "8": -10.0
+        },
+        "coefficients_with_both_encodings": 350,
+        "crossover": {
+          "1": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "2": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "3": {
+            "hp": {
+              "active": false,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 149.0,
+              "type": "BWLPF_4"
+            }
+          },
+          "4": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "5": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "6": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "7": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "8": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          }
+        },
+        "dec_within_float32_of_hex": true,
+        "defn": "2.0",
+        "delay_ms_text": {
+          "1": 12.0,
+          "2": 12.3,
+          "3": 0.0,
+          "4": 11.35,
+          "5": 9.6,
+          "6": 10.07,
+          "7": 1.34,
+          "8": 13.12
+        },
+        "delay_samples": {
+          "1": 576,
+          "2": 590,
+          "3": 0,
+          "4": 545,
+          "5": 461,
+          "6": 483,
+          "7": 64,
+          "8": 630
+        },
+        "dgain_db": {
+          "1": 0.4,
+          "2": 1.2,
+          "3": 0.0,
+          "4": -2.2,
+          "5": -0.3,
+          "6": -0.6,
+          "7": 0.7,
+          "8": 4.9
+        },
+        "dspversion": "113",
+        "elements": 710,
+        "filters": 114,
+        "items": 576,
+        "labels": 16,
+        "other_element_tags": [
+          "dspversion",
+          "lastsaved",
+          "link",
+          "timestamp"
+        ],
+        "output_count": 8,
+        "output_labels": {
+          "OutputOutput1": "Sat Left",
+          "OutputOutput2": "Sat Right",
+          "OutputOutput3": "Output 3",
+          "OutputOutput4": "Sat C",
+          "OutputOutput5": "Sat SL",
+          "OutputOutput6": "Sat SR",
+          "OutputOutput7": "SubFront",
+          "OutputOutput8": "SubBack"
+        },
+        "peq_slots_per_output": [
+          10
+        ],
+        "root": "setting",
+        "version": "1.1.17"
+      },
+      "upstream_path": "preset_2/Flex HTx-settings-2.xml"
+    },
+    {
+      "bytes": 94950,
+      "expect": {
+        "differs_only_from": "minidsp/Flex HTx-settings-2.xml",
+        "only_value_change": "DGain_2",
+        "only_value_delta_db": 1.0,
+        "output_dgain_db": {
+          "R": 2.2
+        },
+        "stage": "final preset plus a 1 dB extra bump on the right satellite"
+      },
+      "kind": "flex_ht_xml",
+      "note": "Upstream's last commit ('added extra db bump right'). Byte-level it also differs in timestamps and in the sign of some zero float32 words of unused filter slots - numerically the only move is DGain_2 1.2 -> 2.2.",
+      "path": "minidsp/Flex HTx-settings-2-extradbbumpright.xml",
+      "sha256": "d26df179e1bf9b9bdff73d3a6735581b20a7ed071ab60f25240d6d4f7deed2ae",
+      "shape": {
+        "active_peq_per_output": {
+          "7": 3,
+          "8": 3
+        },
+        "bm_dgain_db": {
+          "1": -10.0,
+          "2": -10.0,
+          "3": 0.0,
+          "4": -10.0,
+          "5": -10.0,
+          "6": -10.0,
+          "7": -10.0,
+          "8": -10.0
+        },
+        "coefficients_with_both_encodings": 350,
+        "crossover": {
+          "1": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "2": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "3": {
+            "hp": {
+              "active": false,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 149.0,
+              "type": "BWLPF_4"
+            }
+          },
+          "4": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "5": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "6": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "7": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          },
+          "8": {
+            "hp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRHPF_4"
+            },
+            "lp": {
+              "active": true,
+              "freq_hz": 100.0,
+              "type": "LRLPF_4"
+            }
+          }
+        },
+        "dec_within_float32_of_hex": true,
+        "defn": "2.0",
+        "delay_ms_text": {
+          "1": 12.0,
+          "2": 12.3,
+          "3": 0.0,
+          "4": 11.35,
+          "5": 9.6,
+          "6": 10.07,
+          "7": 1.34,
+          "8": 13.12
+        },
+        "delay_samples": {
+          "1": 576,
+          "2": 590,
+          "3": 0,
+          "4": 545,
+          "5": 461,
+          "6": 483,
+          "7": 64,
+          "8": 630
+        },
+        "dgain_db": {
+          "1": 0.4,
+          "2": 2.2,
+          "3": 0.0,
+          "4": -2.2,
+          "5": -0.3,
+          "6": -0.6,
+          "7": 0.7,
+          "8": 4.9
+        },
+        "dspversion": "113",
+        "elements": 710,
+        "filters": 114,
+        "items": 576,
+        "labels": 16,
+        "other_element_tags": [
+          "dspversion",
+          "lastsaved",
+          "link",
+          "timestamp"
+        ],
+        "output_count": 8,
+        "output_labels": {
+          "OutputOutput1": "Sat Left",
+          "OutputOutput2": "Sat Right",
+          "OutputOutput3": "Output 3",
+          "OutputOutput4": "Sat C",
+          "OutputOutput5": "Sat SL",
+          "OutputOutput6": "Sat SR",
+          "OutputOutput7": "SubFront",
+          "OutputOutput8": "SubBack"
+        },
+        "peq_slots_per_output": [
+          10
+        ],
+        "root": "setting",
+        "version": "1.1.17"
+      },
+      "upstream_path": "preset_2/Flex HTx-settings-2-extradbbumpright.xml"
+    },
+    {
+      "bytes": 9375,
+      "expect": {
+        "analog_gain_db": 18.0,
+        "band_hz": [
+          10.054,
+          20016.816
+        ],
+        "correction_at_1khz_db": 0.0,
+        "correction_at_1khz_tol_db": 0.05,
+        "mic_orientation": "0 deg (on axis)",
+        "points": 615,
+        "sensitivity_factor_db": -0.421,
+        "serial": "7103798"
+      },
+      "kind": "umik_calibration",
+      "note": "UMIK-1 s/n 7103798 as shipped; identical to the copy this repo already carried in tests/data (moved here by mini-me4.5).",
+      "path": "mic/7103798.txt",
+      "sha256": "aada25b221164d0988084a8591cf9a1594f5398772886448c3d080158601fe35",
+      "shape": {
+        "analog_gain_db": 18.0,
+        "band_hz": [
+          10.054,
+          20016.816
+        ],
+        "correction_at_1khz_db": 0.0191,
+        "header_lines": [
+          "\"Sens Factor =-0.421dB, AGain =18dB, SERNO: 7103798\""
+        ],
+        "lines": 616,
+        "log_spacing_ratio_spread": 0.000139498,
+        "max_abs_correction_db": 4.8683,
+        "points": 615,
+        "sensitivity_factor_db": -0.421,
+        "serial": "7103798"
+      },
+      "upstream_path": "REW/umik1-calibration/7103798.txt"
+    },
+    {
+      "bytes": 9560,
+      "expect": {
+        "analog_gain_db": 18.0,
+        "band_hz": [
+          10.054,
+          20016.816
+        ],
+        "correction_at_1khz_db": 0.0,
+        "correction_at_1khz_tol_db": 0.05,
+        "mic_orientation": "90 deg, mic pointed at the ceiling - upstream REW/umik1-calibration/README.md says this is the one used for the calibration",
+        "points": 615,
+        "sensitivity_factor_db": -0.421,
+        "serial": "7103798"
+      },
+      "kind": "umik_calibration",
+      "note": "Same serial and header as the 0 deg file, a different curve: the two must not be confused, they differ by up to ~6 dB in the top octave.",
+      "path": "mic/7103798_90deg.txt",
+      "sha256": "54ce2e6712218437e137d45b75a137c39090d9934472ebbdf6eae86cffa1437e",
+      "shape": {
+        "analog_gain_db": 18.0,
+        "band_hz": [
+          10.054,
+          20016.816
+        ],
+        "correction_at_1khz_db": -0.012,
+        "header_lines": [
+          "\"Sens Factor =-0.421dB, AGain =18dB, SERNO: 7103798\"",
+          "\"Auto-generated 90-degree calibration file\""
+        ],
+        "lines": 617,
+        "log_spacing_ratio_spread": 0.000139498,
+        "max_abs_correction_db": 5.4373,
+        "points": 615,
+        "sensitivity_factor_db": -0.421,
+        "serial": "7103798"
+      },
+      "upstream_path": "REW/umik1-calibration/7103798_90deg.txt"
+    },
+    {
+      "bytes": 10081,
+      "expect": {
+        "bass_boost_db": 6.0,
+        "bass_boost_tol_db": 0.02,
+        "columns": 3,
+        "non_increasing": true,
+        "renamed_from": "target_curve.txt",
+        "top_end_gain_db": 0.0,
+        "top_end_tol_db": 0.05
+      },
+      "kind": "target_curve",
+      "note": "The MSO target curve (REW/README.md: 'I use the Harman curve (which boosts bass by 6db)'). Renamed from upstream target_curve.txt to say what it is.",
+      "path": "target/harman_target_curve.txt",
+      "sha256": "75c792b223d2841cb71f4032538dc99ae4e298cea47fff5962dfb5d037d46745",
+      "shape": {
+        "band_hz": [
+          20.0,
+          400.0
+        ],
+        "columns": 3,
+        "gain_at_band_end_db": 0.03063,
+        "gain_at_band_start_db": 5.99147,
+        "header": "# Freq(Hz) Magnitude(dB) Phase(degrees)",
+        "log_spacing_ratio_spread": 1.7105e-05,
+        "non_increasing": true,
+        "phase_range_deg": [
+          -27.58,
+          -5.55119
+        ],
+        "rows": 401
+      },
+      "upstream_path": "REW/MSO/target_curve.txt"
+    },
+    {
+      "bytes": 362,
+      "expect": {
+        "cut_only": true,
+        "dsp_output": 7,
+        "dsp_peq_prefix": "PEQ_7",
+        "loaded_by": "minidsp/Flex HTx-settings-2.xml",
+        "section_depth_db": 6.0,
+        "sections": 3
+      },
+      "kind": "mso_biquads",
+      "note": "MSO's exported filter set for the first sub channel; its three sections are exactly the 'adv' PEQ slots on Flex HT output 7 (labelled SubFront) in the final preset.",
+      "path": "mso/Sub Channel 1.txt",
+      "sha256": "262c828616e272ff06e8e3fca99af6211a3b8aeba75a17a8cc1d84a7bba9b308",
+      "shape": {
+        "all_stable": true,
+        "b1_equals_minus_a1": true,
+        "cascade_max_gain_db": -0.0,
+        "cascade_min_gain_db": -6.1194,
+        "cascade_min_hz": 77.0,
+        "keys": [
+          "a1",
+          "a2",
+          "b0",
+          "b1",
+          "b2"
+        ],
+        "labels": [
+          "biquad1",
+          "biquad2",
+          "biquad3"
+        ],
+        "max_section_gain_db": -0.0,
+        "min_section_gain_db": -6.0,
+        "section_centres_hz": [
+          122.7,
+          77.0,
+          40.6
+        ],
+        "sections": 3
+      },
+      "upstream_path": "REW/MSO/exported_biquads/Sub Channel 1.txt"
+    },
+    {
+      "bytes": 362,
+      "expect": {
+        "cut_only": true,
+        "dsp_output": 8,
+        "dsp_peq_prefix": "PEQ_8",
+        "loaded_by": "minidsp/Flex HTx-settings-2.xml",
+        "section_depth_db": 6.0,
+        "sections": 3
+      },
+      "kind": "mso_biquads",
+      "note": "MSO's second sub channel; loaded as the 'adv' PEQ slots on Flex HT output 8 (labelled SubBack).",
+      "path": "mso/Sub Channel 2.txt",
+      "sha256": "debf4e63e4eec8c1b5742352d3fd24002b9113322ef48d5504112e0a3ada3861",
+      "shape": {
+        "all_stable": true,
+        "b1_equals_minus_a1": true,
+        "cascade_max_gain_db": -0.0,
+        "cascade_min_gain_db": -12.0158,
+        "cascade_min_hz": 20.0,
+        "keys": [
+          "a1",
+          "a2",
+          "b0",
+          "b1",
+          "b2"
+        ],
+        "labels": [
+          "biquad1",
+          "biquad2",
+          "biquad3"
+        ],
+        "max_section_gain_db": -0.0,
+        "min_section_gain_db": -6.0,
+        "section_centres_hz": [
+          20.0,
+          110.3,
+          20.0
+        ],
+        "sections": 3
+      },
+      "upstream_path": "REW/MSO/exported_biquads/Sub Channel 2.txt"
+    }
+  ],
+  "schema": 1,
+  "upstream": {
+    "attribution": "danielhstahl/minidsp_configurations, 'Store and version minidsp configurations', commit e5be103 (2024-06-15)",
+    "branch": "master",
+    "commit": "e5be10340152b1cd7972d7d4e9c36ec5033decf7",
+    "committed_at": "2024-06-15T19:42:59Z",
+    "committed_by": "Daniel Stahl <danstahl1138@gmail.com>",
+    "license": "no licence file is published upstream; vendored under an attribution/fair-use basis for research and interoperability testing (see tests/fixtures/README.md)",
+    "raw_url_template": "https://raw.githubusercontent.com/{repo}/{ref}/{upstream_path}",
+    "repo": "danielhstahl/minidsp_configurations"
+  }
+}

@@ -20,7 +20,7 @@ UV ?= uv
 
 .DEFAULT_GOAL := help
 .PHONY: help install sync lint lint-fix format type test quick cov floor bench bench-update \
-        smoke ci hooks clean help-ci
+        smoke ci hooks fixtures fixtures-refresh fixtures-fetch clean help-ci
 
 help: ## show these targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -72,6 +72,15 @@ ci: ## run BOTH workflows (coverage + benchmarks) locally, via act-mcp -> act ->
 hooks: ## install the post-commit hook that runs `make ci` after every commit
 	bash scripts/dev/install-hooks.sh
 
+fixtures: ## verify the vendored miniDSP/REW/MSO fixtures against tests/fixtures/expected.json
+	$(PYTHON) scripts/dev/fixtures.py --check
+
+fixtures-refresh: ## re-record sha256/size/shape in the fixture manifest after a deliberate change
+	$(PYTHON) scripts/dev/fixtures.py --refresh
+
+fixtures-fetch: ## re-pull the fixtures from the pinned upstream commit, then verify (needs curl)
+	bash scripts/dev/fetch_fixtures.sh
+
 clean: ## remove caches, coverage output and run directories
 	rm -rf .pytest_cache .ruff_cache .coverage coverage.xml coverage.cobertura.xml \
 		smoke-report.json smoke.json runs dist build src/*.egg-info
@@ -82,5 +91,6 @@ help-ci: ## show which CI job runs which target
 	@echo "test      -> make test          (uv sync, floor guard, pytest --cov at $(COV_FAIL_UNDER)% + smoke)"
 	@echo "benchmark -> make bench         (scripts/benchmark/run_benchmarks.py + compare.py, .github/workflows/benchmark.yml)"
 	@echo "(guard)   -> make floor         (scripts/ci/check_coverage_floor.py)"
+	@echo "(guard)   -> make fixtures      (scripts/dev/fixtures.py: vendored reference data vs its manifest)"
 	@echo "ci        -> make ci            (scripts/ci/run_all.sh: ci.yml + benchmark.yml, through act-mcp)"
 	@echo "hooks     -> make hooks         (post-commit hook that runs make ci; docs/ci.md)"

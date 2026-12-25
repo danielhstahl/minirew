@@ -125,7 +125,8 @@ on, `--log-format json` makes them machine-readable.
 | `src/minirew/hardware_smoke.py` | the smoke checks themselves, so they are unit-tested |
 | `scripts/ci/`, `scripts/benchmark/` | CI entry points (lint, coverage + its floor guard, benchmarks + its gate) |
 | `scripts/ci/run_all.sh` | runs both workflows after a commit through act-mcp (`act`/local fallbacks) |
-| `scripts/dev/` | the post-commit hook source + its installer (`make hooks`) |
+| `scripts/dev/` | the post-commit hook source + its installer (`make hooks`), the fixture manifest tool and its fetcher |
+| `tests/fixtures/` | vendored reference data from a real 5.2 Flex HT rig (presets, UMIK calibration, MSO exports) + `expected.json`, the known-good outcomes transcribed from it |
 | `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only |
 | `benchmarks/baseline.json` | the committed benchmark baseline (ns/op per case) that the benchmark job gates on |
 | `Makefile` | `lint` / `test` / `cov` / `bench` / `floor` / `ci` / `hooks`, one line each around `scripts/ci/` |
@@ -150,6 +151,9 @@ make bench                # benchmarks, failing on a >20% regression vs benchmar
 make bench-update         # re-record the baseline on this machine, then commit the diff
 make ci                   # both workflows, locally, via act-mcp (act -> local fallback)
 make hooks                # post-commit hook that runs `make ci` after every commit
+make fixtures             # verify the vendored reference fixtures against their manifest
+make fixtures-refresh     # re-record that manifest after a deliberate fixture change
+make fixtures-fetch       # re-pull the fixtures from the pinned upstream commit
 make install / make sync  # pip -e '.[dev]' / uv sync
 ```
 
@@ -165,8 +169,22 @@ scripts/ci/bench.sh --compare    # benchmarks against the committed benchmarks/b
 scripts/ci/bench.sh --update     # re-record the baseline on this machine
 scripts/ci/run_all.sh            # both workflows, after a commit, through act-mcp (--list, --dryrun)
 scripts/dev/install-hooks.sh     # install the post-commit hook that runs the line above
+scripts/dev/fixtures.py --check  # verify tests/fixtures/ against tests/fixtures/expected.json
+scripts/dev/fetch_fixtures.sh    # re-pull tests/fixtures/ from the pinned upstream commit
 scripts/benchmark/run_benchmarks.py --list    # the case ids and what each one measures
 ```
+
+### Reference fixtures (`tests/fixtures/`)
+
+The assertions that need real data - a Flex HT settings file, an UMIK calibration, MSO's
+exported biquads, a Harman target curve - use **vendored user measurements**, not invented
+numbers: the presets and calibration of one real 5.2 rig, from
+`danielhstahl/minidsp_configurations` pinned to one commit.  `tests/fixtures/README.md`
+carries the provenance, the attribution/licence note and the channel-by-channel table of
+delays, level trims, MSO sub trims and crossover; `tests/fixtures/expected.json` is the
+machine-readable manifest (sha256, size, derived shape and the expected outcomes) that
+`tests/test_fixtures.py` re-derives on every run, so a fixture cannot drift and a
+transcription typo cannot survive.  `make help` lists the three `fixtures` targets.
 
 ### Running the workflows locally (act-mcp)
 
