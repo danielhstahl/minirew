@@ -259,6 +259,28 @@ def test_ci_workflow_checks_the_optimiser_end_to_end() -> None:
     assert "fake" in text, "the check must not need audio hardware"
 
 
+def test_ci_workflow_checks_the_headless_cli() -> None:
+    """The remote CLI is a CI step, not only a test (``mini-pep.6``).
+
+    ``tests/test_cli_remote.py`` proves the contract in-process against a real socket; this
+    step runs the **installed console script** against a **separate server process** and
+    branches on exit codes, which is what an operator's shell script does.  Neither needs a
+    sound card, so neither can be skipped by a runner without one.
+    """
+    runs = [command for _, command in _runs(_workflow())]
+    assert any("scripts/ci/headless_check.sh" in command for command in runs), runs
+    wrapper = REPO / "scripts" / "ci" / "headless_check.sh"
+    smoke = REPO / "scripts" / "ci" / "headless_cli_smoke.py"
+    assert wrapper.is_file() and smoke.is_file(), "the workflow names a script that does not exist"
+    text = smoke.read_text(encoding="utf-8")
+    for step in ("measure", "quality-checks", "fetch", "optimize", "verify", "audio probe"):
+        assert step in text, f"headless_cli_smoke.py no longer checks: {step}"
+    for refusal in ("cannot reach", "session_not_running"):
+        assert refusal in text, f"the smoke no longer pins the refusal: {refusal}"
+    assert "fake" in text, "the check must not need audio hardware"
+    assert (REPO / "docs" / "cli.md").is_file(), "the remote CLI is undocumented"
+
+
 def test_ci_workflow_is_the_coverage_job() -> None:
     workflow = _workflow()
     text = WORKFLOW.read_text(encoding="utf-8")

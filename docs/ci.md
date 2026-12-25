@@ -183,12 +183,22 @@ make test          # scripts/ci/test.sh --no-lint: floor guard, pytest --cov at 
 make bench         # scripts/ci/bench.sh --compare against benchmarks/baseline.json
 ```
 
-The test job runs two more scripts after `test.sh`, and they are the only steps in either
+The test job runs three more scripts after `test.sh`, and they are the only steps in either
 workflow that exercise an installed console script rather than the library:
 
 * `make optimize-check` (`scripts/ci/optimize_check.sh`) measures a synthetic room on the
   fake backend, writes the optimiser's four artefacts and finishes with
   `minirew report --check`. See [`docs/optimizer-report.md`](optimizer-report.md) §6.
+* `make headless-check` (`scripts/ci/headless_check.sh`, which runs
+  `scripts/ci/headless_cli_smoke.py`) drives a real control API with the **installed**
+  `minirew` console script: `ping`/`version`/`devices`, a wrong token as exit 2, `profiles
+  save`, `measure spl --profile X --channel Y --json` (progress on stderr, one JSON document
+  on stdout), the QC gate in both directions, `sessions --cancel` on a finished run, `fetch`
+  handing the run to `minirew trims` with no server in sight, `optimize` with every artefact
+  re-hashed, `report --list`, `verify`, `audio probe`, and the two refusals (a local-only
+  command, a server that is not there). Nothing to skip: fake backend, no sound card, no node.
+  The report goes to `headless-report.json` (the coverage artifact), or
+  `HEADLESS_JSON=`/`--no-json` for none. See [`docs/cli.md`](cli.md).
 * `make web-check` (`scripts/ci/web_check.sh`) checks the web console three ways: `node
   --check` over the shipped scripts, `scripts/ci/web_ui_smoke.py` (a real `minirew serve`
   on a real socket: profile PUT, a session started, the SSE stream followed to its terminal

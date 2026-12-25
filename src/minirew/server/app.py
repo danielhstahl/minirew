@@ -30,7 +30,7 @@ import time
 import uuid
 from typing import Any
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 
 from .. import __version__
 from ..calibration import WEIGHTINGS
@@ -46,7 +46,7 @@ from .plans import router as plans_router
 from .plots import router as plots_router
 from .profiles import router as profiles_router
 from .progress import EVENT_TYPES
-from .quality import QC_VERDICTS
+from .quality import QC_VERDICTS, qc_summary
 from .runner import MEASUREMENT_KINDS, SESSION_STATUSES, SessionHub
 from .sessions import router as sessions_router
 from .settings import ServerSettings
@@ -185,7 +185,7 @@ def request_client_of(request: Request) -> str:
 
 
 def install_system_routes(app: FastAPI) -> None:
-    """``/``, ``/api/health``, ``/api/version`` and ``GET /api/devices``."""
+    """``/``, ``/api/health``, ``/api/version``, ``GET /api/devices``, ``GET /api/quality-checks``."""
 
     @app.get("/", tags=["system"], summary="what this is (a browser is sent to the console)")
     def index(request: Request) -> Any:
@@ -247,6 +247,37 @@ def install_system_routes(app: FastAPI) -> None:
             "smoothing_options": [f"1/{n}" for n in SMOOTHING_FRACTIONS],
             "qc_verdicts": list(QC_VERDICTS),
             "ui": UI_PATH if getattr(app.state.settings, "ui", False) else None,
+        }
+
+    @app.get(
+        "/api/quality-checks",
+        tags=["system"],
+        summary="the QC verdicts of a session that is on disk",
+        dependencies=[Depends(require_token)],
+        responses={
+            401: DOCUMENTED_ERRORS[401],
+            404: DOCUMENTED_ERRORS[404],
+        },
+    )
+    def quality_checks(
+        request: Request,
+        session_id: str = Query(..., description="session id (the run id it was stored under)"),
+    ) -> dict[str, Any]:
+        """The same verdicts as the session resource's ``qc``, for a run nobody is watching.
+
+        Exists so a script can gate on QC without keeping a session in memory - it is the
+        route behind ``minirew quality-checks --remote`` (``mini-pep.6``), and it answers
+        with :func:`~minirew.server.quality.qc_summary`'s ``ok`` so the CLI's exit code and
+        the API's verdict are the same decision.
+        """
+        hub: SessionHub = get_hub(request)
+        hub.get(session_id)  # a session nobody knows about is a 404, not an empty table
+        rows = hub.qc(session_id)
+        return {
+            "session_id": session_id,
+            "count": len(rows),
+            "checks": rows,
+            **qc_summary(rows),
         }
 
     @app.get(

@@ -103,6 +103,12 @@ jobs:
         run: bash scripts/ci/jsdom_install.sh
       - name: Web console check (render + SSE smoke)
         run: bash scripts/ci/web_check.sh
+      # The headless CLI (mini-pep.6): the *installed* `minirew` console script drives a real
+      # control API over a real socket on the fake backend - measure, the QC gate's exit code,
+      # fetch handing the run to the local commands, plan + verify, and the refusal paths. No
+      # sound card, no node, nothing to skip.
+      - name: Headless CLI check (minirew --remote end to end)
+        run: bash scripts/ci/headless_check.sh
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v4
@@ -111,6 +117,7 @@ jobs:
           path: |
             coverage.xml
             smoke-report.json
+            headless-report.json
           if-no-files-found: warn
       # Codecov only when the repo has a token; the artifact above is always the record.
       - name: Upload coverage to Codecov

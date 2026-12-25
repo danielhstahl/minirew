@@ -275,7 +275,9 @@ and published in three places so a front end, a CSV and a script all agree:
   and `warnings`; a channel that was planned but never measured still gets a row,
 * on each `job_done` / `job_failed` event as `qc`, so a live table can update the row the
   moment its sweep ends rather than waiting for the session,
-* on disk as `<slug>/verdicts.json`, next to the same numbers in the measurement metadata.
+* on disk as `<run>/verdicts.json`, the whole table beside `summary.json` and `levels.csv`
+  (published as a session artefact, so `minirew fetch` brings it with the run), while each
+  job's own `meta.json` carries the same numbers next to the measurement.
 
 The verdicts are `ok`, `off-level`, `no-signal`, `low-snr`, `clipped`, `no-input`, `error`,
 `cancelled` and `skipped`; each non-`ok` one brings a `suggestion` the console shows next to
@@ -284,8 +286,12 @@ peak floor, SNR floor, level tolerance, CLNR floor, max taps, minimum fmax - are
 fields (`level_check`, `qc` in the rig), so a room's limits travel with its rig; the defaults
 are `QcThresholds` in the QC module.
 
-`GET /api/quality-checks` (or `--json` on the CLI's `quality-checks` command) is the same
-rules as a standalone endpoint, for a session that is already on disk.
+`GET /api/quality-checks?session_id=ID` is the same rules as a standalone endpoint, for a
+session that is already on disk and nobody is watching: `{session_id, count, checks, counts,
+ok, failed, allowed}`, where `ok` is the verdict `minirew quality-checks` exits on
+(`0`/`1`) and `failed` names the jobs and the notes. `--allow` on the CLI is the caller's
+exemption list, applied to the same rows. The remote spelling of that command is this route
+(§ [docs/cli.md](cli.md)).
 
 `GET /api/sessions/{id}/plots/{job}?smoothing=1/6&points=800` returns the decimated curves
 for one finished job - `magnitude` (`x`, `db`, `points`, `octaves` when smoothed) and `ir`

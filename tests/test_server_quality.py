@@ -18,18 +18,25 @@ What is asserted, in order of how much it would cost to learn in the field:
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from minirew.server.quality import (
     LEVEL_TOLERANCE_DB,
     NO_SIGNAL_DBFS,
+    VERDICTS_FILE,
+    VERDICTS_SCHEMA,
     QcThresholds,
     qc_from_event,
     qc_from_journal,
     qc_from_measurement,
     qc_row,
+    qc_summary,
+    read_verdicts,
     suggestion_for,
     verdict_for,
+    verdicts_payload,
+    write_verdicts,
 )
 
 
@@ -220,3 +227,76 @@ class TestRows:
         assert row["kind"] == "sub"
         assert row["warnings"] and "replay" in row["warnings"][0]
         assert row["artifacts"] == ["meta.json"]
+
+
+class TestGate:
+    """``qc_summary``: the one decision every gate - HTTP, CLI, UI - has to agree on."""
+
+    def test_a_run_is_ok_only_when_every_verdict_is_ok(self) -> None:
+        rows = [meta_row("L", "ok"), meta_row("R", "ok")]
+        assert qc_summary(rows)["ok"] is True
+        broken = rows + [meta_row("C", "clipped")]
+        summary = qc_summary(broken)
+        assert summary["ok"] is False
+        assert summary["counts"] == {"ok": 2, "clipped": 1}
+        assert [row["channel"] for row in summary["failed"]] == ["C"]
+
+    def test_the_operators_allow_list_is_part_of_the_verdict(self) -> None:
+        rows = [meta_row("SubFront", "off-level"), meta_row("L", "ok")]
+        assert qc_summary(rows)["ok"] is False
+        assert qc_summary(rows, allowed=["off-level"])["ok"] is True
+
+    def test_a_run_with_nothing_in_it_is_not_a_pass(self) -> None:
+        """No rows is not "all rows fine": an empty run measured nothing."""
+        assert qc_summary([])["ok"] is True, "vacuous, and the count says so"
+        assert qc_summary([])["counts"] == {}
+
+
+class TestVerdictsFile:
+    """``verdicts.json``, the artefact a shell loop or a CI job reads back."""
+
+    def test_the_document_carries_the_rows_the_thresholds_and_the_verdict(self) -> None:
+        document = verdicts_payload(
+            "run-1", [meta_row("L", "ok")], thresholds=QcThresholds(min_snr_db=20.0)
+        )
+        assert document["schema"] == VERDICTS_SCHEMA
+        assert document["run_id"] == "run-1"
+        assert document["ok"] is True
+        assert document["count"] == 1
+        assert document["thresholds"]["min_snr_db"] == 20.0
+        assert document["checks"][0]["channel"] == "L"
+
+    def test_the_file_round_trips(self, tmp_path: Path) -> None:
+        rows = [meta_row("L", "ok"), meta_row("C", "low-snr")]
+        path = write_verdicts(tmp_path / "run", "run", rows, thresholds=QcThresholds())
+        assert path.name == "verdicts.json"
+        document = read_verdicts(tmp_path / "run")
+        assert document is not None
+        assert document["ok"] is False
+        assert [row["verdict"] for row in document["checks"]] == ["ok", "low-snr"]
+
+    def test_a_missing_or_unreadable_file_reads_as_nothing_rather_than_lying(
+        self, tmp_path: Path
+    ) -> None:
+        assert read_verdicts(tmp_path / "never-written") is None
+        broken = tmp_path / "broken"
+        broken.mkdir()
+        (broken / VERDICTS_FILE).write_text("{not json", encoding="utf-8")
+        assert read_verdicts(broken) is None
+
+
+def meta_row(channel: str, verdict: str) -> dict[str, Any]:
+    """A QC row with a given verdict, built the way the live path builds one."""
+    if verdict == "failed":
+        return qc_from_journal(
+            {"id": f"{channel}@mlp", "channel": channel, "position": "mlp", "status": "failed"},
+            error="the output is muted",
+        )
+    data = meta(channel=channel)
+    if verdict == "clipped":
+        data["clipped"] = True
+    elif verdict == "low-snr":
+        data["impulse"] = {**data["impulse"], "snr_db": 5.0, "peak_dbfs": -60.0}
+    elif verdict == "off-level":
+        data["spl"] = {"spl_db": 60.0, "target_db": 78.0}
+    return qc_from_measurement(data)

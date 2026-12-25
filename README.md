@@ -149,6 +149,9 @@ is `00000000` in every preset anyone has read, so the writer preserves them.
 
 ### Command surface and exit codes
 
+The reference for every command, its flags, its `--json` shape and its exit codes is
+[docs/cli.md](docs/cli.md); this section is the map of what exists.
+
 | command | status |
 | --- | --- |
 | `devices`, `measure`, `summary`, `trims`, `delays`, `merge`, `identify`, `smoke`, `rig`, `config`, `version` | implemented |
@@ -157,6 +160,7 @@ is `00000000` in every preset anyone has read, so the writer preserves them.
 | `optimize` | implemented: a measurement session in, `plan.json` + `report.md`/`report.html` + REW PEQ text + (with `--template`) the Flex HT preset out, headless; `make optimize-check` runs it end to end (§ [docs/optimizer-report.md](docs/optimizer-report.md)) |
 | `report` | implemented: re-render a stored plan's report (`--plan`), or validate a directory of artefacts with `--check DIR` and a non-zero exit (§ [docs/optimizer-report.md](docs/optimizer-report.md) §6) |
 | `serve` | implemented: the REST + SSE control API over the run store - start a session, watch it, download it, plan it (§ [docs/api.md](docs/api.md)) |
+| `measure`, `summary`, `quality-checks`, `sessions`, `devices`, `audio list|probe`, `profiles list|save|show|delete`, `fetch`, `optimize`, `report`, `verify`, `ping`, `version` | implemented **twice over**: against the rig plugged into this machine, and against a machine that has the rig with `--remote URL --token` - same flags, same `--json`, same exit codes (§ [docs/cli.md](docs/cli.md)) |
 
 ```console
 $ minirew xml write --template "tests/fixtures/minidsp/Flex HTx-settings-2.xml" \
@@ -318,10 +322,34 @@ started in the browser is archived by the CLI unchanged. `minirew serve --print-
 the resolved settings and exits without binding, for deployment smoke tests. The contract -
 auth, the error envelope, every endpoint and event type - is [docs/api.md](docs/api.md).
 
-Exit codes: `0` ok, `1` a measurement or check failed, `2` bad config / bad input (the
-message is on stderr), `4` subcommand not implemented yet.  Logs go to stderr - never
-to stdout - so `--json` output always parses; `--log-level INFO` (or `-v`) turns them
-on, `--log-format json` makes them machine-readable.
+The same API is also the CLI's remote mode, which is how you calibrate a machine that has the
+sound card while you sit somewhere else. Point the client at a server and the commands you
+already know run over there - measure, watch, gate on QC, plan:
+
+```console
+$ export MINIREW_REMOTE=http://measurement-box:8033 MINIREW_API_TOKEN="$TOKEN"
+$ minirew measure spl --profile ht --channel L          # the API's "level" kind
+session run-20261225-175650-13f: completed
+
+channel  position  verdict   spl  target   err   peak   snr  noise  note
+-------  --------  -------  ----  ------  ----  -----  ----  -----  ----
+L        mlp       ok       72.6    75.0  -2.4  -22.8  56.6  -92.5
+
+quality: ok (ok=1)
+```
+
+Anything that analyses rather than measures - `trims`, `delays`, `merge`, `identify`, `xml` -
+stays local on purpose, and `minirew fetch --session ID` copies a finished session into a
+local run directory for exactly that: `fetch` once, then analyse with no server in sight.
+The two halves, the JSON contracts, the exit codes and the refusal messages are
+[docs/cli.md](docs/cli.md); `make headless-check` runs the whole loop against a real server
+with no sound card.
+
+Exit codes: `0` ok, `1` a measurement or check failed (including the QC gate:
+`quality-checks` exits `1` while a verdict is not `ok`, and `0` once `--allow` says that
+verdict is fine), `2` bad config / bad input (the message is on stderr), `4` subcommand not
+implemented yet.  Logs go to stderr - never to stdout - so `--json` output always parses;
+`--log-level INFO` (or `-v`) turns them on, `--log-format json` makes them machine-readable.
 
 `delays` is the REW time-alignment panel over a run's impulse responses: where each IR
 starts (REW's threshold rule, a max-energy variant, the timing-reference arrival the
@@ -375,6 +403,8 @@ the recorded rig's delays are reproduced to 0.1 ms by the tests
 | `src/minirew/minidsp/inspection.py` | the reader's three everyday faces: `inspect` (gains, delays, live PEQs, crossovers), `diff` (per-output delta by value, not bytes) and `validate` (schema + device limits with a name/addr/line per finding) |
 | `src/minirew/logging.py` | process logging: one handler, level from CLI/env, `text` or one-JSON-object-per-line |
 | `src/minirew/cli.py` | the `minirew` console script, including the `serve` stub and `xml write|inspect|diff|validate` |
+| `src/minirew/remote.py` | the CLI's side of `--remote`: one small HTTP client (bearer header, SSE follow, verified artefact downloads) so every remote command is the command it mirrors, and no client needs FastAPI |
+| `src/minirew/kinds.py` | the one measurement-kind vocabulary (`level`/`sweep`/`ir`, and the CLI's `spl`), what a rig does when a session only wants levels, and what a run journal records it ran |
 | `src/minirew/report.py`, `src/minirew/plots.py` | the optimiser's output: `plan.json`, the markdown/HTML report, the REW PEQ text codec, the figures and `report --check` (§ [docs/optimizer-report.md](docs/optimizer-report.md)) |
 | `configs/minirew.example.toml` | the documented config file (kept in sync by a test) |
 | `rigs/ht52.toml` | the reference rig (measurement-side only: devices, geometry, sweeps) |

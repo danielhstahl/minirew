@@ -5,11 +5,21 @@ function and prints either a table (for humans) or JSON (for the HTTP layer and 
 scripts).  ``--backend fake`` makes every subcommand runnable with no hardware,
 which is exactly what CI needs.
 
-Four families of subcommands live here:
+**Every remote operation has a CLI spelling** (``mini-pep.6``): pass ``--remote
+http://host:port`` (or set ``$MINIREW_REMOTE``, with ``$MINIREW_API_TOKEN`` for the bearer
+token) and the same command becomes a thin client over :mod:`minirew.server` instead of
+touching local audio - same options where they mean the same thing, same JSON shape where a
+script should not have to care, non-zero exit when the *result* failed.  The commands with a
+remote spelling are ``version``, ``devices``, ``audio list|probe``, ``measure``, ``sessions``,
+``summary``, ``profiles``, ``quality-checks``, ``fetch``, ``optimize``, ``report`` and
+``verify``; the rest (``trims``, ``delays``, ``merge``, ``identify``, ``xml``, ...) are local
+analysis of a run directory, and ``minirew fetch`` is how a remote run gets one.
 
-* the implemented measurement commands - ``devices``, ``measure``, ``summary``,
-  ``trims``, ``delays``, ``merge``, ``identify``, ``smoke``, ``rig``, ``config``,
-  ``version``;
+Five families of subcommands live here:
+
+* the implemented measurement commands - ``devices``, ``audio``, ``measure``, ``sessions``,
+  ``summary``, ``quality-checks``, ``trims``, ``delays``, ``merge``, ``identify``, ``smoke``,
+  ``rig``, ``config``, ``version``;
 * ``xml``, the Flex HT settings XML, four subcommands over the codec in
   :mod:`minirew.minidsp`: ``write`` turns a template preset plus an optimiser plan into a file
   the desktop app loads (``minirew.minidsp.config_write``), ``inspect`` prints one preset as a
@@ -25,7 +35,8 @@ Four families of subcommands live here:
 * ``serve``, the remote control API (``minirew.server``, ``mini-pep.1``): it hosts the REST +
   SSE control surface over the run store with bearer-token auth, and it is the one command
   that imports fastapi/uvicorn - lazily, so every other command stays fast and hardware- and
-  web-framework-free.
+  web-framework-free.  ``minirew.remote`` is the other half of the same story: the client the
+  ``--remote`` flag drives, which needs neither.
 """
 
 from __future__ import annotations
@@ -34,6 +45,7 @@ import argparse
 import contextlib
 import os
 import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,6 +59,7 @@ from .errors import ConfigError, MinirewError
 from .fake import fake_backend_for
 from .hardware_smoke import run_smoke
 from .identify import IdentificationAssistant, IdentificationReview
+from .kinds import cli_kinds, rig_for_kinds
 from .logging import ENV_LOG_FORMAT, ENV_LOG_LEVEL, ENV_LOG_LEVEL_ALT, get_logger, setup_logging
 from .merge import merge_measurements, merge_report
 from .minidsp.config_write import WriteLimits, write_plan
@@ -56,6 +69,13 @@ from .minidsp.inspection import (
     diff_files,
     inspect_file,
     validate_file,
+)
+from .remote import (
+    RemoteClient,
+    RemoteError,
+    remote_url_of,
+    timeout_of,
+    token_of,
 )
 from .report import (
     ARTIFACT_NAMES,
@@ -74,6 +94,11 @@ from .util import dumps, format_table
 
 #: Exit code of a subcommand that is scaffolded but not implemented yet.
 NOT_IMPLEMENTED_EXIT = 4
+#: Exit code of a command whose *result* failed a gate: failed jobs, a QC verdict that is
+#: not ``ok``, a verification that came back ``worse``.  Distinct from ``2``, which means the
+#: command itself refused (bad option, unreachable server, a plan that would clip), because a
+#: calibration loop wants to tell "the room is wrong" from "I typed it wrong".
+RESULT_FAILED_EXIT = 1
 
 #: What ``xml diff`` suppresses unless told otherwise, for the help text.
 DEFAULT_IGNORE_TEXT = ", ".join(DEFAULT_IGNORE)
@@ -95,6 +120,58 @@ def _load_rig(path: str | None) -> Rig:
     if not path:
         return reference_rig()
     return Rig.load(path)
+
+
+def profile_directory(root: str | Path) -> Path:
+    """Where named profiles live: ``<root>/profiles``, the API's own layout.
+
+    ``minirew serve`` keeps its profiles in exactly this directory (see
+    :attr:`minirew.server.settings.ServerSettings.profiles_dir`), so a profile saved by one
+    side is readable by the other - which is what lets ``minirew measure --profile home`` and
+    ``minirew measure --remote ... --profile home`` mean the same room.
+    """
+    return Path(root) / "profiles"
+
+
+def _profile_rig(name: str, root: str | Path) -> Rig:
+    """``--profile NAME``: the stored rig ``<root>/profiles/NAME.json`` (``default`` is built in)."""
+    text = str(name).strip()
+    if not text or text == "default":
+        return reference_rig()
+    path = profile_directory(root) / f"{text}.json"
+    if not path.is_file():
+        known = sorted(p.stem for p in profile_directory(root).glob("*.json"))
+        raise ConfigError(
+            f"no profile {text!r} in {profile_directory(root)}"
+            + (f" (stored: {', '.join(known)})" if known else " (no profiles stored yet)")
+            + "; `minirew profiles save FILE` stores one"
+        )
+    return Rig.load(path)
+
+
+def rig_from_args(args: argparse.Namespace) -> Rig:
+    """The rig a command measures with: ``--profile NAME`` beats ``--rig FILE`` beats built-in."""
+    profile = getattr(args, "profile", None)
+    if profile:
+        return _profile_rig(profile, getattr(args, "root", "runs"))
+    return _load_rig(getattr(args, "rig", None))
+
+
+def channels_from_args(args: argparse.Namespace) -> list[str] | None:
+    """``--channel L --channel C`` (the ticket's singular spelling) and ``--channels L C``.
+
+    Both spellings fill one list, because a script written against either must keep working;
+    an empty result is ``None`` so the command measures everything enabled.
+    """
+    names: list[str] = []
+    for value in (
+        *(getattr(args, "channels", None) or []),
+        *(getattr(args, "channel", None) or []),
+    ):
+        text = str(value).strip()
+        if text and text not in names:
+            names.append(text)
+    return names or None
 
 
 def _emit(payload: Any, as_json: bool, text: str) -> int:
@@ -138,7 +215,11 @@ def cmd_devices(args: argparse.Namespace) -> int:
 
 
 def cmd_measure(args: argparse.Namespace) -> int:
-    rig = _load_rig(args.rig)
+    rig = rig_from_args(args)
+    kinds = cli_kinds(args.kinds)
+    # A level-only session plays the short probe sweep instead of the rig's long one - the
+    # same rule the API applies, shared through minirew.kinds.
+    rig = rig_for_kinds(rig, kinds)
     positions = None if not args.positions else args.positions
     session = MeasurementSession(
         rig,
@@ -146,7 +227,7 @@ def cmd_measure(args: argparse.Namespace) -> int:
         root=args.root,
         run_id=args.resume or args.run_id,
         resume=bool(args.resume),
-        channels=None if not args.channels else args.channels,
+        channels=channels_from_args(args),
         positions=positions,
         level_dbfs=None if args.level is None else float(args.level),
         verbose=args.verbose,
@@ -169,7 +250,11 @@ def cmd_measure(args: argparse.Namespace) -> int:
             for job in session.plan()
         ]
         return _emit(
-            {"run_id": session.run_id, "jobs": [job.id for job in session.plan()]},
+            {
+                "run_id": session.run_id,
+                "kinds": list(kinds),
+                "jobs": [job.id for job in session.plan()],
+            },
             args.json,
             format_table(["channel", "position", "sweep"], rows) + f"\n\nrun id: {session.run_id}",
         )
@@ -202,12 +287,27 @@ def cmd_measure(args: argparse.Namespace) -> int:
             f"  {job.id}: {job.error}" for job in report.failed
         )
         text += f"\n\nresume with: minirew measure --rig {args.rig or '<rig>'} --backend {args.backend} --resume {report.run_id}"
-    _emit(report.to_json_dict(), args.json, text)
-    return 0 if report.ok else 1
+    payload = report.to_json_dict()
+    payload["kinds"] = list(kinds)
+    # The QC verdicts of the run that just finished, on disk as verdicts.json and in the
+    # answer: this is what `--fail-on-qc` (and a shell loop) gates on.
+    if report.counts.get("done"):
+        verdicts = _qc_read(session.store)
+        payload["qc"] = verdicts["checks"]
+        payload["qc_ok"] = verdicts["ok"]
+        text += _qc_note(verdicts, allowed=_allow_list(args))
+    _emit(payload, args.json, text)
+    if not report.ok:
+        return RESULT_FAILED_EXIT
+    if args.fail_on_qc and not payload.get("qc_ok", True):
+        return RESULT_FAILED_EXIT
+    return 0
 
 
-def _require_run(args: argparse.Namespace) -> tuple[MeasurementStore, Rig]:
-    store = MeasurementStore.open(args.root, args.run_id)
+def _require_run(
+    args: argparse.Namespace, run_id: str | None = None
+) -> tuple[MeasurementStore, Rig]:
+    store = MeasurementStore.open(args.root, run_id or args.run_id)
     manifest = store.manifest()
     rig_data = manifest.get("rig")
     rig = Rig.from_mapping(rig_data) if rig_data else reference_rig()
@@ -247,7 +347,7 @@ def _pick_delay_position(measurements: list[Any], requested: str | None) -> str:
 
 
 def cmd_summary(args: argparse.Namespace) -> int:
-    store, _ = _require_run(args)
+    store, _ = _require_run(args, run_id=_run_id_of(args))
     states = store.load_state()
     rows = []
     for state in states.values():
@@ -277,7 +377,11 @@ def cmd_summary(args: argparse.Namespace) -> int:
         align="<<<<>><",
     )
     return _emit(
-        {"run_id": args.run_id, "jobs": [s.to_json_dict() for s in states.values()]},
+        {
+            "run_id": _run_id_of(args),
+            "root": str(args.root),
+            "jobs": [s.to_json_dict() for s in states.values()],
+        },
         args.json,
         text,
     )
@@ -512,8 +616,292 @@ def cmd_config(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------------
-# xml: the Flex HT settings file (write today, inspect/diff/validate in mini-yyl.5)
+# quality checks: the verdict table, locally and over --remote (mini-pep.6)
+#
+# The rules are not here: they are :mod:`minirew.server.quality`, the one place that decides
+# whether a sweep is usable, shared by the SSE event, the run journal, the plot endpoint and
+# `GET /api/quality-checks`.  These functions read the rows, print them, and turn them into an
+# exit code - which is the whole point of the ticket: a shell loop needs a verdict, not a
+# table to eyeball.
 # ---------------------------------------------------------------------------------
+
+
+def _qc_module() -> Any:
+    """The QC rules, imported lazily (``minirew.server.quality`` needs no web framework)."""
+    from .server import quality
+
+    return quality
+
+
+def _allow_list(args: argparse.Namespace) -> list[str]:
+    """``--allow off-level --allow skipped`` (repeatable, comma-separated) as a list."""
+    allowed: list[str] = []
+    for value in getattr(args, "allow", None) or []:
+        allowed += [part.strip() for part in str(value).split(",") if part.strip()]
+    return allowed
+
+
+def _qc_read(store: MeasurementStore, *, write: bool = True) -> dict[str, Any]:
+    """One run's QC table, refreshed on disk as ``verdicts.json`` (the API's shape)."""
+    quality = _qc_module()
+    rows = quality.qc_rows_for(store)
+    if write:
+        quality.write_verdicts(store.path, store.run_id, rows)
+    summary = quality.qc_summary(rows)
+    return {
+        "run_id": store.run_id,
+        "count": len(rows),
+        "checks": rows,
+        "ok": summary["ok"],
+        "counts": summary["counts"],
+        "failed": summary["failed"],
+    }
+
+
+def _qc_gate(result: dict[str, Any], allowed: Sequence[str]) -> dict[str, Any]:
+    """Re-apply the operator's exemptions to rows already read (``--allow off-level``)."""
+    return _qc_module().qc_summary(result["checks"], allowed=allowed) | {"checks": result["checks"]}
+
+
+def _qc_table(rows: Sequence[Mapping[str, Any]], *, only_bad: bool = False) -> str:
+    """The verdict table: one row per job, with the advice the API sends with it."""
+    keep = [
+        row
+        for row in rows
+        if not only_bad or str(row.get("verdict") or "ok") not in ("ok", "pending")
+    ]
+    table = format_table(
+        [
+            "channel",
+            "position",
+            "verdict",
+            "spl",
+            "target",
+            "err",
+            "peak",
+            "snr",
+            "noise",
+            "note",
+        ],
+        [
+            [
+                row.get("channel") or "",
+                row.get("position") or "",
+                row.get("verdict") or "",
+                _num(row.get("spl_db")),
+                _num(row.get("target_db")),
+                _num(row.get("error_db"), signed=True),
+                _num(row.get("peak_dbfs")),
+                _num(row.get("snr_db")),
+                _num(row.get("noise_floor_dbfs")),
+                row.get("note") or row.get("error") or "",
+            ]
+            for row in keep
+        ],
+        align="<<<>>>>>>>><",
+    )
+    if not keep:
+        return "no jobs in this run" if not rows else "every check passed"
+    return table
+
+
+def _num(value: Any, *, signed: bool = False) -> str:
+    """A number for the table, or an em-dash-shaped blank for "not measured"."""
+    if value is None:
+        return "-"
+    try:
+        return f"{float(value):+.1f}" if signed else f"{float(value):.1f}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _qc_note(result: dict[str, Any], *, allowed: Sequence[str] = ()) -> str:
+    """The QC lines appended to a run's own output (``minirew measure``), or ``''`` when clean."""
+    gate = _qc_gate(result, allowed)
+    counts = ", ".join(f"{name}={n}" for name, n in sorted(gate["counts"].items()) if n)
+    if gate["ok"]:
+        return f"\n\nquality: ok ({counts})"
+    lines = [f"quality: FAILED ({counts})"]
+    lines += [f"  {row['job']} {row['verdict']}: {row['note']}" for row in gate["failed"][:20]]
+    return "\n\n" + "\n".join(lines)
+
+
+def _run_id_of(args: argparse.Namespace) -> str:
+    """A stored run to read: ``--run-id`` locally, ``--session`` as the API spells it."""
+    run_id = getattr(args, "run_id", None) or getattr(args, "session", None)
+    if not run_id:
+        raise ConfigError(
+            "needs a run: --run-id ID (or --session ID, the API's word for the same thing)"
+        )
+    return str(run_id)
+
+
+def cmd_quality_checks(args: argparse.Namespace) -> int:
+    """``minirew quality-checks``: pass or fail a run on its QC verdicts.
+
+    Reads what is on disk (each job's ``meta.json``, falling back to ``levels.csv`` and the
+    journal) and exits ``1`` unless every verdict is ``ok`` - the gate a calibration loop
+    watches.  ``--allow`` exempts verdicts the operator accepts on purpose.
+    """
+    store = MeasurementStore.open(args.root, _run_id_of(args))
+    result = _qc_read(store, write=not args.no_write)
+    gate = _qc_gate(result, _allow_list(args))
+    payload = {**result, "ok": gate["ok"], "counts": gate["counts"], "failed": gate["failed"]}
+    text = _qc_table(result["checks"], only_bad=args.only_bad) + "\n\n" + _qc_note(result).strip()
+    return _emit_as(payload, args.json, text, 0 if gate["ok"] else RESULT_FAILED_EXIT)
+
+
+# ---------------------------------------------------------------------------------
+# audio: what is attached, and does the loop work
+# ---------------------------------------------------------------------------------
+
+
+def cmd_audio_list(args: argparse.Namespace) -> int:
+    """``minirew audio list``: the devices the backend sees (``minirew devices`` by its group name)."""
+    return cmd_devices(args)
+
+
+def cmd_audio_probe(args: argparse.Namespace) -> int:
+    """``minirew audio probe``: the audio path, end to end, before you trust a measurement.
+
+    Same engine as ``minirew smoke`` (backend opens, the UMIK-2 answers, the loopback timing
+    is sane, each output's sweep comes back), under the name the ticket uses and with the same
+    ``--json``/exit-code contract: ``0`` probed clean, ``1`` something is wrong with the path.
+    """
+    rig = rig_from_args(args)
+    backend: Any = args.backend
+    if args.self_test or args.backend == "fake":
+        backend = fake_backend_for(rig)
+    report = run_smoke(
+        backend=backend,
+        rig=rig,
+        output_device=args.output,
+        input_device=args.input,
+        level_dbfs=args.level,
+        channels=channels_from_args(args),
+        quick_sweep=not args.full_sweep,
+    )
+    text = f"{report.summary()}\n\n{report.table()}"
+    if report.latency_ms is not None:
+        text += (
+            "\n\nround trip "
+            f"{report.latency_ms:.2f} ms; rig file entry: input_latency_correction_s = "
+            f"{report.latency_ms / 1000.0:.6f}"
+        )
+    failures = [check for check in report.checks if not check.ok and not check.skipped]
+    text += f"\n\n{'FAIL' if failures else 'PASS'}: audio probe on {report.backend or 'no backend'}"
+    if failures:
+        text += " - " + "; ".join(f"{c.name}: {c.detail}" for c in failures)
+    _emit(report.to_json_dict(), args.json, text)
+    return 0 if report.ok else RESULT_FAILED_EXIT
+
+
+# ---------------------------------------------------------------------------------
+# sessions and profiles: the two things the API keeps that the CLI can also keep
+# ---------------------------------------------------------------------------------
+
+
+def cmd_sessions(args: argparse.Namespace) -> int:
+    """``minirew sessions``: every run in the store, newest last (``--cancel`` stops a live one)."""
+    if args.cancel:
+        raise ConfigError(
+            "`minirew sessions --cancel` needs --remote: a local run is a foreground process, "
+            "so stop it with Ctrl-C (and resume it with --resume); only a session started over "
+            "the API has something to cancel out of band"
+        )
+    root = Path(args.root)
+    rows: list[dict[str, Any]] = []
+    for directory in (
+        sorted(path for path in root.iterdir() if path.is_dir()) if root.is_dir() else []
+    ):
+        if not (directory / "manifest.json").is_file():
+            continue
+        store = MeasurementStore.open(root, directory.name)
+        states = list(store.load_state().values())
+        counts: dict[str, int] = {}
+        for state in states:
+            counts[state.status] = counts.get(state.status, 0) + 1
+        rows.append(
+            {
+                "run_id": directory.name,
+                "created_at": store.manifest().get("created_at"),
+                "backend": store.manifest().get("backend"),
+                "jobs_total": len(states),
+                "counts": counts,
+                "directory": str(directory),
+                "url": f"/api/sessions/{directory.name}",
+            }
+        )
+    rows.sort(key=lambda row: str(row.get("created_at") or ""))
+    text = format_table(
+        ["run id", "created", "backend", "jobs", "counts"],
+        [
+            [
+                row["run_id"],
+                row.get("created_at") or "",
+                row.get("backend") or "",
+                row["jobs_total"],
+                ", ".join(f"{k}={v}" for k, v in sorted(row["counts"].items())),
+            ]
+            for row in rows
+        ],
+        align="<<<<<",
+    )
+    if not rows:
+        text = f"no sessions in {root}"
+    return _emit({"sessions": rows, "count": len(rows), "root": str(root)}, args.json, text)
+
+
+def cmd_profiles(args: argparse.Namespace) -> int:
+    """``minirew profiles``: the rig profiles in the store, without a server.
+
+    ``list``/``show``/``save``/``delete`` over ``<root>/profiles/*.json`` - the same directory
+    and the same documents ``GET/POST/DELETE /api/profiles`` uses, so a profile saved here is
+    the profile ``minirew measure --profile NAME`` (locally or over ``--remote``) measures.
+    """
+    directory = profile_directory(args.root)
+    action = args.profile_command
+    names = sorted(path.stem for path in directory.glob("*.json")) if directory.is_dir() else []
+    if action == "list":
+        rows = [["default", "(built-in reference rig)"]] + [
+            [name, str(profile_directory(args.root) / f"{name}.json")] for name in names
+        ]
+        payload = {
+            "profiles": [{"name": "default", "path": None}]
+            + [
+                {"name": name, "path": str(profile_directory(args.root) / f"{name}.json")}
+                for name in names
+            ]
+        }
+        return _emit(payload, args.json, format_table(["profile", "file"], rows, align="<<"))
+    if not getattr(args, "name", None):
+        raise ConfigError(f"profiles {action} needs a profile name")
+    path = directory / f"{args.name}.json"
+    if action == "show":
+        rig = _profile_rig(args.name, args.root) if args.name != "default" else reference_rig()
+        return _emit(rig.to_json_dict(), args.json, rig.summary())
+    if action == "save":
+        if not args.file:
+            raise ConfigError(
+                "profiles save needs a rig file: minirew profiles save FILE --name NAME"
+            )
+        source = Rig.load(args.file)
+        name = args.name or source.name or "profile"
+        if name == "default":
+            raise ConfigError("'default' is the built-in rig and cannot be overwritten")
+        directory.mkdir(parents=True, exist_ok=True)
+        saved = directory / f"{name}.json"
+        source.save(saved)
+        saved_document = {"name": name, "path": str(saved), "channels": len(source.channels)}
+        return _emit(saved_document, args.json, f"saved profile {name} to {saved}")
+    if action == "delete":
+        if not path.is_file():
+            raise ConfigError(f"no profile {args.name!r} in {directory}")
+        path.unlink()
+        return _emit(
+            {"name": args.name, "deleted": True}, args.json, f"deleted profile {args.name}"
+        )
+    raise ConfigError(f"unknown profiles subcommand {action!r}")
 
 
 def _plan_stamp(text: str | None) -> datetime | None:
@@ -646,10 +1034,12 @@ def _plan_out(args: argparse.Namespace, session: Path) -> Path:
 def _config_with_overrides(args: argparse.Namespace) -> AppConfig:
     """The config file, with the command-line overrides the optimiser exposes.
 
-    ``--target`` and ``--max-filters`` are overrides of ``[target]``/``[optimizer]``, not new
-    state: everything else (headroom, cut-only, the null rule, the crossover corners) comes
-    from the file so a plan is reproducible from the config that is committed, not from the
-    shell history that typed the command.
+    ``--target``, ``--max-filters``, ``--cut-only`` and the frequency band override
+    ``[target]``/``[optimizer]``; everything else (headroom, the null rule, the crossover
+    corners) comes from the file so a plan is reproducible from the config that is
+    committed, not from the shell history that typed the command.  These are the same
+    constraints ``POST /api/optimize`` accepts, so a local plan and a remote one under the
+    same flags are the same plan (``mini-pep.6``).
     """
     config = load_config(args.config) if getattr(args, "config", None) else AppConfig()
     target = getattr(args, "target", None)
@@ -657,14 +1047,23 @@ def _config_with_overrides(args: argparse.Namespace) -> AppConfig:
         path = Path(target)
         update = {"kind": "file", "path": str(path)} if path.is_file() else {"kind": str(target)}
         config = config.model_copy(update={"target": config.target.model_copy(update=update)})
+    optimizer: dict[str, Any] = {}
     max_filters = getattr(args, "max_filters", None)
     if max_filters:
+        optimizer["max_filters_per_output"] = int(max_filters)
+    cut_only = getattr(args, "cut_only", None)
+    if cut_only is not None:
+        optimizer["cut_only"] = bool(cut_only)
+    for flag, field in (
+        ("min_frequency", "min_frequency_hz"),
+        ("max_frequency", "max_frequency_hz"),
+    ):
+        value = getattr(args, flag, None)
+        if value is not None:
+            optimizer[field] = float(value)
+    if optimizer:
         config = config.model_copy(
-            update={
-                "optimizer": config.optimizer.model_copy(
-                    update={"max_filters_per_output": int(max_filters)}
-                )
-            }
+            update={"optimizer": config.optimizer.model_copy(update=optimizer)}
         )
     return config
 
@@ -821,6 +1220,597 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------------
+# remote control: ``--remote http://host:port`` makes any of these a thin API client
+#
+# There is no second implementation here.  Each handler builds one documented request body,
+# calls the route the web console calls (through :class:`minirew.remote.RemoteClient`) and
+# prints the answer - with the JSON shape of the local command where the two can agree, so a
+# script written for one works against the other.  A refusal is the server's error envelope
+# raised as :class:`~minirew.remote.RemoteError`: one line on stderr, exit ``2``.
+#
+# Exit codes are the ticket's point: ``0`` the rig did what was asked and the checks passed,
+# ``1`` it ran and the *result* failed (a bad QC verdict, a plan that verified ``worse``),
+# ``2`` the command itself was refused.
+# ---------------------------------------------------------------------------------
+
+#: Commands with a remote spelling, and a hint for the ones that have none.
+REMOTE_NOEquivalent = {
+    "trims": "the trims are solved from a run directory: `minirew fetch --session ID` then `minirew trims --run-id ID`",
+    "delays": "same as trims: `minirew fetch --session ID` then `minirew delays --run-id ID`",
+    "merge": "same as trims: `minirew fetch --session ID` then `minirew merge --run-id ID`",
+    "identify": "the probe needs the sound card in this process; run it where the rig is",
+    "smoke": "use `minirew audio probe --remote` for the remote half (device presence, one level reading)",
+    "rig": "`minirew profiles --remote` reads the stored rigs",
+    "config": "the server's own settings are `minirew serve --print-config`, not a client call",
+    "xml": "a Flex HT preset is a file: `minirew report --remote --plan-id ID --out DIR` downloads the one the plan wrote",
+    "serve": "that is the server; --remote talks to one",
+}
+
+
+def remote_client(args: argparse.Namespace) -> RemoteClient:
+    """The client for ``--remote`` (URL, bearer token, per-request timeout)."""
+    return RemoteClient(remote_url_of(args), token=token_of(args), timeout=timeout_of(args))
+
+
+def _session_id_of(args: argparse.Namespace) -> str:
+    """The session to act on: ``--session`` (the API's word) or ``--run-id`` (the CLI's)."""
+    session = getattr(args, "session", None) or getattr(args, "run_id", None)
+    if not session:
+        raise ConfigError("needs a session: --session <session id> (or --run-id <run id>)")
+    return str(session)
+
+
+def remote_ping(args: argparse.Namespace, client: RemoteClient) -> int:
+    """``GET /api/health`` - the one route that answers without a token."""
+    payload = client.health()
+    text = (
+        f"{payload.get('status', '?')} minirew {payload.get('version', '?')} at {client.base}"
+        f" (api {payload.get('api', '?')}, backend {payload.get('backend', '?')},"
+        f" auth {'required' if payload.get('auth') else 'off'}"
+        + (f", active session {payload['active_session']}" if payload.get("active_session") else "")
+        + ")"
+    )
+    return _emit(payload, args.json, text)
+
+
+def remote_version(args: argparse.Namespace, client: RemoteClient) -> int:
+    payload = client.version()
+    return _emit(
+        payload,
+        args.json,
+        f"{payload.get('api', 'minirew-api')} {payload.get('version', '?')} at {client.base}"
+        + (" (console " + str(payload["ui"]) + ")" if payload.get("ui") else ""),
+    )
+
+
+def remote_devices(args: argparse.Namespace, client: RemoteClient) -> int:
+    """``GET /api/devices`` in the same shape as ``minirew devices`` locally (a list)."""
+    payload = client.devices()
+    devices = payload.get("devices") or []
+    text = format_table(
+        ["idx", "name", "in", "out", "rate", "umik"],
+        [
+            [
+                d.get("index"),
+                d.get("name"),
+                d.get("inputs"),
+                d.get("outputs"),
+                d.get("default_samplerate") or d.get("rate"),
+                d.get("umik") or d.get("umik_model") or "",
+            ]
+            for d in devices
+        ],
+        align="<^<>^",
+    )
+    return _emit(devices, args.json, f"{payload.get('backend')} backend\n\n{text}")
+
+
+def remote_summary(args: argparse.Namespace, client: RemoteClient) -> int:
+    """``GET /api/sessions/{id}`` - the session resource, journal and QC table."""
+    record = client.session(_session_id_of(args))
+    rows = record.get("qc") or []
+    text = (
+        f"session {record.get('session_id')}: {record.get('status')}"
+        f" {record.get('jobs_done', 0)}/{record.get('jobs_total', 0)} jobs"
+        f" ({', '.join(f'{k}={v}' for k, v in sorted((record.get('counts') or {}).items()) if v)})"
+        + ("\n\n" + _qc_table(rows) if rows else "")
+    )
+    return _emit(record, args.json, text)
+
+
+def remote_quality_checks(args: argparse.Namespace, client: RemoteClient) -> int:
+    payload = client.quality_checks(_session_id_of(args))
+    gate = _qc_gate(payload, _allow_list(args))
+    text = (
+        _qc_table(payload.get("checks") or [], only_bad=args.only_bad)
+        + "\n\n"
+        + _qc_note(payload, allowed=_allow_list(args)).strip()
+    )
+    out = {**payload, "ok": gate["ok"], "counts": gate["counts"], "failed": gate["failed"]}
+    return _emit_as(out, args.json, text, 0 if gate["ok"] else RESULT_FAILED_EXIT)
+
+
+def remote_sessions(args: argparse.Namespace, client: RemoteClient) -> int:
+    """``GET /api/sessions``, or ``POST /api/sessions/{id}/cancel`` with ``--cancel``."""
+    if args.cancel:
+        record = client.cancel_session(_session_id_of(args))
+        return _emit(record, args.json, f"cancelling {record.get('session_id')}")
+    payload = client.sessions()
+    rows = payload.get("sessions") or []
+    text = format_table(
+        ["session", "status", "jobs", "counts", "profile"],
+        [
+            [
+                row.get("session_id"),
+                row.get("status"),
+                row.get("jobs_total"),
+                ", ".join(f"{k}={v}" for k, v in sorted((row.get("counts") or {}).items()) if v),
+                row.get("profile") or "",
+            ]
+            for row in rows
+        ],
+        align="<<<<<",
+    )
+    return _emit(payload, args.json, text or f"no sessions on {client.base}")
+
+
+def remote_measure(args: argparse.Namespace, client: RemoteClient) -> int:
+    """``POST /api/sessions`` + the progress stream + the finished session resource.
+
+    Progress goes to stderr so ``--json`` stdout stays a single parseable document; the exit
+    code is the session's own (a run that did not complete is ``1``), and ``--fail-on-qc``
+    makes a non-``ok`` verdict fail it too - which is what a calibration loop tests.
+    """
+    kinds = cli_kinds(args.kinds)
+    body: dict[str, Any] = {"kinds": list(kinds)}
+    if getattr(args, "profile", None):
+        body["profile"] = args.profile
+    channels = channels_from_args(args)
+    if channels:
+        body["channels"] = channels
+    if args.positions:
+        body["positions"] = args.positions
+    if args.level is not None:
+        body["level_dbfs"] = float(args.level)
+    run_id = args.resume or args.run_id
+    if run_id:
+        body["run_id"] = str(run_id)
+    if args.resume:
+        body["resume"] = True
+    if args.dry_run:
+        # No dry-run route: the job list is derived from the profile the server would use,
+        # which is the same product the channel and position filters would apply.
+        document = client.profile(str(args.profile or "default"))
+        rig = document.get("rig") or document
+        names = channels or [
+            c.get("name") for c in (rig.get("channels") or []) if c.get("enabled", True)
+        ]
+        seats = args.positions or [p.get("name") for p in (rig.get("positions") or [])]
+        jobs = [f"{channel}@{position}" for position in seats for channel in names]
+        return _emit(
+            {
+                "dry_run": True,
+                "profile": body.get("profile", "default"),
+                "kinds": list(kinds),
+                "jobs": jobs,
+            },
+            args.json,
+            format_table(["job"], [[job] for job in jobs]) + f"\n\n{len(jobs)} job(s) planned",
+        )
+    started = client.start_session(body)
+    session_id = str(started.get("session_id"))
+    log = get_logger("measure")
+    log.info("session %s started on %s", session_id, client.base)
+
+    def on_event(frame: dict[str, Any]) -> None:
+        name = str(frame.get("event") or "")
+        data = frame.get("data") or {}
+        if not isinstance(data, dict):
+            return
+        if args.quiet:
+            return
+        if name == "job_started":
+            print(f"... {data.get('job')}", end=" ", file=sys.stderr, flush=True)
+        elif name == "job_done":
+            print(f"spl {data.get('spl')} dB", file=sys.stderr)
+        elif name == "job_failed":
+            print(f"FAILED: {data.get('error')}", file=sys.stderr)
+        elif name == "job_skipped":
+            print(f"... {data.get('job')} skipped ({data.get('reason')})", file=sys.stderr)
+        elif name.startswith("session_") and name != "session_started":
+            print(f"{name} ({data.get('status')})", file=sys.stderr)
+
+    record = (
+        client.wait_for_session(session_id, on_event=on_event, follow=not args.no_follow)
+        if not args.no_follow
+        else started
+    )
+    status = str(record.get("status") or "")
+    rows = record.get("qc") or []
+    text = (
+        f"session {session_id}: {status}"
+        + "\n\n"
+        + (_qc_table(rows) if rows else "")
+        + (
+            ""
+            if not rows
+            else "\n\n" + _qc_note({"checks": rows}, allowed=_allow_list(args)).strip()
+        )
+    )
+    payload = {**record, "kinds": list(kinds)}
+    _emit(payload, args.json, text)
+    if not args.no_follow and status != "completed":
+        # completed_with_errors, failed, cancelled: the run happened and did not finish clean.
+        return RESULT_FAILED_EXIT
+    if args.fail_on_qc and rows and not _qc_gate({"checks": rows}, _allow_list(args))["ok"]:
+        return RESULT_FAILED_EXIT
+    return 0
+
+
+def remote_profiles(args: argparse.Namespace, client: RemoteClient) -> int:
+    """``GET/POST/DELETE /api/profiles`` in the local ``profiles`` command's shape."""
+    action = args.profile_command
+    if action == "list":
+        payload = client.profiles()
+        rows = payload.get("profiles") or []
+        text = format_table(
+            ["profile", "channels", "positions", "builtin"],
+            [
+                [
+                    row.get("name"),
+                    ",".join(row.get("enabled_channels") or []),
+                    ",".join(row.get("positions") or []),
+                    "yes" if row.get("builtin") else "",
+                ]
+                for row in rows
+            ],
+            align="<<<<",
+        )
+        return _emit(payload, args.json, text or f"no profiles on {client.base}")
+    if action == "show":
+        document = client.profile(str(args.name))
+        rig = document.get("rig") or {}
+        # The same document the local command prints - "the profile as the rig it is" - so a
+        # script that reads `profiles show --json` does not care which side it asked.
+        return _emit(rig or document, args.json, str(rig.get("name", args.name)))
+    if action == "save":
+        if not args.file:
+            raise ConfigError(
+                "profiles save needs a rig file: minirew profiles save FILE --name NAME"
+            )
+        rig = Rig.load(args.file)
+        document = rig.to_json_dict()
+        document["name"] = args.name or document.get("name") or "profile"
+        return _emit(
+            client.put_profile(document),
+            args.json,
+            f"saved profile {document['name']} on {client.base}",
+        )
+    if action == "delete":
+        return _emit(
+            client.delete_profile(str(args.name)), args.json, f"deleted profile {args.name}"
+        )
+    raise ConfigError(f"unknown profiles subcommand {action!r}")
+
+
+def remote_audio(args: argparse.Namespace, client: RemoteClient) -> int:
+    """``minirew audio list|probe`` over the API: device presence, and one level reading."""
+    if args.audio_command == "list":
+        return remote_devices(args, client)
+    devices = client.devices()
+    payload: dict[str, Any] = {
+        "backend": devices.get("backend"),
+        "reachable": True,
+        "devices": devices.get("devices") or [],
+        "checks": [
+            {
+                "name": "backend-available",
+                "ok": True,
+                "detail": f"{devices.get('backend')} backend answered at {client.base}",
+            }
+        ],
+    }
+    channels = channels_from_args(args)
+    if channels:
+        started = client.start_session({"kinds": ["level"], "channels": channels})
+        record = client.wait_for_session(str(started["session_id"]), follow=not args.no_follow)
+        rows = record.get("qc") or []
+        payload["session_id"] = record.get("session_id")
+        payload["checks"] += [
+            {
+                "name": f"probe-{row.get('channel')}",
+                "ok": str(row.get("verdict")) == "ok",
+                "detail": f"{row.get('spl_db')} dB (target {row.get('target_db')}): {row.get('note') or row.get('verdict')}",
+            }
+            for row in rows
+        ]
+    checks = payload["checks"]
+    failures = [check for check in checks if not check["ok"]]
+    text = format_table(
+        ["status", "check", "detail"],
+        [["ok" if c["ok"] else "FAIL", c["name"], c["detail"]] for c in checks],
+        align="<^^",
+    )
+    text += f"\n\n{'FAIL' if failures else 'PASS'}: audio probe on {client.base}"
+    payload["ok"] = not failures
+    return _emit_as(payload, args.json, text, 0 if not failures else RESULT_FAILED_EXIT)
+
+
+def remote_fetch(args: argparse.Namespace, client: RemoteClient) -> int:
+    """Download one session's artefacts into a local run directory.
+
+    This is what makes the local-only analysis commands (``trims``, ``delays``, ``merge``,
+    ``optimize``) work on a remote run: the run directory the API wrote is the same layout
+    ``minirew measure`` writes, so pulling the files down is enough.
+    """
+    session_id = _session_id_of(args)
+    listing = client.session_artifacts(
+        session_id,
+        **{key: value for key, value in (("job", args.job), ("kind", args.kind)) if value},
+    )
+    out = Path(args.out) if args.out else Path(args.root) / session_id
+    files: list[dict[str, Any]] = []
+    total = 0
+    for row in listing.get("artifacts") or []:
+        relative = str(row["path"])
+        if args.force or not (out / relative).is_file():
+            client.download(f"/api/sessions/{session_id}/artifacts/{relative}", out / relative)
+        size = int(row.get("size_bytes") or 0)
+        total += size
+        files.append({"path": relative, "size_bytes": size})
+    payload = {
+        "session_id": session_id,
+        "out": str(out),
+        "count": len(files),
+        "bytes": total,
+        "files": files,
+    }
+    text = f"{len(files)} file(s), {total / 1024.0:.0f} KiB into {out}\n\n" + format_table(
+        ["path", "bytes"], [[f["path"], f["size_bytes"]] for f in files], align="<<"
+    )
+    return _emit(payload, args.json, text)
+
+
+def remote_optimize(args: argparse.Namespace, client: RemoteClient) -> int:
+    """``POST /api/optimize`` with the local command's constraints, then fetch what it wrote."""
+    session_id = getattr(args, "session_id", None) or getattr(args, "run_id", None)
+    if not session_id and getattr(args, "session", None) and "/" not in str(args.session):
+        # ``--session`` is a directory to the local command and an id to the API; a bare word
+        # can only be the latter, which is the forgiving reading of what the user meant.
+        session_id = args.session
+    if not session_id:
+        raise ConfigError(
+            "optimize --remote needs the session to plan: --remote-session ID (or --run-id ID)"
+        )
+    body: dict[str, Any] = {"session_id": str(session_id)}
+    for flag, key in (
+        ("smoothing", "smoothing"),
+        ("position", "position"),
+        ("target", "target"),
+        ("max_filters", "max_filters"),
+        ("plan_id", "plan_id"),
+    ):
+        value = getattr(args, flag, None)
+        if value is not None and str(value) != "":
+            body[key] = value
+    channels = channels_from_args(args)
+    if channels:
+        body["channels"] = channels
+    for flag, key in (
+        ("cut_only", "cut_only"),
+        ("min_frequency", "min_frequency_hz"),
+        ("max_frequency", "max_frequency_hz"),
+    ):
+        value = getattr(args, flag, None)
+        if value is not None:
+            body[key] = value
+    if getattr(args, "no_multisub", False):
+        body["with_multisub"] = False
+    if getattr(args, "no_plots", False):
+        body["plots"] = False
+    if getattr(args, "template", None):
+        # The client's own current preset, sent inline: the server never needs to see this disk.
+        body["template_xml"] = Path(args.template).read_text(encoding="utf-8")
+    result = client.optimize(body)
+    saved: list[dict[str, Any]] = []
+    if args.out:
+        out = Path(args.out)
+        for row in result.get("artifacts") or []:
+            client.download(
+                f"/api/plans/{result['plan_id']}/files/{row['path']}",
+                out / row["path"],
+                sha256=row.get("sha256"),
+            )
+            saved.append(
+                {
+                    "path": str(out / row["path"]),
+                    "relative": str(row["path"]),
+                    "sha256": row.get("sha256"),
+                }
+            )
+    payload = {**result, "downloaded": saved}
+    plan = _plan_from_document(result.get("plan") or {})
+    text = f"plan {result.get('plan_id')} for session {result.get('session_id')}\n\n" + (
+        plan_table(plan) + "\n\n" + plan_summary(plan) if plan.channels else "(no channels)"
+    )
+    if saved:
+        text += "\n\n" + format_table(
+            ["file", "sha256"], [[row["path"], str(row["sha256"])[:12]] for row in saved]
+        )
+    return _emit(payload, args.json, text)
+
+
+def _plan_from_document(document: Mapping[str, Any]) -> Any:
+    """A stored ``plan.json`` back into the object the report renders (no session, no refit)."""
+    if not document:
+        return OptimizerPlan()
+    return OptimizerPlan.from_json_dict(document)
+
+
+def remote_report(args: argparse.Namespace, client: RemoteClient) -> int:
+    """``GET /api/plans`` / ``GET /api/plans/{id}``, and the artefacts with ``--out``."""
+    if getattr(args, "list", False) or not getattr(args, "plan_id", None):
+        payload = client.plans()
+        rows = payload.get("plans") or []
+        text = format_table(
+            ["plan", "created", "session", "channels", "filters", "verified"],
+            [
+                [
+                    row.get("plan_id"),
+                    (row.get("created_at") or "")[:19],
+                    row.get("session_id") or "",
+                    ",".join(row.get("channels") or []),
+                    (row.get("totals") or {}).get("filters"),
+                    row.get("verifications") or 0,
+                ]
+                for row in rows
+            ],
+            align="<<<<<<",
+        )
+        return _emit(payload, args.json, text or f"no plans on {client.base}")
+    document = client.plan(str(args.plan_id))
+    plan = _plan_from_document(document.get("plan") or {})
+    saved: list[dict[str, Any]] = []
+    if args.out:
+        out = Path(args.out)
+        for row in document.get("artifacts") or []:
+            client.download(
+                f"/api/plans/{document['plan_id']}/files/{row['path']}",
+                out / row["path"],
+                sha256=row.get("sha256"),
+            )
+            saved.append(
+                {
+                    "path": str(out / row["path"]),
+                    "relative": str(row["path"]),
+                    "sha256": row.get("sha256"),
+                }
+            )
+        document["downloaded"] = saved
+    text = plan_table(plan) + "\n\n" + plan_summary(plan)
+    text += "\n\n" + format_table(
+        ["artefact", "kind", "bytes"],
+        [
+            [
+                row.get("download_name") or row.get("path"),
+                row.get("kind") or "",
+                row.get("size_bytes"),
+            ]
+            for row in document.get("artifacts") or []
+        ],
+    )
+    if saved:
+        text += f"\n\nwrote {len(saved)} file(s) to {args.out}"
+    return _emit(document, args.json, text)
+
+
+def remote_verify(args: argparse.Namespace, client: RemoteClient) -> int:
+    """``POST /api/plans/{id}/verify``: did the room agree with the plan it got?"""
+    body: dict[str, Any] = {"session_id": _session_id_of(args)}
+    if args.tolerance_db is not None:
+        body["tolerance_db"] = float(args.tolerance_db)
+    if args.smoothing:
+        body["smoothing"] = args.smoothing
+    if args.position:
+        body["position"] = args.position
+    if args.verify_id:
+        body["verify_id"] = args.verify_id
+    channels = channels_from_args(args)
+    if channels:
+        body["channels"] = channels
+    record = client.verify(str(args.plan_id), body)
+    summary = record.get("summary") or {}
+    rows = record.get("rows") or []
+    text = format_table(
+        ["channel", "verdict", "pre", "predicted", "measured", "delta"],
+        [
+            [
+                row.get("channel"),
+                row.get("verdict"),
+                _num(row.get("rms_measured_db")),
+                _num(row.get("rms_predicted_db")),
+                _num(row.get("rms_measured_post_eq_db")),
+                _num(row.get("delta_db"), signed=True),
+            ]
+            for row in rows
+        ],
+        align="<<<<<<",
+    )
+    text += f"\n\n{summary.get('verdict', '?')}"
+    if summary.get("worst_delta_db") is not None:
+        text += (
+            f": worst channel is {summary['worst_delta_db']:+.2f} dB from what the plan predicted"
+        )
+    _emit(record, args.json, text)
+    kind = str(summary.get("verdict_kind") or "")
+    if kind == "bad" or (args.strict and kind == "warn"):
+        return RESULT_FAILED_EXIT
+    return 0
+
+
+#: Which handler answers each command when ``--remote`` was given.
+REMOTE_COMMANDS: dict[str, Any] = {
+    "ping": remote_ping,
+    "version": remote_version,
+    "devices": remote_devices,
+    "audio": remote_audio,
+    "measure": remote_measure,
+    "sessions": remote_sessions,
+    "summary": remote_summary,
+    "quality-checks": remote_quality_checks,
+    "profiles": remote_profiles,
+    "fetch": remote_fetch,
+    "optimize": remote_optimize,
+    "report": remote_report,
+    "verify": remote_verify,
+}
+
+
+def dispatch_remote(args: argparse.Namespace) -> int:
+    """Send ``args`` to the server instead of the local library (see the section header).
+
+    A command with no remote spelling is a refusal with the advice that actually helps - the
+    point of ``--remote`` is that the *same* commands work, not that every analysis has an
+    HTTP route.
+    """
+    name = str(args.command)
+    handler = REMOTE_COMMANDS.get(name)
+    if handler is None:
+        hint = REMOTE_NOEquivalent.get(name, "")
+        raise ConfigError(
+            f"`minirew {name}` has no --remote equivalent" + (f": {hint}" if hint else "")
+        )
+    return int(handler(args, remote_client(args)))
+
+
+def cmd_ping(args: argparse.Namespace) -> int:
+    """``minirew ping --remote URL``: is that server up, and what is its auth state?
+
+    One unauthenticated ``GET /api/health`` - the thing a script needs before it starts a
+    calibration loop against a box it just booted.
+    """
+    raise ConfigError(
+        "`minirew ping` asks a control API whether it is up: minirew ping --remote http://host:8080"
+    )
+
+
+def cmd_fetch(args: argparse.Namespace) -> int:
+    """``minirew fetch`` is a --remote command (there is nothing to fetch from this machine)."""
+    raise ConfigError(
+        "`minirew fetch` downloads a session from a control API:"
+        " minirew fetch --remote URL --session ID [--root runs]"
+    )
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    """``minirew verify`` compares a plan with a re-measurement through the API."""
+    raise ConfigError(
+        "`minirew verify` needs --remote (the plan and its verification live in the server's"
+        " plan store): minirew verify --remote URL --plan-id ID --session ID"
+    )
+
+
+# ---------------------------------------------------------------------------------
 # Scaffold stubs (none right now; see STUB_COMMANDS)
 # ---------------------------------------------------------------------------------
 
@@ -869,6 +1859,84 @@ def cmd_not_implemented(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------------
 
 
+def _add_remote_options(parser: argparse.ArgumentParser, *, token: bool = True) -> None:
+    """Give a subcommand the client flags in the position people actually type them.
+
+    The root parser already defines them (``minirew --remote URL --json measure``), but a
+    flag that only parses before the subcommand is a flag nobody finds.  ``argparse.SUPPRESS``
+    is the trick: an option the subparser does not see leaves the value the root parser
+    resolved, so both spellings work and the typed one wins.
+    """
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="machine-readable output (also works before the subcommand)",
+    )
+    parser.add_argument(
+        "--remote",
+        metavar="URL",
+        default=argparse.SUPPRESS,
+        help="act as a client of the control API at this URL (or $MINIREW_REMOTE)",
+    )
+    if token:
+        parser.add_argument(
+            "--token",
+            default=argparse.SUPPRESS,
+            help="bearer token for --remote (or $MINIREW_API_TOKEN)",
+        )
+    parser.add_argument(
+        "--timeout",
+        default=argparse.SUPPRESS,
+        metavar="SECONDS",
+        help="per-request timeout for --remote (default 120)",
+    )
+
+
+def _qc_gate_args(parser: argparse.ArgumentParser) -> None:
+    """``--allow`` / ``--only-bad``, shared by ``quality-checks`` and ``measure``."""
+    parser.add_argument(
+        "--allow",
+        action="append",
+        metavar="VERDICT",
+        help="treat this verdict as acceptable (repeatable or comma-separated), e.g."
+        " --allow off-level when a sub is deliberately trim-limited",
+    )
+    parser.add_argument(
+        "--only-bad", action="store_true", help="print only the rows that did not pass"
+    )
+
+
+def _measure_args(parser: argparse.ArgumentParser, *, kinds: bool = True) -> None:
+    """The measurement options every ``measure``-shaped command takes."""
+    if kinds:
+        parser.add_argument(
+            "kinds",
+            nargs="*",
+            metavar="KIND",
+            choices=["spl", "level", "sweep", "ir", "all"],
+            help="what to measure: spl (a level reading), sweep, ir (default), or all",
+        )
+    parser.add_argument(
+        "--profile",
+        help="stored profile name (locally <root>/profiles/NAME.json, over --remote"
+        " GET /api/profiles); 'default' is the built-in rig",
+    )
+    parser.add_argument(
+        "--channels",
+        nargs="*",
+        metavar="NAME",
+        help="subset of outputs (default: all enabled) - same list as --channel",
+    )
+    parser.add_argument(
+        "--channel",
+        action="append",
+        dest="channels",
+        metavar="NAME",
+        help="measure only this output (repeatable) - same list as --channels",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="minirew", description="REW-style measurement for a UMIK-2 + miniDSP Flex HT"
@@ -894,27 +1962,159 @@ def build_parser() -> argparse.ArgumentParser:
         help="log format on stderr (default: text, or $MINIREW_LOG_FORMAT)",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="extra progress output")
+    parser.add_argument(
+        "--remote",
+        metavar="URL",
+        default=None,
+        help="talk to a control API (`minirew serve`) instead of the local rig; also"
+        " $MINIREW_REMOTE. See docs/cli.md for which commands have a remote spelling.",
+    )
+    parser.add_argument(
+        "--token",
+        default=None,
+        help="bearer token for --remote (also $MINIREW_API_TOKEN, $MINIREW_SERVER_TOKEN)",
+    )
+    parser.add_argument(
+        "--timeout",
+        default=None,
+        metavar="SECONDS",
+        help="per-request timeout for --remote (default 120)",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("devices", help="list audio devices")
+    _add_remote_options(p)
     p.set_defaults(func=cmd_devices)
+
+    p = sub.add_parser("ping", help="ask a control API whether it is up (no token needed)")
+    _add_remote_options(p)
+    p.set_defaults(func=cmd_ping)
 
     p = sub.add_parser("measure", help="run a measurement session")
     p.add_argument("--rig", help="rig file (.toml or .json); default is the built-in 5.2 rig")
     p.add_argument("--root", default="runs", help="run root directory (default: runs)")
+    _measure_args(p)
     p.add_argument("--run-id", dest="run_id", help="name for this run (default: timestamped)")
     p.add_argument("--resume", help="resume an existing run id")
-    p.add_argument("--channels", nargs="*", help="subset of channels (default: all enabled)")
     p.add_argument("--positions", nargs="*", help="subset of mic positions (default: all)")
     p.add_argument("--level", type=float, help="override the sweep play level in dBFS")
     p.add_argument("--dry-run", action="store_true", help="print the job plan and exit")
     p.add_argument("-q", "--quiet", action="store_true", help="no per-job progress")
+    p.add_argument(
+        "--fail-on-qc",
+        action="store_true",
+        help="exit 1 when a QC verdict is not ok (the gate a calibration loop watches)",
+    )
+    p.add_argument(
+        "--no-follow",
+        action="store_true",
+        help="--remote: start the session and return without following its progress",
+    )
+    _qc_gate_args(p)
+    _add_remote_options(p)
     p.set_defaults(func=cmd_measure)
+
+    p = sub.add_parser("audio", help="the audio path: list what is attached, probe the loop")
+    audio_sub = p.add_subparsers(dest="audio_command", required=True)
+    a = audio_sub.add_parser(
+        "list", help="the devices the backend sees (same as `minirew devices`)"
+    )
+    _add_remote_options(a)
+    a.set_defaults(func=cmd_audio_list)
+    a = audio_sub.add_parser(
+        "probe",
+        help="backend, microphone, loopback timing and each output's return (the rig smoke test)",
+    )
+    a.add_argument("--rig", help="rig file to probe against")
+    a.add_argument("--root", default="runs", help="where profiles live (with --profile)")
+    _measure_args(a, kinds=False)
+    a.add_argument("--input", help="capture device name or index")
+    a.add_argument("--output", help="playback device name or index")
+    a.add_argument("--level", type=float, default=-20.0, help="probe sweep level in dBFS")
+    a.add_argument(
+        "--full-sweep", action="store_true", help="use the rig's long sweeps instead of a quick one"
+    )
+    a.add_argument("--self-test", action="store_true", help="force the fake backend (what CI runs)")
+    a.add_argument(
+        "--no-follow",
+        action="store_true",
+        help="--remote: start the probe session and return without following it",
+    )
+    _add_remote_options(a)
+    a.set_defaults(func=cmd_audio_probe)
+
+    p = sub.add_parser("sessions", help="every run in the store; --cancel stops a live one")
+    p.add_argument("--root", default="runs")
+    p.add_argument("--session", help="session id to act on (with --cancel)")
+    p.add_argument("--run-id", dest="run_id", help="same as --session")
+    p.add_argument(
+        "--cancel",
+        action="store_true",
+        help="cancel the session named by --session (needs --remote)",
+    )
+    _add_remote_options(p)
+    p.set_defaults(func=cmd_sessions)
 
     p = sub.add_parser("summary", help="show what a run contains")
     p.add_argument("--root", default="runs")
-    p.add_argument("--run-id", dest="run_id", required=True)
+    p.add_argument("--run-id", dest="run_id")
+    p.add_argument("--session", help="session id (the API's word for a run id; needs --remote)")
+    _add_remote_options(p)
     p.set_defaults(func=cmd_summary)
+
+    p = sub.add_parser(
+        "quality-checks",
+        help="pass or fail a run on its QC verdicts (exit 1 unless every job is ok)",
+    )
+    p.add_argument("--root", default="runs")
+    p.add_argument("--run-id", dest="run_id")
+    p.add_argument("--session", help="session id (the API's word for a run id; needs --remote)")
+    p.add_argument("--no-write", action="store_true", help="do not refresh <run>/verdicts.json")
+    _qc_gate_args(p)
+    _add_remote_options(p)
+    p.set_defaults(func=cmd_quality_checks)
+
+    p = sub.add_parser("profiles", help="the rig profiles: list, show, save, delete")
+    p.add_argument(
+        "--root",
+        default="runs",
+        help="store root (profiles live in <root>/profiles); before the subcommand",
+    )
+    profile_sub = p.add_subparsers(dest="profile_command", required=True)
+    pr = profile_sub.add_parser("list", help="what is stored (plus the built-in default)")
+    pr.add_argument("--root", default="runs", help="store root (default: runs)")
+    _add_remote_options(pr)
+    pr.set_defaults(func=cmd_profiles)
+    pr = profile_sub.add_parser("show", help="one profile as the rig it is")
+    pr.add_argument("name", help="profile name")
+    pr.add_argument("--root", default="runs", help="store root (default: runs)")
+    _add_remote_options(pr)
+    pr.set_defaults(func=cmd_profiles)
+    pr = profile_sub.add_parser("save", help="validate a rig file and store it as a profile")
+    pr.add_argument("file", help="rig file (.toml/.json)")
+    pr.add_argument("--name", help="profile name (default: the rig's own name)")
+    pr.add_argument("--root", default="runs", help="store root (default: runs)")
+    _add_remote_options(pr)
+    pr.set_defaults(func=cmd_profiles)
+    pr = profile_sub.add_parser("delete", help="remove a stored profile")
+    pr.add_argument("name", help="profile name")
+    pr.add_argument("--root", default="runs", help="store root (default: runs)")
+    _add_remote_options(pr)
+    pr.set_defaults(func=cmd_profiles)
+
+    p = sub.add_parser(
+        "fetch",
+        help="download a remote session's artefacts so the local commands can read them",
+    )
+    p.add_argument("--session", help="session id to download")
+    p.add_argument("--run-id", dest="run_id", help="same as --session")
+    p.add_argument("--root", default="runs", help="store to write the run directory into")
+    p.add_argument("--out", help="write here instead of <root>/<session id>")
+    p.add_argument("--job", help="only this job id, e.g. L@mlp")
+    p.add_argument("--kind", help="only this measurement kind: level, sweep or ir")
+    p.add_argument("--force", action="store_true", help="re-download files already present")
+    _add_remote_options(p)
+    p.set_defaults(func=cmd_fetch)
 
     p = sub.add_parser("trims", help="solve output gain trims from a run's SPL readings")
     p.add_argument("--root", default="runs")
@@ -1140,6 +2340,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="do not serve the web console at /ui (API only)",
     )
     p.add_argument(
+        "--backend",
+        default=argparse.SUPPRESS,
+        help="audio backend the sessions run on: fake (default, no hardware) or alsa",
+    )
+    p.add_argument(
         "--dev", action="store_true", help="reload on source changes (needs the source tree)"
     )
     p.add_argument(
@@ -1193,6 +2398,42 @@ def build_parser() -> argparse.ArgumentParser:
         help="ISO-8601 date-time to stamp the plan with, for byte-reproducible artefacts",
     )
     p.add_argument("--dry-run", action="store_true", help="build and print the plan, write nothing")
+    p.add_argument(
+        "--plan-id",
+        dest="plan_id",
+        help="--remote: ask for this plan id instead of the server's generated one",
+    )
+    p.add_argument(
+        "--cut-only",
+        dest="cut_only",
+        action="store_true",
+        default=None,
+        help="constraint: forbid positive-gain filters (the shipped policy)",
+    )
+    p.add_argument(
+        "--no-cut-only",
+        dest="cut_only",
+        action="store_false",
+        help="allow boosts, i.e. lift the cut-only policy for this plan",
+    )
+    p.add_argument(
+        "--min-frequency",
+        type=float,
+        metavar="HZ",
+        help="constraint: lowest frequency a filter may sit at",
+    )
+    p.add_argument(
+        "--max-frequency",
+        type=float,
+        metavar="HZ",
+        help="constraint: highest frequency a filter may sit at",
+    )
+    p.add_argument(
+        "--remote-session",
+        dest="session_id",
+        help="--remote: the session id to plan (the API's name for a run id)",
+    )
+    _add_remote_options(p)
     p.set_defaults(func=cmd_optimize)
 
     p = sub.add_parser(
@@ -1230,10 +2471,55 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="validate the artefacts in DIR (plan/report/REW/preset) and write nothing",
     )
+    p.add_argument(
+        "--plan-id",
+        dest="plan_id",
+        help="--remote: read this stored plan back instead of the local ones",
+    )
+    p.add_argument("--list", action="store_true", help="--remote: list the plans the server holds")
+    _add_remote_options(p)
     p.set_defaults(func=cmd_report)
 
-    p = sub.add_parser("version", help="print the version")
+    p = sub.add_parser("version", help="print the version (or a remote server's, with --remote)")
+    _add_remote_options(p, token=False)
     p.set_defaults(func=cmd_version)
+
+    p = sub.add_parser(
+        "verify",
+        help="check a plan against the re-measurement made after its preset was loaded",
+    )
+    p.add_argument(
+        "--plan-id", dest="plan_id", required=True, help="the plan to check (needs --remote)"
+    )
+    p.add_argument("--session", help="the session measured *after* the preset went in")
+    p.add_argument("--run-id", dest="run_id", help="same as --session")
+    p.add_argument(
+        "--tolerance-db",
+        dest="tolerance_db",
+        type=float,
+        help="how far measured post-EQ may sit from the plan's prediction and still be as-planned",
+    )
+    p.add_argument("--smoothing", help="band to read the post-EQ curves at (default: the plan's)")
+    p.add_argument("--position", help="seat to read them at")
+    p.add_argument(
+        "--channel", action="append", dest="channels", help="narrow the comparison (repeatable)"
+    )
+    p.add_argument("--verify-id", dest="verify_id", help="ask for a specific verification id")
+    p.add_argument(
+        "--strict",
+        action="store_true",
+        help="a channel the plan never fitted (no-fit) fails the check too",
+    )
+    _add_remote_options(p)
+    p.set_defaults(func=cmd_verify)
+
+    # Every remaining subcommand still *parses* --remote, so a command with no remote spelling
+    # gets the useful refusal from :func:`dispatch_remote` ("use `minirew fetch` then ...")
+    # instead of argparse's "unrecognized arguments".  ``serve`` is excluded because its own
+    # ``--token`` is the token the *server* hands out, not one it sends.
+    local_only = set(sub.choices) - set(REMOTE_COMMANDS)
+    for name in sorted(local_only):
+        _add_remote_options(sub.choices[name], token=name != "serve")
     return parser
 
 
@@ -1268,7 +2554,18 @@ def main(argv: list[str] | None = None) -> int:
     log = get_logger("cli")
     log.debug("minirew %s %s", __version__, " ".join(argv or sys.argv[1:]))
     try:
+        # ``--remote`` is a different route through the same command: same options, same JSON
+        # shape, and the server's own refusal if the command has no remote spelling at all.
+        if remote_url_of(args):
+            return int(dispatch_remote(args))
         return int(args.func(args))
+    except RemoteError as exc:
+        # The server already said what is wrong, in its own envelope; do not dress it up.
+        print(
+            f"minirew: {exc}" + (f" [request {exc.request_id}]" if exc.request_id else ""),
+            file=sys.stderr,
+        )
+        return 2
     except MinirewError as exc:
         print(f"minirew: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

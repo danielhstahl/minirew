@@ -100,6 +100,9 @@ optimize-check: ## optimiser end to end on the fake backend: measure, plan, four
 web-check: ## the web console: script syntax, live SSE smoke, and the jsdom render check
 	FIXTURES=$(WEB_FIXTURES) bash scripts/ci/web_check.sh
 
+headless-check: ## the remote CLI: real server + installed console script, no sound card (mini-pep.6)
+	bash scripts/ci/headless_check.sh
+
 report-goldens: ## re-record the plan/report goldens under tests/golden/report/ (read the diff!)
 	$(PYTHON) scripts/dev/report_goldens.py
 
@@ -120,5 +123,6 @@ help-ci: ## show which CI job runs which target
 	@echo "(plan)    -> make optimize-check (scripts/ci/optimize_check.sh: the CI plan check, mini-lu3.6)"
 	@echo "(goldens) -> make report-goldens (scripts/dev/report_goldens.py: the plan/report goldens)"
 	@echo "(web)     -> make web-check      (scripts/ci/web_check.sh: the console render + SSE smoke, mini-pep.2)"
+	@echo "(remote)  -> make headless-check (scripts/ci/headless_check.sh: minirew --remote end to end, mini-pep.6)"
 	@echo "ci        -> make ci            (scripts/ci/run_all.sh: ci.yml + benchmark.yml, through act-mcp)"
 	@echo "hooks     -> make hooks         (post-commit hook that runs make ci; docs/ci.md)"

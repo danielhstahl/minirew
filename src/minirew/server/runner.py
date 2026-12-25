@@ -32,32 +32,41 @@ from __future__ import annotations
 
 import builtins
 import contextlib
-import copy
 import csv
 import json
 import threading
 import uuid
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ..audio_io import AudioBackend
 from ..errors import MinirewError, SessionCancelled
 from ..fake import backend_for
+from ..kinds import (  # noqa: F401  (re-exported: the routes and tests import these from runner)
+    DEFAULT_KINDS,
+    LEVEL_PROBE_S,
+    MEASUREMENT_KINDS,
+    rig_for_kinds,
+)
+from ..kinds import resolve_kinds as _canonical_kinds
 from ..logging import get_logger, log_with_fields
 from ..rig import Rig
 from ..session import MeasurementSession, MeasurementStore
 from ..util import Duration, iso_now, slug
 from .errors import ApiError
 from .progress import ProgressLog
-from .quality import QcThresholds, qc_from_event, qc_from_journal
+from .quality import (
+    VERDICTS_FILE,
+    QcThresholds,
+    levels_rows,
+    qc_from_event,
+    qc_rows_for,
+    write_verdicts,
+)
 from .store import ProfileStore, describe_file, resolve_inside, safe_name
 
-#: What a session may be asked to measure (the ticket's ``measurement kinds``).
-MEASUREMENT_KINDS: tuple[str, ...] = ("level", "sweep", "ir")
-#: Used when the request names no kinds: the full chain, the workflow of record.
-DEFAULT_KINDS: tuple[str, ...] = ("ir",)
 #: Every status a session record can hold.
 SESSION_STATUSES = (
     "queued",
@@ -73,9 +82,6 @@ SESSION_STATUSES = (
 ACTIVE_STATUSES = ("queued", "running", "cancelling")
 #: The API's own provenance file inside a run directory (never read by the measurement code).
 API_RECORD = "api.json"
-#: A level-only session plays a short probe instead of the rig's multi-second sweep: the
-#: operator is watching a meter, and 8 s per channel for that is a bad UI.
-LEVEL_PROBE_S = 2.0
 #: Session-root artefacts the API publishes (the journal's own files).
 ROOT_ARTIFACTS = (
     "manifest.json",
@@ -83,6 +89,7 @@ ROOT_ARTIFACTS = (
     "summary.json",
     "summary.csv",
     "levels.csv",
+    VERDICTS_FILE,
     API_RECORD,
 )
 #: How the session's progress hook maps onto SSE event names.
@@ -101,26 +108,15 @@ BackendFactory = Callable[[Rig, "RunContext"], AudioBackend]
 
 
 def resolve_kinds(values: Iterable[str] | None) -> tuple[str, ...]:
-    """Normalise the requested measurement kinds into the canonical order."""
-    if values is None:
-        return DEFAULT_KINDS
-    requested: set[str] = set()
-    for value in values:
-        text = str(value).strip().lower()
-        if not text:
-            continue
-        if text == "all":
-            requested.update(MEASUREMENT_KINDS)
-            continue
-        if text not in MEASUREMENT_KINDS:
-            raise ApiError.bad_request(
-                f"unknown measurement kind {text!r}; expected one of"
-                f" {', '.join(MEASUREMENT_KINDS)} (or 'all')"
-            )
-        requested.add(text)
-    if not requested:
-        return DEFAULT_KINDS
-    return tuple(kind for kind in MEASUREMENT_KINDS if kind in requested)
+    """Normalise the requested measurement kinds into the canonical order.
+
+    The rules are :func:`minirew.kinds.resolve_kinds`; this only turns a refusal into the
+    API's 400 envelope, which is the part an HTTP route owes and the CLI does not.
+    """
+    try:
+        return _canonical_kinds(values)
+    except ValueError as exc:
+        raise ApiError.bad_request(str(exc)) from exc
 
 
 def publishes(name: str, kinds: Sequence[str]) -> bool:
@@ -471,39 +467,15 @@ class SessionHub:
 
     def levels(self, session_id: str) -> list[dict[str, Any]]:
         """The per-job level rows (``levels.csv``); empty until the run has produced some."""
-        path = self.store(session_id).path / "levels.csv"
-        if not path.is_file():
-            return []
-        with path.open(newline="", encoding="utf-8") as handle:
-            reader = csv.DictReader(handle)
-            return [{key: _number_or_text(value) for key, value in row.items()} for row in reader]
+        return levels_rows(self.store(session_id))
 
     def qc(self, session_id: str) -> list[dict[str, Any]]:
         """One QC row per job: the numbers, the verdict and the advice (see :mod:`.quality`).
 
-        Prefer each job's ``meta.json`` - it is written as that job finishes, so a run that
-        died half-way still reads back - and fall back to ``levels.csv``, then to the bare
-        journal row for a job that never got measured.
+        The reading is :func:`qc_rows_for`, which the CLI uses too (``minirew
+        quality-checks``) so a verdict cannot depend on which side asked.
         """
-        store = self.store(session_id)
-        thresholds = QcThresholds.from_mapping(store.manifest().get("rig"))
-        by_job = {str(row.get("job")): row for row in self.levels(session_id)}
-        rows: list[dict[str, Any]] = []
-        for state in store.load_state().values():
-            meta: dict[str, Any] | None = None
-            meta_path = store.path / slug(state.id) / "meta.json"
-            if meta_path.is_file():
-                with contextlib.suppress(OSError, json.JSONDecodeError):
-                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            rows.append(
-                qc_from_journal(
-                    state.to_json_dict(),
-                    meta=meta,
-                    level=by_job.get(state.id),
-                    thresholds=thresholds,
-                )
-            )
-        return rows
+        return qc_rows_for(self.store(session_id))
 
     def jobs(self, session_id: str) -> list[dict[str, Any]]:
         """The journal's per-job states (status, attempts, warnings, artefact names)."""
@@ -684,6 +656,14 @@ class SessionHub:
                 record.status = "failed"
             record.error = _failure_note(report)
             write_levels_csv(session.store, report)
+            # The QC table on disk beside levels.csv, so a script can read the verdicts of a
+            # finished run without the API (`minirew quality-checks` refreshes it).
+            write_verdicts(
+                session.store.path,
+                record.run_id,
+                qc_rows_for(session.store),
+                thresholds=QcThresholds.from_mapping(rig.to_json_dict()),
+            )
             events.publish(
                 terminal,
                 session_id=session_id,
@@ -931,18 +911,6 @@ def write_levels_csv(store: MeasurementStore, report: Any) -> None:
             )
 
 
-def rig_for_kinds(rig: Rig, kinds: Sequence[str]) -> Rig:
-    """The rig to run with: a short probe sweep when the session only wants levels."""
-    if "ir" in kinds or "sweep" in kinds:
-        return rig
-    probe = copy.deepcopy(rig)
-    for channel in probe.channels:
-        spec = channel.default_sweep()
-        channel.sweep = replace(spec, duration_s=min(float(spec.duration_s), LEVEL_PROBE_S))
-    probe.validate()
-    return probe
-
-
 def _write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
 
@@ -965,37 +933,3 @@ def _finish_record(directory: Path, record: SessionRecord, duration_s: float) ->
         }
     )
     _write_json(path, payload)
-
-
-def _number_or_text(value: Any) -> Any:
-    """CSV cells are strings; turn the numeric ones back into numbers for the JSON body."""
-    text = "" if value is None else str(value)
-    if text == "":
-        return None
-    try:
-        return float(text)
-    except ValueError:
-        return text
-
-
-__all__ = [
-    "ACTIVE_STATUSES",
-    "API_RECORD",
-    "DEFAULT_KINDS",
-    "JOB_EVENTS",
-    "LEVEL_PROBE_S",
-    "MEASUREMENT_KINDS",
-    "QC_EVENTS",
-    "ROOT_ARTIFACTS",
-    "SESSION_STATUSES",
-    "BackendFactory",
-    "RunContext",
-    "SessionHub",
-    "SessionRecord",
-    "progress_hook",
-    "publishes",
-    "reset_cancelled_jobs",
-    "rig_for_kinds",
-    "resolve_kinds",
-    "write_levels_csv",
-]

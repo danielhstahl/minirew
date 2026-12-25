@@ -14,6 +14,7 @@ mact.log
 coverage.xml
 coverage.cobertura.xml
 smoke-report.json
+headless-report.json
 smoke.json
 runs/
 .venv/

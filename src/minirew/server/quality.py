@@ -23,9 +23,15 @@ matches what the measurement loop would have done by itself; the two invented he
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+import contextlib
+import csv
+import json
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
+
+from ..util import iso_now, slug, write_json
 
 #: A capture quieter than this has no measurement in it: the fake backend's silent rooms and
 #: a muted output both land around -120 dBFS, and a real room's own noise floor through a
@@ -51,6 +57,11 @@ QC_VERDICTS = (
     "failed",
     "skipped",
 )
+#: The QC table written next to a run's numbers, so a shell loop can read the verdicts
+#: without asking the API (``minirew measure`` and the session runner both write it).
+VERDICTS_FILE = "verdicts.json"
+#: What a verification record calls itself, so a reader can tell it from a plan.
+VERDICTS_SCHEMA = "minirew-qc/1"
 #: Statuses that pass through to the verdict unchanged (no measurement to judge).
 _STATUS_VERDICTS = {
     "pending": "pending",
@@ -353,6 +364,132 @@ def qc_from_journal(
     return row
 
 
+def levels_rows(store: Any) -> list[dict[str, Any]]:
+    """One run's ``levels.csv`` as rows (``[]`` before the meter has said anything)."""
+    path = Path(store.path) / "levels.csv"
+    if not path.is_file():
+        return []
+    with path.open(newline="", encoding="utf-8") as handle:
+        return [{key: _cell(value) for key, value in row.items()} for row in csv.DictReader(handle)]
+
+
+def qc_rows_for(store: Any, thresholds: QcThresholds | None = None) -> list[dict[str, Any]]:
+    """One QC row per job of a run directory, read from what is on disk.
+
+    Shared by :meth:`minirew.server.runner.SessionHub.qc` and ``minirew quality-checks``
+    (``mini-pep.6``) so a verdict cannot depend on which side was asked.  Prefer each job's
+    ``meta.json`` - it is written as that job finishes, so a run that died half-way still
+    reads back - then fall back to ``levels.csv``, then to the bare journal row for a job
+    that never got measured.
+    """
+    limits = thresholds or QcThresholds.from_mapping(store.manifest().get("rig"))
+    by_job = {str(row.get("job")): row for row in levels_rows(store)}
+    rows: list[dict[str, Any]] = []
+    for state in store.load_state().values():
+        meta: dict[str, Any] | None = None
+        meta_path = Path(store.path) / slug(state.id) / "meta.json"
+        if meta_path.is_file():
+            with contextlib.suppress(OSError, json.JSONDecodeError):
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        rows.append(
+            qc_from_journal(
+                state.to_json_dict(),
+                meta=meta,
+                level=by_job.get(state.id),
+                thresholds=limits,
+            )
+        )
+    return rows
+
+
+def _cell(value: Any) -> Any:
+    """A CSV cell as a number when it is one, a string when it is not, ``None`` when blank."""
+    text = "" if value is None else str(value)
+    if text == "":
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return text
+
+
+#: The verdicts that mean "this measurement is usable", whatever the operator's own
+#: ``--allow`` list adds.  ``pending``/``running`` are deliberately absent: a QC gate that
+#: passes on a job that has not been measured is not a gate.
+OK_VERDICTS = ("ok",)
+
+
+def qc_summary(
+    rows: Iterable[Mapping[str, Any]], *, allowed: Iterable[str] = OK_VERDICTS
+) -> dict[str, Any]:
+    """One block that says whether a run passed QC, and which jobs said otherwise.
+
+    This is the exit code of :func:`minirew.cli.cmd_quality_checks` and the ``ok`` field of
+    ``GET /api/quality-checks``, in one place so the CLI and the API cannot disagree about
+    what "passed" means.  ``allowed`` is the operator's own exemption list
+    (``--allow off-level`` when a sub is deliberately trim-limited).
+    """
+    counts: dict[str, int] = {}
+    bad: list[dict[str, Any]] = []
+    allow = {str(v) for v in allowed} | set(OK_VERDICTS)
+    for row in rows:
+        verdict = str(row.get("verdict") or "unknown")
+        counts[verdict] = counts.get(verdict, 0) + 1
+        if verdict not in allow:
+            bad.append(
+                {
+                    "job": row.get("job"),
+                    "channel": row.get("channel"),
+                    "position": row.get("position"),
+                    "verdict": verdict,
+                    "note": row.get("note") or row.get("error") or "",
+                }
+            )
+    return {"counts": counts, "ok": not bad, "failed": bad, "allowed": sorted(allow)}
+
+
+def verdicts_payload(
+    run_id: str,
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    thresholds: QcThresholds | None = None,
+) -> dict[str, Any]:
+    """The QC table as a document (``verdicts.json``): rows, thresholds and the verdict."""
+    materialised = list(rows)
+    return {
+        "schema": VERDICTS_SCHEMA,
+        "run_id": run_id,
+        "generated_at": iso_now(),
+        "ok": qc_summary(materialised)["ok"],
+        "thresholds": asdict(thresholds or QcThresholds()),
+        "count": len(materialised),
+        "checks": materialised,
+    }
+
+
+def write_verdicts(
+    directory: str | Path,
+    run_id: str,
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    thresholds: QcThresholds | None = None,
+) -> Path:
+    """Write ``<run>/verdicts.json`` (the QC table, next to ``summary.json``)."""
+    path = Path(directory) / VERDICTS_FILE
+    return write_json(path, verdicts_payload(run_id, rows, thresholds=thresholds))
+
+
+def read_verdicts(directory: str | Path) -> dict[str, Any] | None:
+    """A run's stored ``verdicts.json``, or ``None`` when it has none (never raises)."""
+    path = Path(directory) / VERDICTS_FILE
+    if not path.is_file():
+        return None
+    with contextlib.suppress(OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    return None
+
+
 def _clamped(level: float | None, delta_db: float, limits: QcThresholds) -> float | None:
     """``level + delta_db``, kept inside the usable play-level window (``None`` if no level)."""
     if level is None:
@@ -375,17 +512,26 @@ def _position_of(job_id: str) -> str:
 
 
 __all__ = [
+    "OK_VERDICTS",
+    "VERDICTS_FILE",
+    "VERDICTS_SCHEMA",
     "LEVEL_CEILING_DBFS",
     "LEVEL_FLOOR_DBFS",
     "LEVEL_TOLERANCE_DB",
     "NO_SIGNAL_DBFS",
     "QC_VERDICTS",
     "QcThresholds",
+    "levels_rows",
     "number",
     "qc_from_event",
     "qc_from_journal",
     "qc_from_measurement",
     "qc_row",
+    "qc_rows_for",
+    "qc_summary",
+    "read_verdicts",
     "suggestion_for",
     "verdict_for",
+    "verdicts_payload",
+    "write_verdicts",
 ]

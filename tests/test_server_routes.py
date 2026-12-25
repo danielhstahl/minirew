@@ -21,11 +21,13 @@ import io
 import json
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
 
 from conftest import bearer, wait_until
+from minirew.server.quality import qc_summary
 
 AUTH = bearer()
 
@@ -282,6 +284,61 @@ def measure(client: TestClient, run_id: str) -> dict[str, Any]:
     detail = client.get(f"/api/sessions/{run_id}", headers=AUTH).json()
     assert detail["status"] == "completed", detail
     return detail
+
+
+class TestQualityChecks:
+    """``GET /api/quality-checks``: the QC gate for a run nobody is watching any more.
+
+    The session resource already carries ``qc``, but it lives in the hub's memory; a script
+    that wants to gate on a run from an hour ago - or a CI job - asks this route, which reads
+    the run directory.  The point of the test is that the two answers agree, because they come
+    from the same :func:`~minirew.server.quality.qc_rows_for`.
+    """
+
+    def test_a_finished_session_answers_with_the_table_and_the_gate(
+        self, client: TestClient
+    ) -> None:
+        detail = measure(client, "qc-checks")
+        response = client.get(
+            "/api/quality-checks", params={"session_id": "qc-checks"}, headers=AUTH
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["session_id"] == "qc-checks"
+        assert body["count"] == len(detail["jobs"])
+        assert {row["channel"] for row in body["checks"]} == {"L", "R", "SubFront"}
+        # The gate is the summary of these rows, not a second opinion.
+        assert body["ok"] is qc_summary(body["checks"])["ok"]
+        assert body["counts"]
+        assert [row["verdict"] for row in body["checks"]] == [
+            row["verdict"] for row in detail["qc"]
+        ]
+
+    def test_the_run_directory_holds_the_same_table_the_route_returned(
+        self, client: TestClient, api_root: Path
+    ) -> None:
+        measure(client, "qc-journal")
+        body = client.get(
+            "/api/quality-checks", params={"session_id": "qc-journal"}, headers=AUTH
+        ).json()
+        stored = json.loads((api_root / "qc-journal" / "verdicts.json").read_text(encoding="utf-8"))
+        assert stored["run_id"] == "qc-journal"
+        assert stored["ok"] is body["ok"]
+        assert [row["verdict"] for row in stored["checks"]] == [
+            row["verdict"] for row in body["checks"]
+        ]
+
+    def test_a_session_has_to_be_named(self, client: TestClient) -> None:
+        assert client.get("/api/quality-checks", headers=AUTH).status_code == 422
+
+    def test_a_session_that_does_not_exist_is_a_404(self, client: TestClient) -> None:
+        response = client.get("/api/quality-checks", params={"session_id": "ghost"}, headers=AUTH)
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "not_found"
+
+    def test_it_needs_the_token_like_every_other_read(self, client: TestClient) -> None:
+        response = client.get("/api/quality-checks", params={"session_id": "x"})
+        assert response.status_code == 401
 
 
 class TestPlans:
