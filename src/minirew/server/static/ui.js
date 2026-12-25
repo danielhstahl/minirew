@@ -1012,13 +1012,38 @@
     node.textContent = text || '';
   }
 
+  /**
+   * The stored-plan dropdown, labelled with what makes two plans different decisions: how
+   * much EQ it chose, and whether anyone has checked it against the room since. A plan with
+   * no verification is still a promise, and the download button beside it means something
+   * different than it does beside one the room already agreed with.
+   */
+  function fillPlanSelect(preferred) {
+    const node = $('#plan-select');
+    if (!node) return;
+    const has = function (planId) {
+      return state.plans.some(function (row) { return row.plan_id === planId; });
+    };
+    clear(node);
+    state.plans.forEach(function (row) {
+      node.appendChild(el('option', {
+        value: row.plan_id,
+        text: [row.plan_id,
+          row.totals ? R.plural(row.totals.filters, 'filter') : '',
+          row.verifications ? 'verified ×' + row.verifications : 'no verification'
+        ].filter(Boolean).join('  ·  ')
+      }));
+    });
+    node.value = [preferred, node.value].filter(Boolean).filter(has)[0] ||
+      (state.plans.length ? state.plans[state.plans.length - 1].plan_id : '');
+  }
+
   async function loadPlans() {
     try {
       const payload = await api.get('/api/plans');
       state.plans = payload.plans || [];
       const wanted = state.view ? state.view.plan_id : null;
-      selectValues('#plan-select', state.plans.map(function (row) { return row.plan_id; }),
-        wanted || (state.plans.length ? state.plans[state.plans.length - 1].plan_id : ''));
+      fillPlanSelect(wanted || (state.plans.length ? state.plans[state.plans.length - 1].plan_id : ''));
       if (!state.view && state.plans.length) {
         openPlan($('#plan-select').value);
       }

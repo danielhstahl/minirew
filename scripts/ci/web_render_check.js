@@ -356,6 +356,10 @@ async function main() {
     doc.querySelector('.tab[data-tab="plan"]').click();
     equal('the optimise panel is shown',
       doc.getElementById('panel-plan').classList.contains('hidden'), false);
+    const planOption = doc.querySelector('#plan-select option:checked');
+    check('a stored plan is offered with its verification state',
+      /verified|no verification/.test((planOption || {}).textContent || ''),
+      (planOption || {}).textContent);
     await until('the stored plan opened its cards',
       () => doc.querySelectorAll('#plan-cards .card').length > 0);
     const planCards = doc.querySelectorAll('#plan-cards .card');
