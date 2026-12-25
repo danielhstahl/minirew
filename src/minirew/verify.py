@@ -852,7 +852,11 @@ def _audit_text(dips: Sequence[NullDip], *, rms: float, unfillable_db: float) ->
         share = 1.0 if rms <= 1e-9 else min(1.0, unfillable_db / rms)
         lines.append(
             f"{unfillable_db:.2f} of {rms:.2f} dB RMS residual ({share:.0%}) sits in dips no "
-            f"legal filter set can fill{' - the residual is non-minimum-phase' if any(d.physical for d in dips if not d.fillable) else ''}"
+            + (
+                " - the residual is non-minimum-phase"
+                if any(dip.physical and not dip.fillable for dip in dips)
+                else ""
+            )
         )
     return tuple(lines)
 
@@ -1873,7 +1877,10 @@ def refine_plan(
                     + (
                         f"{owed:+.2f} dB"
                         if abs(clamped - moved) <= 1e-6
-                        else f"{gain - moved + owed:+.2f} dB of the {owed:+.2f} dB it wanted - the device stops at {clamped:+.2f} dB, and the rest is amplifier business"
+                        else (
+                            f"{gain - moved + owed:+.2f} dB of the {owed:+.2f} dB it wanted: "
+                            f"the device stops at {clamped:+.2f} dB and the rest is amplifier business"
+                        )
                     )
                 )
             notes.append(
