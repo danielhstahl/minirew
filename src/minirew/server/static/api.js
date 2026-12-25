@@ -125,13 +125,65 @@
     return payload;
   }
 
+  /**
+   * The filename a `Content-Disposition` offers (`""` when it does not name one).
+   */
+  function filenameOf(disposition) {
+    const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(String(disposition || ''));
+    return match ? decodeURIComponent(match[1].trim()) : '';
+  }
+
+  /**
+   * Fetch one artefact and hand it to the browser as a download.
+   *
+   * A plain link cannot carry the bearer token, and the API refuses a token in a query string
+   * everywhere except the SSE stream (a query lands in access logs) - so the console fetches
+   * with the header and gives the bytes to an `<a download>`. The name is the one the server
+   * offered, which for a plan's artefacts is content-addressed: the file on disk says which
+   * plan it came from, and a re-plan cannot overwrite it with different bytes.
+   */
+  async function download(path, options) {
+    const opts = options || {};
+    const headers = Object.assign({}, opts.headers || {});
+    const bearer = opts.token === undefined ? token() : opts.token;
+    if (bearer) headers.Authorization = 'Bearer ' + bearer;
+    const response = await fetch(path, { method: 'GET', headers: headers });
+    if (!response.ok) {
+      const text = await response.text();
+      let problem = {};
+      try { problem = (JSON.parse(text) || {}).error || {}; } catch (err) { problem = {}; }
+      throw new ApiError(
+        problem.message || ('HTTP ' + response.status),
+        response.status, problem.code, problem.details, problem.request_id
+      );
+    }
+    const name = opts.filename || filenameOf(response.headers.get('content-disposition')) ||
+      String(path).split('/').pop().split('?')[0];
+    if (typeof document === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL) {
+      // No browser (a node check): the fetch and the name are the parts worth testing.
+      return { name: name, bytes: 0, skipped: true };
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = name;
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    global.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    return { name: name, bytes: blob.size };
+  }
+
   const api = {
     get: function (path, options) { return call(path, options); },
     post: function (path, body, options) {
       return call(path, Object.assign({ method: 'POST', body: body === undefined ? {} : body },
         options || {}));
     },
-    del: function (path) { return call(path, { method: 'DELETE' }); }
+    del: function (path) { return call(path, { method: 'DELETE' }); },
+    download: function (path, options) { return download(path, options); }
   };
 
   /**
@@ -212,6 +264,8 @@
     api: api,
     bytes: bytes,
     describe: describe,
+    download: download,
+    filenameOf: filenameOf,
     hz: hz,
     num: num,
     openStream: openStream,

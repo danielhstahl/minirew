@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The web console's CI check: the scripts parse, the served page renders, a fake
-# measurement goes through the SSE stream, and (where jsdom exists) the console is
-# executed against a DOM.
+# measurement goes through the SSE stream, the optimiser plans that measurement and every
+# artefact (including the Flex HT preset) downloads and re-parses, and (where jsdom exists)
+# the console is executed against a DOM.
 #
 #   scripts/ci/web_check.sh                 everything below, in a throwaway root
 #   scripts/ci/web_check.sh --no-render     skip the jsdom half (no npm install wanted)

@@ -462,6 +462,26 @@ class TestCiWiring:
             assert marker in text, f"the smoke no longer touches {marker}"
         assert "follow_redirects=True" in text, "a browser follows / to /ui; so must the smoke"
 
+    def test_the_smoke_covers_the_optimise_path(self) -> None:
+        """mini-pep.3: plan over HTTP, download everything, hand the preset to the reader."""
+        text = WEB_SMOKE.read_text(encoding="utf-8")
+        for marker in (
+            "/api/optimize",
+            "/api/plans",
+            "artifacts",
+            "/verify",
+            'params={"sha"',
+            "sha256",
+            "content-disposition",
+            "config_io import loads",
+            "active_peq",
+        ):
+            assert marker in text, f"the smoke no longer touches {marker!r}"
+        # and the DOM half renders the optimise screen, not just the rig editor
+        js = WEB_RENDER.read_text(encoding="utf-8")
+        for marker in ("planview.js", "plan-cards", "plan-downloads", "btn-verify-session"):
+            assert marker in js, f"the render check no longer covers {marker!r}"
+
     def test_the_render_check_drives_the_real_page(self) -> None:
         text = WEB_RENDER.read_text(encoding="utf-8")
         assert "index.html" in text and "STATIC" in text

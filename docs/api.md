@@ -224,11 +224,46 @@ and `DELETE /api/profiles/{name}` removes one.
 `sounddevice.query_devices()` - which is how an operator finds the device names to put in a
 profile. It never takes the device, so a front end may poll it while a run is in flight.
 
-`POST /api/optimize` runs the optimiser over a finished session and writes a plan
-(`plan.json`, `report.md`, `report.html`, the Flex HT preset, the REW files and the plots);
-`GET /api/plans`, `GET /api/plans/{plan_id}` and `GET /api/plans/{plan_id}/files/{path}`
-read them back. The plan refuses to be written for a channel it cannot fit, so the failure
-mode is an error envelope, never a half-applied preset.
+## Optimising, and reading the plan back
+
+`POST /api/optimize` fits the measured sweeps of a finished session and writes a **plan**.
+Its body is flat and every field but the session is optional: `session_id` (or `run_id`),
+`smoothing`, `position`, `channels`, `target`, and the constraints - `max_filters` per
+output, `cut_only`, `min_frequency_hz` / `max_frequency_hz`, `with_multisub` - plus `plots`
+and the template: the current preset export, inline as `template_xml` (what the console
+sends) or as a `template` path the server can already see. Everything left out comes from the
+server's own config, and the constraints that actually ran come back in the answer, so a
+re-plan can be reproduced from the plan itself. A preset *store* is `mini-pep.4`'s job, not
+this one's.
+
+It answers `201` with the plan document and the list of artefacts it wrote: `plan.json`,
+`report.md`, `report.html`, the Flex HT preset, one REW-format text per channel, the
+comparison plots, and the plan's own `meta.json`. The plan refuses to be written for a
+channel it cannot fit, so the failure mode is an error envelope, never a half-applied
+preset.
+
+Read it back with `GET /api/plans` (newest first, with the constraint summary from
+`meta.json`), `GET /api/plans/{plan_id}` (the stored `plan.json` plus its artefact rows),
+and `GET /api/plans/{plan_id}/artifacts`.
+
+**Every artefact row is content-addressed.** Each carries `sha256`, its 12-hex `digest`, and
+a `download_name` with that digest in it (`flex-ht-settings-8149115b0379.xml`), so a preset
+flashed last week is provably the preset this plan wrote. The bytes are served by
+`GET /api/plans/{plan_id}/files/{path}` with `Content-Disposition: attachment` and a
+`immutable` cache directive, and the artifact routes take an optional `?sha=`: give it the
+digest you read earlier and a plan that has since been re-planned answers
+`409 artefact_changed` instead of quietly serving different bytes.
+
+**Verification closes the loop.** After loading the preset, measure the same seats again and
+`POST /api/plans/{plan_id}/verify` with `{"session_id": ..., "channels": [...],
+"tolerance_db": ...}`. Each row gets the measured RMS, the RMS the plan predicted, the RMS
+measured after the preset, their deltas, and a `verdict` - `as-planned`, `better`, `worse`,
+`no-fit`, `unverified` - where `tolerance_db` (the plan's own, or the request's) decides how
+far measured-post-EQ may sit from predicted-post-EQ and still count as delivered. The record
+is written to the plan directory and read back with
+`GET /api/plans/{plan_id}/verification`, whose `latest` is what the console folds into the
+plan's plot: measured, target, predicted post-EQ, and now *measured post-EQ* on one set of
+axes.
 
 ## Quality checks, and the plot data
 

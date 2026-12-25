@@ -26,7 +26,7 @@ const path = require('node:path');
 
 const REPO = path.resolve(__dirname, '..', '..');
 const STATIC = path.join(REPO, 'src', 'minirew', 'server', 'static');
-const SCRIPTS = ['api.js', 'rigform.js', 'plot.js', 'session.js', 'ui.js'];
+const SCRIPTS = ['api.js', 'rigform.js', 'plot.js', 'planview.js', 'session.js', 'ui.js'];
 const fixtureDir = process.argv[2] ? path.resolve(process.argv[2]) : null;
 
 function resolveJsdom() {
@@ -93,6 +93,23 @@ function canvasContext(kind) {
 
 function makeFetch(fixtures, posted) {
   const read = (name) => JSON.parse(fs.readFileSync(path.join(fixtures, name), 'utf8'));
+  /**
+   * The `POST /api/optimize` answer, rebuilt from the stored plan.
+   *
+   * The smoke records the plan as the server stores it; a re-plan response is that same
+   * document plus the request's own summary, which is all the console reads from it.
+   */
+  const optimizePayload = () => {
+    const stored = read('plan.json');
+    const meta = stored.meta || {};
+    return Object.assign({}, meta, {
+      plan_id: stored.plan_id,
+      plan: stored.plan,
+      artifacts: stored.artifacts,
+      constraints: meta.constraints || {},
+      totals: stored.totals || {}
+    });
+  };
   const respond = (payload, status) => {
     const code = status || 200;
     return {
@@ -109,6 +126,12 @@ function makeFetch(fixtures, posted) {
     if (method === 'POST') {
       posted.push({ url: target, body: options && options.body ? JSON.parse(options.body) : {} });
       if (target === '/api/sessions') return respond(read('new-session.json'));
+      if (target === '/api/optimize') return respond(optimizePayload());
+      const verify = /^\/api\/plans\/[^/]+\/verify$/.exec(target);
+      if (verify) {
+        const history = read('plan-verification.json');
+        return respond(history.latest || (history.verifications || [])[0] || {});
+      }
       return respond({});
     }
     if (target === '/api/health') return respond(read('health.json'));
@@ -126,6 +149,10 @@ function makeFetch(fixtures, posted) {
         : respond({ error: { code: 'not_found', message: 'no profile ' + name, status: 404 } }, 404);
     }
     if (target === '/api/sessions') return respond(read('sessions.json'));
+    if (target === '/api/plans') return respond(read('plans.json'));
+    if (/^\/api\/plans\/[^/]+\/verification$/.test(target)) return respond(read('plan-verification.json'));
+    if (/^\/api\/plans\/[^/]+\/artifacts$/.test(target)) return respond(read('plan-artifacts.json'));
+    if (/^\/api\/plans\/[^/]+$/.test(target)) return respond(read('plan.json'));
     const plot = /\/api\/sessions\/[^/]+\/plots\/(.+)$/.exec(target);
     if (plot) {
       const file = path.join(fixtures, 'plots', decodeURIComponent(plot[1]) + '.json');
@@ -319,6 +346,97 @@ async function main() {
   await sleep(40);
   check('typing a letter in a field does not start a run',
     posted.filter((p) => p.url === '/api/sessions').length === 0);
+
+  // 6 - the optimise panel: constraints, plan cards, downloads, verification ----
+  const planJson = fs.existsSync(path.join(fixtureDir, 'plan.json'))
+    ? JSON.parse(fs.readFileSync(path.join(fixtureDir, 'plan.json'), 'utf8')) : null;
+  if (!planJson) {
+    console.log('  SKIP  the optimise panel (no plan.json fixture; run web_ui_smoke.py --fixtures)');
+  } else {
+    doc.querySelector('.tab[data-tab="plan"]').click();
+    equal('the optimise panel is shown',
+      doc.getElementById('panel-plan').classList.contains('hidden'), false);
+    await until('the stored plan opened its cards',
+      () => doc.querySelectorAll('#plan-cards .card').length > 0);
+    const planCards = doc.querySelectorAll('#plan-cards .card');
+    equal('one card per planned channel', planCards.length, (planJson.plan.channels || []).length);
+    equal('each card lists its chosen filters, cut and boost',
+      doc.querySelectorAll('#plan-cards .filter-table').length, planCards.length);
+    check('the filter rows say which kind each one is',
+      doc.querySelectorAll('#plan-cards .filter-cut, #plan-cards .filter-boost').length > 0);
+    const stats = Array.from(doc.querySelectorAll('#plan-summary .stat')).map((n) => n.textContent);
+    check('the summary states the cost: cut, boost and headroom used',
+      stats.some((t) => /boost/.test(t)) && stats.some((t) => /headroom/.test(t)) &&
+        stats.some((t) => /worst/.test(t)), stats.join(' | ').slice(0, 160));
+    const constraintChips = Array.from(doc.querySelectorAll('#plan-constraints .stat'))
+      .map((n) => n.textContent);
+    check('the constraints that ran are echoed on the screen',
+      constraintChips.some((t) => /filters\/output/.test(t)) &&
+        constraintChips.some((t) => /cut-only/.test(t)) &&
+        constraintChips.some((t) => /band/.test(t)), constraintChips.join(' | ').slice(0, 160));
+    check('the plan warnings are shown, not swallowed',
+      doc.querySelectorAll('#plan-warnings li').length === (planJson.plan.warnings || []).length,
+      doc.querySelectorAll('#plan-warnings li').length + ' of ' +
+        (planJson.plan.warnings || []).length);
+    const planCanvases = Array.from(doc.querySelectorAll('#plan-cards canvas'));
+    equal('each plan card drew its curve plot', planCanvases.length, planCards.length);
+    check('the plot code ran on every one (grid + curves stroked)',
+      planCanvases.every((canvas) => canvas.__calls && canvas.__calls.stroke > 3),
+      planCanvases.map((canvas) => (canvas.__calls || {}).stroke).join(','));
+    const downloads = Array.from(doc.querySelectorAll('#plan-downloads button[data-download]'));
+    const plannedRew = (planJson.artifacts || []).filter((row) =>
+      String(row.kind || '').indexOf('rew:') === 0).length;
+    check('the artefact row offers plan, the reports, the preset and one REW text per channel',
+      downloads.length >= 4 + plannedRew, downloads.length + ' buttons, ' + plannedRew + ' REW');
+    check('the Flex HT preset is one of them',
+      downloads.some((b) => /Flex HT/.test(b.textContent)));
+    check('each download saves under its content-addressed name',
+      downloads.every((b) => /-[0-9a-f]{12}\.[a-z]+$/.test(b.getAttribute('data-name') || '')),
+      downloads.map((b) => b.getAttribute('data-name')).join(', ').slice(0, 160));
+
+    // 7 - the verification: measured vs predicted, and what the room actually did
+    posted.length = 0;
+    doc.getElementById('verify-session').value = 'after-the-preset';
+    doc.getElementById('btn-verify-session').click();
+    await until('compare posted a verify', () => posted.some((p) => /\/verify$/.test(p.url)));
+    const verify = posted.find((p) => /\/verify$/.test(p.url));
+    equal('the compare names the session it read', verify.body.session_id, 'after-the-preset');
+    await until('the verification table rendered',
+      () => doc.querySelectorAll('#verify-cards tbody tr').length > 0);
+    const history = JSON.parse(
+      fs.readFileSync(path.join(fixtureDir, 'plan-verification.json'), 'utf8'));
+    equal('one row per verified channel',
+      doc.querySelectorAll('#verify-cards tbody tr').length, (history.latest.rows || []).length);
+    check('the plan cards now carry the verdict badge',
+      doc.querySelectorAll('#plan-cards .card .verdict').length > 0,
+      Array.from(doc.querySelectorAll('#plan-cards .card .verdict'))
+        .map((n) => n.textContent).join(','));
+    check('the verify summary names the verdict',
+      /as-planned|better|worse|no-fit|unverified/.test(doc.getElementById('verify-summary').textContent),
+      doc.getElementById('verify-summary').textContent.trim().slice(0, 120));
+    check('the cards say what was measured, predicted and delivered',
+      /predicted/.test(doc.getElementById('plan-cards').textContent));
+
+    // 8 - the optimise button posts the constraints on screen -------------------
+    posted.length = 0;
+    doc.getElementById('btn-optimize').click();
+    await until('run optimiser posted a plan', () => posted.some((p) => p.url === '/api/optimize'));
+    const optimize = posted.find((p) => p.url === '/api/optimize');
+    check('run optimiser posts a session and the constraint fields',
+      !!optimize.body.session_id && typeof optimize.body.cut_only === 'boolean' &&
+        'with_multisub' in optimize.body, JSON.stringify(optimize.body).slice(0, 160));
+    await until('the re-plan redrew the cards',
+      () => doc.querySelectorAll('#plan-cards .card').length === planCards.length);
+    check('the re-plan kept the panel honest (same channels, redrawn)',
+      doc.querySelectorAll('#plan-cards .card').length === planCards.length);
+
+    // 9 - Shift+5 reaches the panel from anywhere -------------------------------
+    doc.getElementById('tab-rig').click();
+    doc.dispatchEvent(new window.KeyboardEvent('keydown',
+      { key: '5', shiftKey: true, bubbles: true }));
+    equal('Shift+5 reaches the optimise panel',
+      doc.getElementById('panel-plan').classList.contains('hidden'), false);
+  }
 
   const failed = results.filter((row) => !row.ok);
   console.log('\nweb_render_check: ' + (failed.length ? 'FAILED' : 'OK') +

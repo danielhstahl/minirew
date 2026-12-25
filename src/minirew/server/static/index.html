@@ -18,6 +18,7 @@
 <script defer src="/ui/api.js"></script>
 <script defer src="/ui/rigform.js"></script>
 <script defer src="/ui/plot.js"></script>
+<script defer src="/ui/planview.js"></script>
 <script defer src="/ui/session.js"></script>
 <script defer src="/ui/ui.js"></script>
 </head>
@@ -49,6 +50,8 @@
           title="Shift+3">Live<span id="live-badge" class="badge"></span></button>
   <button class="tab" data-tab="results" role="tab" aria-controls="panel-results"
           title="Shift+4">Results</button>
+  <button class="tab" data-tab="plan" role="tab" aria-controls="panel-plan"
+          title="Shift+5">Optimise</button>
 </nav>
 
 <main id="main">
@@ -263,6 +266,86 @@
     </div>
     <div id="result-cards" class="cards"></div>
   </section>
+
+  <!-- ================= optimiser: plan, download, verify ================= -->
+  <section id="panel-plan" class="panel hidden" role="tabpanel" aria-labelledby="tab-plan">
+    <fieldset id="optimize-fields">
+      <legend>optimise &#8212; constraints you can change and re-run</legend>
+      <div class="row wrap">
+        <label class="field grow">plan this session
+          <select id="plan-session-select" title="measured runs on this server"></select></label>
+        <label class="field grow">or open a stored plan
+          <select id="plan-select" title="plans this server has already written"></select></label>
+        <label class="field">smoothing
+          <select id="opt-smoothing"></select></label>
+        <label class="field">seat
+          <select id="opt-position"></select></label>
+      </div>
+      <div class="row wrap">
+        <label class="field">filters per output
+          <input id="opt-max-filters" type="number" min="0" max="64" step="1"
+                 placeholder="config" title="optimizer.max_filters_per_output"></label>
+        <label class="field checkbox" title="no positive-gain filters: boosts cost headroom">
+          <input id="opt-cut-only" type="checkbox" checked> cut-only</label>
+        <label class="field">min freq&nbsp;Hz
+          <input id="opt-fmin" type="number" min="1" step="1" placeholder="20"
+                 title="optimizer.min_frequency_hz"></label>
+        <label class="field">max freq&nbsp;Hz
+          <input id="opt-fmax" type="number" min="2" step="1" placeholder="8000"
+                 title="optimizer.max_frequency_hz"></label>
+        <label class="field">target
+          <select id="opt-target" title="the curve each channel is fitted to"></select></label>
+        <label class="field checkbox" title="one PEQ for a summed sub pair">
+          <input id="opt-multisub" type="checkbox" checked> one PEQ per sub pair</label>
+      </div>
+      <div class="row wrap">
+        <label class="field grow">Flex HT preset to write onto
+          <input id="opt-template-path" type="text" spellcheck="false" autocapitalize="off"
+                 placeholder="a path the server can read, or choose a file below"></label>
+        <label class="btn file" title="send your current preset export with the request">
+          preset file<input id="opt-template-file" type="file" accept=".xml,text/xml,application/xml"
+                            hidden></label>
+        <button id="btn-optimize" class="primary big" title="o - POST /api/optimize with these constraints">
+          run optimiser</button>
+        <button id="btn-plan-refresh" title="re-read the stored plan">reload</button>
+        <span id="optimize-chip" class="chip"></span>
+      </div>
+      <p id="optimize-note" class="note" role="status"></p>
+    </fieldset>
+
+    <div id="plan-summary" class="row wrap chip-row"></div>
+    <div id="plan-constraints" class="row wrap chip-row"></div>
+    <ul id="plan-warnings" class="plain-list"></ul>
+
+    <fieldset id="download-fields">
+      <legend>artefacts <span id="plan-id-chip" class="dim small"></span></legend>
+      <div id="plan-downloads" class="row wrap"></div>
+      <p class="note">each file is downloaded under its content-addressed name
+        (<span class="mono">plan-&#8203;&lt;sha256[0:12]&gt;.json</span>), so a cached copy can never be
+        mistaken for a newer plan.</p>
+    </fieldset>
+
+    <div id="plan-cards" class="cards"></div>
+
+    <fieldset id="verify-fields">
+      <legend>verify &#8212; load the preset, measure again, compare</legend>
+      <div class="row wrap sticky-actions">
+        <label class="field grow">session measured after loading the preset
+          <input id="verify-session" type="text" spellcheck="false" autocapitalize="off"
+                 placeholder="blank: measure the plan&#8217;s channels now"></label>
+        <label class="field">tolerance dB
+          <input id="verify-tolerance" type="number" min="0.1" max="24" step="0.1"
+                 placeholder="2"></label>
+        <button id="btn-verify-measure" class="primary" title="v - measure, then compare">
+          verify now</button>
+        <button id="btn-verify-session" title="compare the session named above with this plan">
+          compare</button>
+        <span id="verify-chip" class="chip"></span>
+      </div>
+      <p id="verify-summary" class="note" role="status"></p>
+      <div id="verify-cards" class="cards"></div>
+    </fieldset>
+  </section>
 </main>
 
 <div id="toast" role="status" aria-live="polite"></div>
@@ -275,15 +358,26 @@
       <li><kbd>a</kbd><span>measure all enabled outputs</span></li>
       <li><kbd>.</kbd><span>repeat the last measurement action</span></li>
       <li><kbd>x</kbd><span>cancel the running session</span></li>
+      <li><kbd>o</kbd><span>run the optimiser on the session the Optimise panel names</span></li>
+      <li><kbd>v</kbd><span>verify the open plan (measure again, then compare)</span></li>
       <li><kbd>s</kbd><span>save the profile (<kbd>Ctrl</kbd>+<kbd>S</kbd> anywhere)</span></li>
       <li><kbd>n</kbd><span>new profile</span></li>
-      <li><kbd>Shift</kbd>+<kbd>1..4</kbd><span>switch panel</span></li>
+      <li><kbd>Shift</kbd>+<kbd>1..5</kbd><span>switch panel</span></li>
       <li><kbd>j</kbd>/<kbd>k</kbd><span>next / previous measurement (Results)</span></li>
       <li><kbd>r</kbd><span>redo the selected measurement</span></li>
       <li><kbd>?</kbd><span>this list, <kbd>Esc</kbd> closes it</span></li>
     </ul>
     <p class="note">Keys are ignored while you are typing in a field. Everything here is also a
       button, so the console works with a thumb on a phone.</p>
+    <h2>the optimise panel</h2>
+    <ul class="keys">
+      <li><span>constraints</span><span>filter count, cut-only and the frequency range are
+        posted with every run and echoed back, so the plan and the screen agree</span></li>
+      <li><span>curves</span><span>measured, target and predicted post-EQ per channel; the
+        measured post-EQ curve joins them after a verification</span></li>
+      <li><span>artefacts</span><span>plan.json, the reports, one REW text per channel and the
+        Flex HT preset, when a template came with the request</span></li>
+    </ul>
     <button id="help-close" class="primary">close</button>
   </div>
 </div>

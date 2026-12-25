@@ -19,7 +19,9 @@ rather than returning something outside the jail.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +84,114 @@ def resolve_inside(directory: str | Path, relative: str) -> Path:
 
 def media_type(path: str | Path) -> str:
     return MEDIA_TYPES.get(Path(path).suffix.lower(), "application/octet-stream")
+
+
+# ---------------------------------------------------------------------------------
+# content-addressed artefact names
+#
+# A plan directory is immutable once written, but its *files* are rewritten whenever the
+# operator re-plans into the same id, and a browser holding a cached `flex-ht-settings.xml`
+# while the plan moved underneath it is the worst possible way to learn about a new preset:
+# the file you flash is the one you asked for three reloads ago. So a download is named after
+# what it *contains* - `<stem>-<sha256[0:12]>.<ext>` - which makes the name a cache key, an
+# integrity check and a filename a human can diff, all at once. `?sha=` on the URL is the
+# client telling the server what it already has; a mismatch is a refusal, not a surprise.
+# ---------------------------------------------------------------------------------
+
+#: Hex characters of SHA-256 that go into a filename (12 is ~2^48: no realistic collision,
+#: still short enough to read in a browser's download bar).
+DIGEST_HEX = 12
+#: Separator between a stem and its digest in a content-addressed name.
+DIGEST_JOINER = "-"
+#: A digest-only reference may be given short (`?sha=abcdef123456`) or full (64 hex).
+SHA_QUERY_HELP = (
+    "expected SHA-256 (or its first 12 hex characters); a mismatch is a 409 rather than a "
+    "stale file"
+)
+
+
+def file_sha256(path: str | Path) -> str:
+    """SHA-256 of one file, streamed (a plan's plots can be megabytes)."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def content_digest(path: str | Path) -> str:
+    """The short digest a content-addressed name carries."""
+    return file_sha256(path)[:DIGEST_HEX]
+
+
+def content_addressed_name(name: str | Path, digest: str) -> str:
+    """``plan.json`` + ``a1b2c3d4e5f6`` -> ``plan-a1b2c3d4e5f6.json``."""
+    path = Path(str(name))
+    stem = path.stem or "artefact"
+    suffix = path.suffix
+    return f"{stem}{DIGEST_JOINER}{digest[:DIGEST_HEX]}{suffix}"
+
+
+def split_content_name(name: str | Path) -> tuple[str, str | None]:
+    """Inverse of :func:`content_addressed_name` (``(stem, digest)``; digest ``None`` if absent)."""
+    path = Path(str(name))
+    stem = path.stem
+    if DIGEST_JOINER in stem:
+        base, _, tail = stem.rpartition(DIGEST_JOINER)
+        if base and len(tail) == DIGEST_HEX and re.fullmatch(r"[0-9a-fA-F]+", tail):
+            return base, tail.lower()
+    return stem, None
+
+
+def check_digest(path: str | Path, expected: str | None) -> str:
+    """The file's digest, refusing (409) if the client's ``?sha=`` says otherwise.
+
+    A mismatch means the artefact on disk is not the artefact the client was told about -
+    a re-plan over the same id, a hand-edited file, a stale tab.  Handing over the new bytes
+    and calling them the old ones is the failure to prevent, so this is an error.
+    """
+    digest = file_sha256(path)
+    if expected is None or str(expected) == "":
+        return digest
+    wanted = str(expected).strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{12}|[0-9a-f]{64}", wanted):
+        raise ApiError.bad_request(
+            f"sha {expected!r} is not a hex SHA-256 (or its first 12 characters)", sha=expected
+        )
+    if not digest.startswith(wanted):
+        raise ApiError(
+            409,
+            "artefact_changed",
+            f"{Path(path).name} is no longer {wanted}: it is {digest[:DIGEST_HEX]}",
+            details={"path": Path(path).name, "expected": wanted, "sha256": digest},
+        )
+    return digest
+
+
+def download_name(path: str | Path, digest: str) -> str:
+    """The filename a download is offered as - always content-addressed."""
+    original = Path(path).name
+    if split_content_name(original)[1]:
+        return original  # already content-addressed on disk
+    return content_addressed_name(original, digest)
+
+
+def download_headers(
+    path: str | Path, *, digest: str | None = None, immutable: bool = True
+) -> dict[str, str]:
+    """``Content-Disposition`` (+ an immutable cache) for one artefact download."""
+    resolved = digest or content_digest(path)
+    name = download_name(path, resolved)
+    headers = {
+        "Content-Disposition": f'attachment; filename="{name}"',
+        # RFC 3230's shape, so a proxy that knows the header can already verify it.
+        "Digest": f"sha-256={resolved}",
+    }
+    if immutable:
+        # The name *is* the content, so a cache may keep it forever; a re-plan hands out a
+        # different name and the browser revalidates by URL, not by hope.
+        headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return headers
 
 
 def describe_file(
@@ -249,12 +359,20 @@ def derived_name(name: str) -> str:
 
 __all__ = [
     "BUILTIN_PROFILE",
+    "DIGEST_HEX",
     "MEDIA_TYPES",
     "SAFE_NAME_CHARS",
     "ProfileStore",
+    "check_digest",
+    "content_addressed_name",
+    "content_digest",
     "derived_name",
     "describe_file",
+    "download_headers",
+    "download_name",
+    "file_sha256",
     "media_type",
     "resolve_inside",
     "safe_name",
+    "split_content_name",
 ]

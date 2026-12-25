@@ -17,7 +17,10 @@ The checks, in the order a person would hit them:
 4. a 7-output rig posts as a profile and reads back unchanged (the editor's save path);
 5. "measure all" starts a session and the **SSE stream** carries every job with its QC
    verdict and a terminal event, live - not a replay of a finished run;
-6. the completed measurement lists with its plot data (magnitude + IR) and a QC verdict.
+6. the completed measurement lists with its plot data (magnitude + IR) and a QC verdict;
+7. the optimiser plans that run, every artefact downloads under its **content-addressed**
+   name with a matching SHA-256, the Flex HT preset **parses with the Flex HT reader**, and a
+   re-measurement **verifies** the plan (measured / predicted / measured-post-EQ).
 
 ::
 
@@ -31,6 +34,7 @@ Exit code is 0 when every check passed, 1 otherwise; a failed check prints the r
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import socket
@@ -49,6 +53,8 @@ sys.path.insert(0, str(REPO / "src"))
 from minirew.server import web  # noqa: E402  (after the sys.path shim)
 
 TOKEN = "smoke-token"
+#: The current preset export the plan is written onto (the vendored, calibrated one).
+TEMPLATE = REPO / "tests" / "fixtures" / "minidsp" / "Flex HTx-settings-2.xml"
 #: A rig with the seven outputs the ticket names, with sweeps short enough for CI.
 PROFILE = {
     "name": "smoke-rig",
@@ -91,6 +97,13 @@ EDITOR_MARKERS = (
     'id="live-progress"',
     'id="result-cards"',
     'id="token-input"',
+    # mini-pep.3: the optimise panel is part of the page the smoke says was rendered
+    'id="panel-plan"',
+    'id="btn-optimize"',
+    'id="opt-cut-only"',
+    'id="plan-downloads"',
+    'id="plan-cards"',
+    'id="verify-fields"',
 )
 
 
@@ -224,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
         checks.equal("health reports the fake backend", health["backend"], "fake")
         checks.equal("auth is on", health["auth"], True)
 
-        # 2/6 the console and its assets ------------------------------------------
+        # 2/7 the console and its assets ------------------------------------------
         page = client.get("/", headers={"accept": "text/html"})
         checks.equal("a browser at / reaches the console", page.status_code, 200)
         checks.equal("and lands on /ui", str(page.url).rstrip("/"), f"{base}/ui")
@@ -233,7 +246,15 @@ def main(argv: list[str] | None = None) -> int:
 
         named = [
             name
-            for name in ("ui.js", "api.js", "rigform.js", "plot.js", "session.js", "style.css")
+            for name in (
+                "ui.js",
+                "api.js",
+                "rigform.js",
+                "plot.js",
+                "planview.js",
+                "session.js",
+                "style.css",
+            )
             if f"/ui/{name}" in html
         ]
         checks.add(
@@ -255,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
             client.get("/ui/../../etc/passwd").status_code in (400, 404),
         )
 
-        # 3/6 it is the profile editor --------------------------------------------
+        # 3/7 it is the profile editor --------------------------------------------
         missing = [marker for marker in EDITOR_MARKERS if marker not in html]
         checks.add(
             "the profile editor is rendered (rig fields, output and position tables,"
@@ -264,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
             f"missing {missing}" if missing else f"{len(EDITOR_MARKERS)} markers",
         )
 
-        # 4/6 the editor's save path ---------------------------------------------
+        # 4/7 the editor's save path ---------------------------------------------
         posted = client.post("/api/profiles", json={"name": "smoke-rig", "rig": PROFILE})
         checks.equal("the 7-output rig posts as a profile", posted.status_code, 201)
         summary = posted.json().get("profile", {})
@@ -282,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
             {d["name"] for d in devices["devices"]} == {"Flex HT (fake)", "UMIK-2 (fake)"},
         )
 
-        # 5/6 drive measurements through the stream ------------------------------
+        # 5/7 drive measurements through the stream ------------------------------
         for label, body in (
             ("one speaker", {"profile": "smoke-rig", "channels": ["L"], "positions": ["mlp"]}),
             (
@@ -372,6 +393,11 @@ def main(argv: list[str] | None = None) -> int:
                     profile=PROFILE,
                 )
 
+        # 6/7 the optimiser: plan it, download it, verify it -------------------
+        plan = optimize_check(client, checks, session_id)
+        if args.fixtures and plan:
+            write_plan_fixtures(Path(args.fixtures), client, plan)
+
         # a device-busy refusal, which is what the UI has to show while sweeping
         return finish(checks, args, 0 if checks.ok else 1)
     finally:
@@ -380,6 +406,198 @@ def main(argv: list[str] | None = None) -> int:
             process.wait(timeout=10)
         client.close()
         scratch.cleanup()
+
+
+def optimize_check(client: httpx.Client, checks: Checks, session_id: str) -> dict[str, Any] | None:
+    """Plan the run, download every artefact, check the preset loads, verify the loop.
+
+    This is ``mini-pep.3``'s acceptance path over a real socket: the console's four buttons
+    are four GETs here, the Flex HT download is handed to the same reader ``minirew xml
+    inspect`` uses (a preset that will not parse is a preset that will not flash), and the
+    verification is a second measurement compared with the plan's own prediction.
+    """
+    body = {
+        "session_id": session_id,
+        "plan_id": "smoke-plan",
+        # the per-channel SVGs are optimize_check.sh's job; this check wants the JSON and XML
+        "plots": False,
+        "template_xml": TEMPLATE.read_text(encoding="utf-8"),
+        "max_filters": 4,
+        "cut_only": True,
+        "min_frequency_hz": 25.0,
+        "max_frequency_hz": 6000.0,
+    }
+    planned = client.post("/api/optimize", json=body)
+    if not checks.add(
+        "the optimiser plans the measured run",
+        planned.status_code == 201,
+        f"{planned.status_code}" + ("" if planned.status_code == 201 else " " + planned.text[:160]),
+    ):
+        return None
+    plan = planned.json()
+    constraints = plan["constraints"]
+    checks.equal(
+        "with the constraints the console posted", constraints["max_filters_per_output"], 4
+    )
+    checks.add(
+        "cut-only and the frequency band came back too",
+        constraints["cut_only"] is True and constraints["min_frequency_hz"] == 25.0,
+        f"{constraints['min_frequency_hz']}-{constraints['max_frequency_hz']} Hz",
+    )
+    filters = plan["totals"]["filters"]
+    checks.add(
+        "and it fitted filters within them", filters > 0, f"{filters} filters (4/output allowed)"
+    )
+    checks.add(
+        "no channel went over the filter budget or outside the band",
+        all(
+            len(channel["peq"]) <= 4
+            and all(25.0 <= item["freq_hz"] <= 6000.0 for item in channel["peq"])
+            for channel in plan["plan"]["channels"]
+        ),
+        ", ".join(f"{c['channel']}={len(c['peq'])}" for c in plan["plan"]["channels"]),
+    )
+    checks.add(
+        "the headroom totals are stated",
+        plan["totals"]["total_cut_db"] < 0 and "total_boost_db" in plan["totals"],
+        f"{plan['totals']['total_cut_db']} dB cut, {plan['totals']['total_boost_db']} dB boost",
+    )
+
+    rows = client.get("/api/plans/smoke-plan/artifacts").json()["artifacts"]
+    kinds = {row["kind"] for row in rows}
+    checks.add(
+        "the plan wrote plan.json, the reports, the REW text and the preset",
+        {"plan", "report", "html", "xml"} <= kinds
+        and any(str(kind).startswith("rew:") for kind in kinds),
+        ", ".join(sorted(str(kind) for kind in kinds if kind)),
+    )
+    mismatched = []
+    for row in rows:
+        got = client.get(row["url"])
+        digest = hashlib.sha256(got.content).hexdigest()
+        if got.status_code != 200 or digest != row["sha256"] or row["digest"] != digest[:12]:
+            mismatched.append(row["path"])
+    checks.add(
+        "every artefact's digest matches the bytes behind it",
+        not mismatched,
+        f"{len(rows)} files" + (f", bad {mismatched}" if mismatched else ""),
+    )
+    xml_row = next(row for row in rows if row["kind"] == "xml")
+    download = client.get("/api/plans/smoke-plan/artifacts/xml")
+    wanted_disposition = 'attachment; filename="{}"'.format(xml_row["download_name"])
+    checks.add(
+        "a download is offered under its content-addressed name",
+        xml_row["digest"] in xml_row["download_name"]
+        and download.headers.get("content-disposition") == wanted_disposition
+        and download.headers.get("cache-control", "").endswith("immutable"),
+        xml_row["download_name"],
+    )
+    checks.add(
+        "a stale ?sha= is refused instead of served",
+        client.get("/api/plans/smoke-plan/artifacts/plan", params={"sha": "0" * 12}).status_code
+        == 409,
+    )
+
+    # the acceptance criterion in one line: the XML download parses with the Flex HT reader
+    try:
+        from minirew.minidsp import inspection
+        from minirew.minidsp.config_io import loads
+
+        config = loads(download.content, source="smoke-plan")
+        report = inspection.inspect_config(config, source="smoke-plan")
+        checks.add(
+            "the Flex HT XML download parses with the reader",
+            len(config.channels) == 8,
+            f"{len(config.channels)} output blocks, {report.element_count} elements",
+        )
+        # per output, not a device-wide total: the preset may keep filters on outputs this
+        # rig does not measure, and that is the writer preserving them, not losing a filter
+        per_output = []
+        for channel in plan["plan"]["channels"]:
+            if not channel["peq"]:
+                continue
+            on_device = config.channel(int(channel["output"])).active_peq
+            per_output.append((channel["channel"], len(on_device), len(channel["peq"])))
+        checks.add(
+            "and it carries the plan's PEQ, slot for slot",
+            all(counted == wanted for _, counted, wanted in per_output) and bool(per_output),
+            f"{len(per_output)} outputs: "
+            + ", ".join(f"{name} {counted}/{wanted}" for name, counted, wanted in per_output),
+        )
+    except Exception as exc:  # pragma: no cover - the point is to report it, not to raise
+        checks.add(
+            "the Flex HT XML download parses with the reader", False, f"{type(exc).__name__}: {exc}"
+        )
+
+    rew_row = next((row for row in rows if str(row["kind"]).startswith("rew:")), None)
+    rew = client.get(rew_row["url"]) if rew_row else None
+    checks.add(
+        "the REW text downloads as REW-format text",
+        bool(rew) and "Freq Hz, Gain dB, Q" in rew.text,
+        rew_row["download_name"] if rew_row else "no rew file",
+    )
+
+    # verify: a fresh sweep after the (hypothetical) preset load, compared with the plan
+    verify = client.post(
+        "/api/sessions",
+        json={"profile": "smoke-rig", "channels": ["L"], "positions": ["mlp"]},
+    )
+    if checks.add(
+        "verifying starts with a re-measurement", verify.status_code == 202, str(verify.status_code)
+    ):
+        verify_id = verify.json()["session_id"]
+        sse(client, f"/api/sessions/{verify_id}/events")
+        compared = client.post(
+            "/api/plans/smoke-plan/verify",
+            json={"session_id": verify_id, "channels": ["L"]},
+        )
+        if checks.add(
+            "the re-measurement compares against the plan",
+            compared.status_code == 201,
+            f"{compared.status_code}"
+            + ("" if compared.status_code == 201 else " " + compared.text[:160]),
+        ):
+            record = compared.json()
+            row = record["rows"][0]
+            checks.add(
+                "with measured / predicted / measured-post-EQ per channel",
+                all(
+                    row[key] is not None
+                    for key in ("rms_measured_db", "rms_predicted_db", "rms_measured_post_eq_db")
+                )
+                and row["verdict"] in ("as-planned", "better", "worse", "no-fit", "unverified"),
+                f"{row['channel']}: {row['verdict']} ({row['delta_db']} dB off the prediction)",
+            )
+            checks.add(
+                "and curves for the before/after plot",
+                bool(
+                    row["curves"]["planned"]["corrected_db"]
+                    and row["curves"]["post_eq"]["measured_db"]
+                ),
+            )
+            listing = client.get("/api/plans/smoke-plan/verification").json()
+            checks.equal("the verification is readable afterwards", listing["count"], 1)
+            plans = client.get("/api/plans").json()["plans"]
+            checks.add(
+                "and shows up on the plan list",
+                any(row["plan_id"] == "smoke-plan" and row["verifications"] == 1 for row in plans),
+            )
+    return plan
+
+
+def write_plan_fixtures(directory: Path, client: httpx.Client, plan: dict[str, Any]) -> None:
+    """Record the optimise screen's payloads for the DOM render check."""
+    plan_id = plan["plan_id"]
+    directory.mkdir(parents=True, exist_ok=True)
+    dumps = {
+        "plans.json": client.get("/api/plans").json(),
+        "plan.json": client.get(f"/api/plans/{plan_id}").json(),
+        "plan-artifacts.json": client.get(f"/api/plans/{plan_id}/artifacts").json(),
+        "plan-verification.json": client.get(f"/api/plans/{plan_id}/verification").json(),
+    }
+    for name, payload in dumps.items():
+        (directory / name).write_text(json.dumps(payload, indent=1), encoding="utf-8")
+    print(f"wrote optimise fixtures to {directory}")
 
 
 def write_fixtures(

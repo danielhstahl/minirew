@@ -21,6 +21,13 @@
     ir: '#46c98b',
     marker: '#ffcc5c'
   };
+  /**
+   * Measured / target / predicted / measured-post-EQ, in that order: the four curves the
+   * optimiser view draws together. Fixed colours, so "blue is what the room did" means the
+   * same thing on every card and on every reload.
+   */
+  const SERIES_COLORS = ['#58b7ff', '#ffcc5c', '#46c98b', '#ff8fb1', '#b48cff', '#7fe3ff'];
+  const SERIES_DASHES = [[], [6, 3], [], [2, 3]];
 
   // ----------------------------------------------------------------- pure maths
 
@@ -256,6 +263,103 @@
     return 2000;
   }
 
+  /**
+   * Several magnitude curves on one log-frequency / dB grid, with a legend.
+   *
+   * This is what the optimiser view needs: *measured*, *target*, *predicted post-EQ* and -
+   * once the preset has been loaded and the room re-measured - *measured post-EQ*, all four
+   * against the same dB window, because the whole point of the screen is comparing them.
+   * The band is the union of the series (each one is already decimated server-side), and
+   * every series may bring its own frequency grid, so a plan's ~200-point decimated curve
+   * and a verification's own grid can share a plot.
+   *
+   * `series` items: `{ name, freqs, db, color, dash }`.
+   */
+  function curves(canvas, series, options) {
+    const list = (series || []).filter(function (item) {
+      return item && item.freqs && item.freqs.length > 1 && item.db && item.db.length > 1;
+    });
+    if (!canvas) return null;
+    const box = surface(canvas);
+    if (!list.length) {
+      note(box.ctx, box, 'no curves');
+      return null;
+    }
+    const opts = options || {};
+    const grid = bandOf(list, opts.band_hz);
+    const dbs = [];
+    list.forEach(function (item) {
+      for (let i = 0; i < item.db.length; i += 1) {
+        const value = Number(item.db[i]);
+        if (isFinite(value) && value > -119) dbs.push(value);
+      }
+    });
+    const bounds = dbBounds(dbs, opts.span || 60);
+    const ticks = logTicks(grid[0] * 0.9, grid[1] * 1.1);
+    const first = ticks[0];
+    const last = ticks[ticks.length - 1];
+    frame(box.ctx, box, bounds, ticks.map(function (t) {
+      return { x: xForLog(t, first, last, box.width), label: tickLabel(t) };
+    }));
+    list.forEach(function (item, index) {
+      const points = [];
+      for (let i = 0; i < item.freqs.length; i += 1) {
+        const db = Number(item.db[i]);
+        if (!isFinite(db)) continue;
+        points.push([
+          xForLog(item.freqs[i], first, last, box.width),
+          yForDb(Math.max(db, bounds.lo), bounds.lo, bounds.hi, box.height)
+        ]);
+      }
+      box.ctx.setLineDash(item.dash || []);
+      polyline(box.ctx, points, item.color || SERIES_COLORS[index % SERIES_COLORS.length],
+        item.width || 1.5);
+      box.ctx.setLineDash([]);
+    });
+    legend(box.ctx, box, list);
+    caption(box.ctx, box, opts.caption || '');
+    return { bounds: bounds, series: list.length, points: dbs.length };
+  }
+
+  /** The frequency band every series together covers (`band_hz` wins when given). */
+  function bandOf(series, band) {
+    if (band && band.length === 2) {
+      return [Math.max(10, Number(band[0])), Math.min(24000, Number(band[1]))];
+    }
+    let lo = Infinity;
+    let hi = -Infinity;
+    (series || []).forEach(function (item) {
+      (item.freqs || []).forEach(function (f) {
+        const value = Number(f);
+        if (!isFinite(value)) return;
+        lo = Math.min(lo, value);
+        hi = Math.max(hi, value);
+      });
+    });
+    if (!isFinite(lo) || !isFinite(hi) || lo >= hi) return [20, 20000];
+    return [Math.max(10, lo), Math.min(24000, hi)];
+  }
+
+  /** A two-line legend in the top-left corner, where the plot is usually empty. */
+  function legend(ctx, box, series) {
+    ctx.font = '10px ui-monospace, monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    series.forEach(function (item, index) {
+      const y = PAD.top + 6 + index * 11;
+      ctx.strokeStyle = item.color || SERIES_COLORS[index % SERIES_COLORS.length];
+      ctx.lineWidth = 2;
+      ctx.setLineDash(item.dash || []);
+      ctx.beginPath();
+      ctx.moveTo(PAD.left + 4, y);
+      ctx.lineTo(PAD.left + 18, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = COLORS.text;
+      ctx.fillText(String(item.name || ''), PAD.left + 22, y);
+    });
+  }
+
   function caption(ctx, box, text) {
     if (!text) return;
     ctx.fillStyle = COLORS.text;
@@ -274,9 +378,14 @@
   const plots = {
     COLORS: COLORS,
     PAD: PAD,
+    SERIES_COLORS: SERIES_COLORS,
+    SERIES_DASHES: SERIES_DASHES,
+    bandOf: bandOf,
+    curves: curves,
     dbBounds: dbBounds,
     dbStep: dbStep,
     impulse: impulse,
+    legend: legend,
     logTicks: logTicks,
     magnitude: magnitude,
     niceStep: niceStep,

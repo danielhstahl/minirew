@@ -221,6 +221,8 @@ class TestOpenApi:
             "/api/plans/{plan_id}/artifacts": ["get"],
             "/api/plans/{plan_id}/artifacts/{kind}": ["get"],
             "/api/plans/{plan_id}/files/{path}": ["get"],
+            "/api/plans/{plan_id}/verify": ["post"],
+            "/api/plans/{plan_id}/verification": ["get"],
         }.items():
             assert path in paths, f"{path} is missing from the OpenAPI document"
             for verb in verbs:

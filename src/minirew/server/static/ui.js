@@ -18,10 +18,13 @@
   const rigform = R.rigform;
   const live = R.live;
   const plot = R.plot;
+  const planview = R.planview;
 
   const FLEX_OUTPUTS = 8;
-  const PANELS = ['rig', 'measure', 'live', 'results'];
+  const PANELS = ['rig', 'measure', 'live', 'results', 'plan'];
   const HEALTH_POLL_MS = 5000;
+  /** What the target dropdown offers when the server did not say (the CLI's two presets). */
+  const TARGET_CHOICES = ['', 'flat', 'harman'];
 
   const state = {
     version: null,
@@ -42,7 +45,16 @@
     smoothing: null,
     selected: null,
     lastAction: null,
-    panel: 'rig'
+    panel: 'rig',
+    /** the optimise panel: the open plan, its artefacts, the stored list, the last verification */
+    plans: [],
+    view: null,
+    verification: null,
+    templateXml: null,
+    templateName: null,
+    verifyAfter: null,
+    onFinish: null,
+    planSession: null
   };
 
   // ------------------------------------------------------------------ tiny DOM
@@ -129,6 +141,7 @@
     installMeasureButtons();
     installLiveButtons();
     installResultsButtons();
+    installPlanButtons();
     installKeyboard();
     installHelp();
     global.setInterval(pollHealth, HEALTH_POLL_MS);
@@ -169,6 +182,7 @@
     await loadProfiles();
     loadDevices();
     loadSessions();
+    loadPlans();
   }
 
   function fillSelects() {
@@ -177,12 +191,28 @@
     options('select[data-key="mic_capsule"]', version.mic_capsules || ['left', 'right', 'first', 'mean']);
     options('select[data-key="spl_weighting"]', version.spl_weightings || ['z', 'a', 'c']);
     options('select[data-key="spl_time_weight"]', version.spl_time_weights || ['fast', 'slow']);
+    const smoothis = (version.smoothing_options || ['1/12', '1/6', '1/3']).concat(['none']);
+    selectValues('#opt-smoothing', smoothis, '1/6');
+    selectValues('#opt-target', TARGET_CHOICES, '');
     state.kinds = ['ir'];
     const kinds = version.measurement_kinds || ['level', 'sweep', 'ir'];
     clear($('#kinds-picker .chips'));
     kinds.forEach(function (kind) {
       $('#kinds-picker .chips').appendChild(check(kind, kind, state.kinds.indexOf(kind) >= 0));
     });
+  }
+
+  /** Fill a <select> from plain values, keeping whatever the operator had picked. */
+  function selectValues(selector, values, preferred) {
+    const node = $(selector);
+    if (!node) return;
+    const had = node.value;
+    clear(node);
+    values.forEach(function (value) {
+      node.appendChild(el('option', { value: value, text: value || 'config' }));
+    });
+    node.value = had && values.indexOf(had) >= 0 ? had : (preferred || values[0] || '');
+    if (values.indexOf(node.value) < 0) node.value = values[0] || '';
   }
 
   function fill() { /* placeholder kept for symmetry with options() */ }
@@ -674,6 +704,12 @@
     setRunning(false);
     if (state.timer) { global.clearInterval(state.timer); state.timer = null; }
     refreshSession();
+    // A verify run is a measurement with a question attached: once the sweeps are in, ask it.
+    if (state.onFinish) {
+      const done = state.onFinish;
+      state.onFinish = null;
+      done();
+    }
   }
 
   function stopStream() {
@@ -774,7 +810,8 @@
     try {
       const payload = await api.get('/api/sessions');
       const list = clear($('#session-list'));
-      (payload.sessions || []).slice().reverse().slice(0, 25).forEach(function (record) {
+      const sessions = (payload.sessions || []).slice().reverse();
+      sessions.slice(0, 25).forEach(function (record) {
         list.appendChild(el('li', {}, [
           el('button', {
             class: 'tiny', 'data-open-session': record.session_id
@@ -788,6 +825,11 @@
           openSession(node.getAttribute('data-open-session'));
         });
       });
+      // The same runs are what the optimiser plans, newest first, and only the ones that
+      // finished: a session with no completed sweeps has nothing to fit.
+      selectValues('#plan-session-select', sessions.filter(function (record) {
+        return record.status === 'completed' || record.status === 'completed_with_errors';
+      }).map(function (record) { return record.session_id; }), state.planSession);
       if (payload.active_session) setRunning(true);
     } catch (error) {
       /* the run list is a convenience; a failed poll is not worth a toast */
@@ -848,11 +890,11 @@
     }
     const links = el('div', { class: 'link-row' });
     (qc.artifacts || []).forEach(function (name) {
-      links.appendChild(el('a', {
-        href: '/api/sessions/' + encodeURIComponent(record.session_id) + '/artifacts/' +
-          encodeURIComponent(slugOf(qc.job)) + '/' + encodeURIComponent(name) + '?access_token=' +
-          encodeURIComponent(R.token()),
-        target: '_blank', rel: 'noopener'
+      // Fetched with the bearer header and saved as a blob: the API takes the token in a
+      // query on the SSE stream only, so a bare <href> here would be a 401 in a new tab.
+      links.appendChild(el('button', {
+        class: 'tiny', 'data-download': '/api/sessions/' + encodeURIComponent(record.session_id) +
+          '/artifacts/' + encodeURIComponent(slugOf(qc.job)) + '/' + encodeURIComponent(name)
       }, [name]));
     });
     return el('div', { class: 'card', 'data-job': qc.job }, [
@@ -935,6 +977,441 @@
     });
   }
 
+  // ---------------------------------------------------------------- optimise
+  /*
+   * The optimise panel: constraints in, plan out, artefacts down, verification after.
+   *
+   * The panel is deliberately stateless about the fit itself - it never recomputes a filter,
+   * it posts `POST /api/optimize` and draws what comes back - and everything it shows is
+   * re-readable from the server (`GET /api/plans/{id}`), so reloading does not lose a plan.
+   * The arithmetic (what a row means) lives in `planview.js`; this is DOM.
+   */
+
+  function planForm() {
+    const cutOnly = $('#opt-cut-only');
+    const multisub = $('#opt-multisub');
+    return {
+      session_id: value('#plan-session-select', ''),
+      max_filters: value('#opt-max-filters', ''),
+      cut_only: cutOnly ? cutOnly.checked : true,
+      min_frequency_hz: value('#opt-fmin', ''),
+      max_frequency_hz: value('#opt-fmax', ''),
+      smoothing: value('#opt-smoothing', ''),
+      position: value('#opt-position', ''),
+      target: value('#opt-target', ''),
+      with_multisub: multisub ? multisub.checked : true,
+      template: value('#opt-template-path', ''),
+      template_xml: state.templateXml || ''
+    };
+  }
+
+  function setChip(selector, text, kind) {
+    const node = $(selector);
+    if (!node) return;
+    node.className = 'chip ' + (kind || '');
+    node.textContent = text || '';
+  }
+
+  async function loadPlans() {
+    try {
+      const payload = await api.get('/api/plans');
+      state.plans = payload.plans || [];
+      const wanted = state.view ? state.view.plan_id : null;
+      selectValues('#plan-select', state.plans.map(function (row) { return row.plan_id; }),
+        wanted || (state.plans.length ? state.plans[state.plans.length - 1].plan_id : ''));
+      if (!state.view && state.plans.length) {
+        openPlan($('#plan-select').value);
+      }
+    } catch (error) {
+      /* as with the run list: an empty plan list is not a toast-worthy failure */
+    }
+  }
+
+  async function runOptimizer() {
+    const form = planForm();
+    const problems = planview.constraintProblems(form);
+    if (problems.length) {
+      $('#optimize-note').textContent = problems.join(' ');
+      toast(problems[0], 'bad');
+      return;
+    }
+    const body = planview.optimizeBody(form);
+    $('#optimize-note').textContent = 'fitting ' + body.session_id + '…';
+    setChip('#optimize-chip', 'fitting', 'busy');
+    try {
+      const payload = await api.post('/api/optimize', body);
+      state.planSession = payload.session_id;
+      setValue('#verify-session', '');
+      $('#optimize-note').textContent = payload.plan_id + ' fitted from ' + payload.session_id +
+        ': ' + R.plural(payload.totals.filters, 'filter') + ', ' +
+        R.signed(payload.totals.total_cut_db, 2) + ' dB of cut and ' +
+        R.signed(payload.totals.total_boost_db, 2) + ' dB of boost.';
+      toast('planned ' + payload.plan_id, 'ok');
+      showPlan(payload.plan_id, {
+        document: payload.plan,
+        artifacts: payload.artifacts,
+        constraints: payload.constraints,
+        meta: payload
+      });
+      await loadPlans();
+    } catch (error) {
+      $('#optimize-note').textContent = R.describe(error);
+      fail(error);
+    } finally {
+      setChip('#optimize-chip', '');
+    }
+  }
+
+  async function openPlan(planId) {
+    if (!planId) return;
+    try {
+      const payload = await api.get('/api/plans/' + encodeURIComponent(planId));
+      showPlan(payload.plan_id, {
+        document: payload.plan,
+        artifacts: payload.artifacts,
+        constraints: payload.constraints,
+        meta: payload.meta || {}
+      });
+      state.verification = null;
+      if (payload.verification) await loadVerification(planId);
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  /** Make one plan the open one (from either the optimise response or the stored resource). */
+  function showPlan(planId, parts) {
+    state.view = {
+      plan_id: planId,
+      document: parts.document,
+      artifacts: parts.artifacts || [],
+      constraints: parts.constraints || {},
+      meta: parts.meta || {}
+    };
+    if (state.view.meta.session_id) state.planSession = state.view.meta.session_id;
+    state.verification = null;
+    renderVerification();
+  }
+
+  async function loadVerification(planId) {
+    try {
+      const record = await api.get('/api/plans/' + encodeURIComponent(planId) + '/verification');
+      state.verification = record.latest || null;
+      renderVerification();
+    } catch (error) {
+      if (error && error.status !== 404) global.console && global.console.info(R.describe(error));
+      renderVerification();
+    }
+  }
+
+  function renderPlan() {
+    const view = state.view;
+    const cards = clear($('#plan-cards'));
+    if (!view) {
+      clear($('#plan-summary'));
+      clear($('#plan-constraints'));
+      clear($('#plan-downloads'));
+      clear($('#plan-warnings'));
+      cards.appendChild(el('p', { class: 'note', text: 'no plan open - pick a session and run the optimiser.' }));
+      return;
+    }
+    const document_ = view.document || {};
+    chipsInto('#plan-summary', planview.summary(document_));
+    chipsInto('#plan-constraints', planview.constraintChips(view.constraints));
+    const notes = clear($('#plan-warnings'));
+    (document_.warnings || []).forEach(function (text) {
+      notes.appendChild(el('li', { class: 'note', text: text }));
+    });
+    const session = document_.session || {};
+    $('#plan-id-chip').textContent = view.plan_id + ' · from ' + (session.run_id || 'a session') +
+      (session.delay_position ? ' · seat ' + session.delay_position : '');
+    renderDownloads();
+    const verified = state.verification
+      ? planview.verificationRows(state.verification).byChannel : {};
+    const rows = planview.channels(document_);
+    rows.forEach(function (row) { cards.appendChild(planCard(row, verified[row.channel])); });
+    rows.forEach(function (row) { drawPlanCard(row, verified[row.channel]); });
+  }
+
+  function chipsInto(selector, chips) {
+    const box = clear($(selector));
+    (chips || []).forEach(function (item) {
+      box.appendChild(el('span', { class: 'stat ' + (item.kind || '') }, [
+        el('span', { class: 'dim', text: item.label + ' ' }),
+        el('strong', { text: item.value })
+      ]));
+    });
+  }
+
+  function renderDownloads() {
+    const box = clear($('#plan-downloads'));
+    const links = planview.downloadLinks((state.view || {}).artifacts || []);
+    if (!links.length) {
+      box.appendChild(el('span', { class: 'note', text: 'nothing written yet.' }));
+      return;
+    }
+    links.forEach(function (link) {
+      box.appendChild(el('button', {
+        class: 'tiny download',
+        'data-download': link.row.url,
+        'data-name': link.row.download_name,
+        title: link.row.download_name + ' · ' + R.bytes(link.row.size_bytes) +
+          ' · sha256 ' + link.row.digest
+      }, [link.label + ' ↓']));
+    });
+  }
+
+  function planCard(row, verifiedRow) {
+    const canvas = el('canvas', { class: 'plot', 'data-plan-plot': row.channel });
+    const strip = [
+      'trim ' + R.signed(row.gain_db, 1) + ' dB',
+      'delay ' + R.num(row.delay_ms, 2) + ' ms',
+      'RMS ' + R.num(row.rms_before_db, 2) + ' → ' + R.num(row.rms_after_db, 2) + ' dB',
+      row.filters.length ? R.signed(row.cut_db, 2) + ' dB cut' : '',
+      row.filters.length ? R.signed(row.boost_db, 2) + ' dB boost' : '',
+      row.band_hz && row.band_hz.length === 2
+        ? 'band ' + R.hz(row.band_hz[0]) + '-' + R.hz(row.band_hz[1]) + ' Hz' : '',
+      row.spl && row.spl.measured_spl_db !== undefined
+        ? 'SPL ' + R.num(row.spl.measured_spl_db, 1) + '/' + R.num(row.spl.target_spl_db, 1) + ' dB'
+        : ''
+    ].filter(Boolean).map(function (text) { return el('span', { text: text }); });
+    return el('div', { class: 'card', 'data-plan-channel': row.channel }, [
+      el('h3', {}, [
+        el('span', { text: row.channel }),
+        el('span', { class: 'chip', text: 'out ' + row.output }),
+        verifiedRow
+          ? verdictBadge({ verdict: verifiedRow.verdict, note: planview.verdict(verifiedRow.verdict).text })
+          : null,
+        el('span', {
+          class: 'dim small',
+          text: (row['class'] || '') + (row.group ? ' / ' + row.group : '') +
+            (row.crossover ? ' · ' + row.crossover : '')
+        })
+      ]),
+      el('div', { class: 'qc-strip' }, strip),
+      filterTable(row),
+      el('div', { class: 'plot-row full' }, [el('div', {}, [
+        canvas,
+        el('div', {
+          class: 'plot-caption',
+          text: verifiedRow
+            ? 'measured, target, predicted - and what the room did after the preset'
+            : 'measured, target, predicted post-EQ'
+        })
+      ])]),
+      verifiedRow
+        ? el('p', {
+          class: 'suggest',
+          text: planview.verdict(verifiedRow.verdict).text + ' · ' +
+            planview.verdictNumbers(verifiedRow).join(' · ')
+        })
+        : null,
+      (row.warnings.length || row.notes.length)
+        ? el('details', {}, [
+          el('summary', { text: (row.warnings.length ? row.warnings.length + ' warning(s), ' : '') + row.notes.length + ' note(s)' }),
+          notesList(row)
+        ])
+        : null
+    ]);
+  }
+
+  function notesList(row) {
+    const list = el('ul', { class: 'plain-list' });
+    row.warnings.concat(row.notes).forEach(function (text) {
+      list.appendChild(el('li', { text: String(text) }));
+    });
+    return list;
+  }
+
+  function filterTable(row) {
+    const body = el('tbody');
+    if (!row.filters.length) {
+      body.appendChild(el('tr', {}, [el('td', {
+        colspan: '5', class: 'dim',
+        text: 'no filters - this channel was already inside the tolerance, or nothing paid for itself'
+      })]));
+    }
+    row.filters.forEach(function (filter) {
+      body.appendChild(el('tr', { class: 'filter-' + filter.kind }, [
+        el('td', { class: 'num', text: String(filter.index) }),
+        el('td', { class: 'num', text: R.num(filter.freq_hz, 2) }),
+        el('td', { class: 'num ' + filter.kind, text: R.signed(filter.gain_db, 2) }),
+        el('td', { class: 'num', text: R.num(filter.q, 2) }),
+        el('td', {}, [
+          chip(filter.kind, filter.kind === 'boost' ? 'warn' : 'ok'),
+          el('span', { class: 'dim small', text: ' ' + (filter.purpose || filter.type) })
+        ])
+      ]));
+    });
+    return el('table', { class: 'grid-table filter-table' }, [
+      el('thead', {}, [el('tr', {},
+        ['#', 'Hz', 'dB', 'Q', 'cut or boost'].map(function (text) { return el('th', { text: text }); }))]),
+      body
+    ]);
+  }
+
+  function drawPlanCard(row, verifiedRow) {
+    const card = document.querySelector('.card[data-plan-channel="' + cssEscape(row.channel) + '"]');
+    if (!card) return;
+    plot.curves(card.querySelector('canvas[data-plan-plot]'),
+      planview.seriesOf(row, verifiedRow), {
+        band_hz: row.band_hz,
+        caption: row.channel + ' · ' + (row.n_filters
+          ? R.plural(row.n_filters, 'filter') : 'no filters')
+      });
+  }
+
+  async function runVerify(sessionId, options) {
+    const view = state.view;
+    if (!view) { toast('open or run a plan first', 'bad'); return; }
+    if (!sessionId) { toast('name the session measured after the preset, or press verify now', 'bad'); return; }
+    setChip('#verify-chip', 'comparing', 'busy');
+    try {
+      const record = await api.post('/api/plans/' + encodeURIComponent(view.plan_id) + '/verify',
+        planview.verifyBody({
+          session_id: sessionId, tolerance_db: value('#verify-tolerance', '')
+        }));
+      state.verification = record;
+      setValue('#verify-session', sessionId);
+      if (options && options.show) showPanel('plan');
+      renderVerification();
+      toast(record.summary.verdict + ' — ' + R.plural(record.summary.channels, 'channel') +
+        ' compared against ' + sessionId, record.summary.verdict_kind === 'bad' ? 'bad' : 'ok');
+      loadPlans();
+    } catch (error) {
+      fail(error);
+    } finally {
+      setChip('#verify-chip', '');
+    }
+  }
+
+  /**
+   * The verify flow the ticket asks for: measure the plan's channels again (same seat, same
+   * profile), and compare as soon as the run ends.  The user watches the live panel while the
+   * sweeps play; the comparison is wired to fire on the terminal event.
+   */
+  async function measureThenVerify() {
+    const view = state.view;
+    if (!view) { toast('open or run a plan first', 'bad'); return; }
+    const source = (view.meta || {}).session_id || state.planSession;
+    if (!source) {
+      toast('this plan does not say which session it came from - name one to compare', 'bad');
+      return;
+    }
+    let origin;
+    try {
+      origin = await api.get('/api/sessions/' + encodeURIComponent(source));
+    } catch (error) {
+      fail(error);
+      return;
+    }
+    const channels = planview.channels(view.document || {}).map(function (row) { return row.channel; });
+    const seat = ((view.document || {}).session || {}).delay_position ||
+      (origin.positions || [])[0] || '';
+    const body = { profile: origin.profile, kinds: ['ir'] };
+    if (channels.length) body.channels = channels;
+    if (seat) body.positions = [seat];
+    state.onFinish = function () { runVerify(origin.session_id, { show: true }); };
+    try {
+      const record = await api.post('/api/sessions', body);
+      state.onFinish = function () { runVerify(record.session_id, { show: true }); };
+      startWatching(record);
+      toast('measuring ' + R.plural(record.jobs_total, 'sweep') + ' to verify the plan', 'ok');
+    } catch (error) {
+      state.onFinish = null;
+      fail(error);
+    }
+  }
+
+  function renderVerification() {
+    renderPlan();
+    const head = clear($('#verify-summary'));
+    const cards = clear($('#verify-cards'));
+    const record = state.verification;
+    if (!record) {
+      head.appendChild(el('span', {
+        text: 'not verified yet - flash the preset, measure the same seats again, then compare.'
+      }));
+      return;
+    }
+    const summary = record.summary || {};
+    head.appendChild(verdictBadge({
+      verdict: summary.verdict, note: planview.verdict(summary.verdict).text
+    }));
+    head.appendChild(el('span', {
+      class: 'dim small',
+      text: ' ' + record.verify_id + ' · session ' + record.session_id + ' · ' +
+        (record.smoothing || '') + (record.position ? ' · seat ' + record.position : '') +
+        ' · tolerance ±' + R.num(record.tolerance_db, 1) + ' dB' +
+        (summary.worst_delta_db === null ? '' : ' · worst ' + R.signed(summary.worst_delta_db, 2) + ' dB')
+    }));
+    const rows = planview.verificationRows(record).list;
+    const body = el('tbody');
+    rows.forEach(function (row) {
+      body.appendChild(el('tr', {}, [
+        el('td', { text: row.channel }),
+        el('td', { class: 'num', text: R.num(row.rms_measured_db, 2) }),
+        el('td', { class: 'num', text: R.num(row.rms_predicted_db, 2) }),
+        el('td', { class: 'num', text: R.num(row.rms_measured_post_eq_db, 2) }),
+        el('td', { class: 'num', text: R.signed(row.delta_db, 2) }),
+        el('td', { class: 'num', text: R.signed(row.delivered_db, 2) }),
+        el('td', {}, [verdictBadge({ verdict: row.verdict, note: planview.verdict(row.verdict).text })]),
+        el('td', {
+          class: 'dim small',
+          text: (row.qc_verdict ? row.qc_verdict : '-') + ' · ' + R.plural(row.n_filters, 'filter')
+        })
+      ]));
+    });
+    cards.appendChild(el('div', { class: 'scroller' }, [
+      el('table', { class: 'grid-table' }, [
+        el('thead', {}, [el('tr', {}, [
+          'channel', 'measured', 'predicted', 'measured post-EQ', 'Δ vs plan', 'delivered',
+          'verdict', 'the re-measurement'
+        ].map(function (text) { return el('th', { text: text }); }))]),
+        body
+      ])
+    ]));
+    (record.notes || []).forEach(function (text) {
+      cards.appendChild(el('p', { class: 'note', text: text }));
+    });
+  }
+
+  function installPlanButtons() {
+    on('#btn-optimize', 'click', runOptimizer);
+    on('#btn-plan-refresh', 'click', function () {
+      if (state.view) openPlan(state.view.plan_id);
+    });
+    on('#plan-select', 'change', function (event) { openPlan(event.target.value); });
+    on('#plan-session-select', 'change', function (event) { state.planSession = event.target.value; });
+    on('#btn-verify-measure', 'click', measureThenVerify);
+    on('#btn-verify-session', 'click', function () {
+      runVerify(value('#verify-session', '').trim());
+    });
+    on('#opt-template-file', 'change', function (event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function () {
+        state.templateXml = String(reader.result || '');
+        state.templateName = file.name;
+        setValue('#opt-template-path', '');
+        $('#optimize-note').textContent = 'preset export ' + file.name + ' (' +
+          R.bytes(file.size) + ') will be sent with the request.';
+      };
+      reader.onerror = function () { toast('could not read ' + file.name, 'bad'); };
+      reader.readAsText(file);
+    });
+    // One delegated handler for every artefact button (results cards and the plan panel).
+    document.addEventListener('click', function (event) {
+      const path = event.target.getAttribute && event.target.getAttribute('data-download');
+      if (!path) return;
+      const name = event.target.getAttribute('data-name') || '';
+      api.download(path, name ? { filename: name } : {}).then(function (saved) {
+        toast('saved ' + saved.name + (saved.bytes ? ' (' + R.bytes(saved.bytes) + ')' : ''), 'ok');
+      }).catch(fail);
+    });
+  }
+
   // ------------------------------------------------------------------ panels
 
   function showPanel(name) {
@@ -949,6 +1426,7 @@
       }
     });
     if (name === 'results' && state.results) renderResults(state.results);
+    if (name === 'plan') renderVerification();
   }
 
   function installTabs() {
@@ -982,7 +1460,7 @@
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.key === 'Escape') { $('#help').classList.add('hidden'); return; }
       if (event.key === '?') { event.preventDefault(); state.toggleHelp(); return; }
-      if (event.shiftKey && /^[1-4]$/.test(event.key)) {
+      if (event.shiftKey && /^[1-5]$/.test(event.key)) {
         event.preventDefault();
         showPanel(PANELS[Number(event.key) - 1]);
         return;
@@ -1018,6 +1496,17 @@
             event.preventDefault();
             measure(state.lastAction.body || {}, state.lastAction.label);
           }
+          break;
+        case 'o':
+          // one keystroke from "measured" to "here are the filters, with the constraints I chose"
+          event.preventDefault();
+          showPanel('plan');
+          runOptimizer();
+          break;
+        case 'v':
+          event.preventDefault();
+          showPanel('plan');
+          measureThenVerify();
           break;
         case 'j':
         case 'k':

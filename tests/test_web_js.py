@@ -65,7 +65,7 @@ class TestScriptsParse:
         assert result.returncode == 0, f"{name}: {result.stderr}"
 
     def test_the_pure_scripts_export_themselves_for_node(self) -> None:
-        for name in ("api.js", "rigform.js", "plot.js", "session.js"):
+        for name in ("api.js", "rigform.js", "plot.js", "session.js", "planview.js"):
             text = (web.STATIC_DIR / name).read_text(encoding="utf-8")
             assert "module.exports" in text, f"{name} cannot be required by a test"
         # ui.js is the DOM glue: it is only syntax-checked, never imported headlessly
@@ -227,3 +227,153 @@ class TestFormatters:
         self, report: dict
     ) -> None:
         assert report["tokenStore"] == {"stored": "abc", "cleared": ""}
+
+
+class TestPlanView:
+    """`planview.js` - the arithmetic behind the optimiser screen (mini-pep.3).
+
+    These are the numbers an operator decides on: which filters were chosen, how much
+    headroom they cost, which download is the preset, and whether the room agreed with the
+    plan.  All of it is arithmetic on the plan document, so all of it can be wrong quietly -
+    hence being pinned here rather than eyeballed in a browser.
+    """
+
+    def test_the_totals_the_screen_shows_are_the_documents_own(self, report: dict) -> None:
+        """Stated totals and re-derived ones agree, so a stale summary cannot survive."""
+        stated = report["plan"]["totals"]
+        derived = report["plan"]["derived"]
+        assert stated["filters"] == derived["filters"]
+        assert stated["total_cut_db"] == pytest.approx(derived["total_cut_db"])
+        assert stated["total_boost_db"] == pytest.approx(derived["total_boost_db"])
+        assert derived["worst_rms_after_db"] is None, "derived from filters alone, no metrics"
+
+    def test_boost_is_what_headroom_means_and_cut_is_not(self, report: dict) -> None:
+        headroom = report["plan"]["headroom"]
+        assert headroom["boost_db"] == pytest.approx(2.5)
+        assert headroom["cut_db"] == pytest.approx(8.02)
+        assert headroom["cap_db"] == 18
+        assert headroom["used_pct"] == 14, "2.5 dB of an 18 dB cap"
+        assert headroom["over"] is False
+        # with no cap in the document the screen says "unknown", not "free"
+        assert report["plan"]["headroomNoCap"]["cap_db"] is None
+        assert report["plan"]["headroomNoCap"]["used_pct"] == 0
+
+    def test_every_filter_is_a_cut_or_a_boost_by_its_sign(self, report: dict) -> None:
+        assert [row[1] for row in report["plan"]["filters"]] == ["cut", "boost", "cut"]
+        assert report["plan"]["filters"][0][2] == "273 Hz -5.02 dB Q1.89"
+        assert report["plan"]["filters"][1][3] == "dip", "the plan's own purpose survives"
+        assert report["plan"]["emptyFilterRow"] == []
+        per_channel = {row[0]: row for row in report["plan"]["channels"]}
+        assert per_channel["L"][3] == pytest.approx(-8.02) and per_channel["L"][4] == pytest.approx(
+            2.5
+        )
+        assert per_channel["SubFront"][2] == 0, "a channel with no filters has nothing to sum"
+
+    def test_a_channel_row_carries_what_a_card_draws(self, report: dict) -> None:
+        left = dict(
+            zip(
+                (
+                    "channel",
+                    "output",
+                    "n",
+                    "cut",
+                    "boost",
+                    "crossover",
+                    "delay",
+                    "rms_before",
+                    "rms_after",
+                ),
+                report["plan"]["channels"][0],
+                strict=True,
+            )
+        )
+        assert left["crossover"] == "LR4 @ 100 Hz"
+        assert left["delay"] == 12.0
+        assert left["rms_before"] > left["rms_after"], "the fit is supposed to help"
+
+    def test_the_constraint_chips_echo_the_limits_that_ran(self, report: dict) -> None:
+        chips = dict(report["plan"]["constraints"])
+        assert chips["filters/output"] == "6"
+        assert chips["cut-only"] == "no"
+        assert chips["band"] == "300\u20133k Hz"
+        assert chips["sub pair"] == "one PEQ"
+
+    def test_the_download_row_offers_everything_that_exists_and_nothing_that_does_not(
+        self, report: dict
+    ) -> None:
+        links = report["plan"]["links"]
+        assert [row[0] for row in links] == ["plan", "report", "html", "xml", "rew"]
+        # the name a download is saved under is the content-addressed one the server offered
+        assert [row[2] for row in links] == [
+            "plan-aaaa.json",
+            "report-bbbb.md",
+            "report-cccc.html",
+            "flex-ht-settings-gggg.xml",
+            "L.rew-dddd.txt",
+        ]
+        assert "xml" not in report["plan"]["linksWithoutXml"], "no template, no preset button"
+        assert "plot:L" not in [row[0] for row in links], "plots are not a download button"
+        has_plan, has_xml, rew, plots, other = report["plan"]["artefactGroups"]
+        assert (has_plan, has_xml, rew, plots) == (True, True, 1, 1)
+        assert other == ["meta"], "provenance is not a download a user is offered"
+
+    def test_the_plot_adds_the_measured_post_eq_curve_only_after_a_verification(
+        self, report: dict
+    ) -> None:
+        assert [row[0] for row in report["plan"]["series"]] == [
+            "measured",
+            "target",
+            "predicted post-EQ",
+        ]
+        assert [row[0] for row in report["plan"]["seriesVerified"]] == [
+            "measured",
+            "target",
+            "predicted post-EQ",
+            "measured post-EQ",
+        ]
+        # a verification row without curves of its own falls back to the plan's, never blanks
+        assert [row["name"] for row in report["plan"]["seriesNoCurves"]] == ["measured", "target"]
+
+    def test_the_constraint_form_posts_what_the_api_accepts(self, report: dict) -> None:
+        """`OptimizeRequest`/`VerifyRequest` are `extra="forbid"`: a stray key is a 422."""
+        from minirew.server.plans import OptimizeRequest, VerifyRequest
+
+        optimize = report["plan"]["optimizeBody"]
+        assert set(optimize) <= set(OptimizeRequest.model_fields), set(optimize) - set(
+            OptimizeRequest.model_fields
+        )
+        assert optimize["max_filters"] is None if "max_filters" in optimize else True
+        assert "max_filters" not in optimize, "an empty box means the config's number"
+        assert optimize["min_frequency_hz"] == 300 and optimize["cut_only"] is False
+        assert optimize["plots"] is False and optimize["with_multisub"] is True
+        assert optimize["channels"] == ["L"]
+        assert "template_xml" not in optimize and "target" not in optimize
+
+        verify = report["plan"]["verifyBody"]
+        assert set(verify) <= set(VerifyRequest.model_fields)
+        assert verify == {"session_id": "room-2", "tolerance_db": 1.5}
+        assert report["plan"]["verifyBodyBlank"] == {}, "no session means do not post"
+
+    def test_the_form_refuses_the_mistakes_it_can_see(self, report: dict) -> None:
+        problems = " ".join(report["plan"]["problems"])
+        assert "session" in problems
+        assert "frequency range" in problems
+        assert "filter count" in problems
+        assert report["plan"]["problemsClean"] == []
+
+    def test_a_verdict_the_server_invented_degrades_to_a_warning(self, report: dict) -> None:
+        kinds = dict(report["plan"]["verdicts"])
+        assert kinds["as-planned"] == "ok"
+        assert kinds["worse"] == "bad"
+        assert kinds["made-up"] == "warn", "an unknown verdict is a warning, never a crash"
+
+    def test_a_verification_row_becomes_a_sentence_of_numbers(self, report: dict) -> None:
+        assert report["plan"]["verificationRows"] == [["L", "as-planned"], ["SubFront", "no-fit"]]
+        assert report["plan"]["verificationSummary"]["verdict"] == "as-planned"
+        assert report["plan"]["verdictNumbers"] == [
+            "measured 4.32 dB",
+            "predicted 3.90 dB",
+            "measured post-EQ 4.00 dB",
+            "promise kept -0.10 dB",
+            "delivered +0.32 dB",
+        ]

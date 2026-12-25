@@ -41,7 +41,7 @@ from ..transfer import SMOOTHING_FRACTIONS
 from ..util import Duration
 from .auth import get_hub, require_token
 from .errors import DOCUMENTED_ERRORS, install_error_handlers
-from .plans import PLAN_ARTIFACTS, PlanStore
+from .plans import PLAN_ARTIFACTS, VERIFY_VERDICTS, PlanStore
 from .plans import router as plans_router
 from .plots import router as plots_router
 from .profiles import router as profiles_router
@@ -239,6 +239,7 @@ def install_system_routes(app: FastAPI) -> None:
             "session_statuses": list(SESSION_STATUSES),
             "event_types": list(EVENT_TYPES),
             "plan_artefact_kinds": sorted(PLAN_ARTIFACTS),
+            "verification_verdicts": list(VERIFY_VERDICTS),
             "channel_kinds": list(CHANNEL_KINDS),
             "spl_weightings": list(WEIGHTINGS),
             "spl_time_weights": ["fast", "slow"],

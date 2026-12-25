@@ -217,3 +217,34 @@ kbd {
   font-family: var(--mono); font-size: 0.75rem; border: 1px solid var(--line);
   border-bottom-width: 2px; border-radius: 4px; padding: 1px 5px; background: var(--bg-field);
 }
+
+/* ---------------------------------------------------- optimise panel (mini-pep.3) */
+.chip-row { align-items: baseline; }
+/* One "label value" pair: the plan's summary and its constraints, read at a glance. */
+.stat {
+  display: inline-flex; gap: 4px; align-items: baseline; font-size: 0.8rem;
+  border: 1px solid var(--line); border-radius: var(--radius); padding: 3px 8px;
+  background: var(--bg-panel);
+}
+.stat strong { font-family: var(--mono); font-weight: 600; }
+.stat.ok strong { color: var(--ok); }
+.stat.warn strong { color: var(--warn); }
+.stat.bad strong { color: var(--bad); }
+label.checkbox { flex-direction: row; align-items: center; gap: 6px; min-height: 44px; }
+label.checkbox input { width: 18px; height: 18px; accent-color: var(--accent); }
+.plain-list { list-style: none; padding: 0; margin: 4px 0; font-size: 0.82rem;
+  color: var(--ink-dim); }
+.plain-list li { padding: 2px 0 2px 10px; border-left: 2px solid var(--line); margin: 3px 0; }
+/* The filter list: cut, boost, and the two numbers a biquad is remembered by. */
+.filter-table { width: 100%; margin: 4px 0; }
+.filter-table td, .filter-table th { font-size: 0.8rem; padding: 2px 6px; }
+.filter-table td.num { font-family: var(--mono); text-align: right; }
+.filter-table .cut { color: var(--ok); }
+.filter-table .boost, .filter-table .filter-boost td { color: var(--warn); }
+.filter-table td.dim { color: var(--ink-dim); font-style: italic; }
+.verdict.as-planned, .verdict.better { color: var(--ok); }
+.verdict.worse { color: var(--bad); }
+.verdict.no-fit, .verdict.unverified { color: var(--warn); }
+button.download { font-family: var(--mono); font-size: 0.78rem; }
+#plan-cards canvas.plot { height: 260px; }
+@media (min-width: 760px) { .card .plot-row.full { grid-template-columns: 1fr; } }

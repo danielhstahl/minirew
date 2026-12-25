@@ -33,6 +33,7 @@ The settings behind all of this (root, bind, port, token, `ui`) are in
 | **Rig** | Edit the profile: outputs, crossovers, target, sweep ranges, log ranges, level safety, QC limits, and the mic positions the Measure tab offers | `g` then `r` |
 | **Measure** | Pick positions and start runs; watch sweeps arrive live; read the results | `a` all, `1`..`7` one output, `p` mlp, `s` subs, `g` then `m` |
 | **Help** | The reference for the QC verdicts, without leaving the page | - |
+| **Optimise** | Fit the finished run, choose the constraints, download the plan / reports / preset / REW texts, and verify the result against the room | `5` with `Shift` |
 
 `Esc` closes the toast tray. The shortcuts deliberately do nothing while a field has focus -
 `1` has to be able to type a `1`.
@@ -88,16 +89,54 @@ the stream died first, when the session resource says it is terminal. That is al
 reconnect counter is visible - a dropped socket should look like a dropped socket, not like
 a finished run.
 
-## 5. Files, and why there is no build step
+## 5. Optimising, and what to do with the plan
+
+Pick the measured run, set the constraints - filter budget per output, cut-only, the
+frequency band, whether a sub pair shares one PEQ - and press **Run optimiser**. The
+request is `POST /api/optimize`; the answer is a plan and the files it wrote, and the panel
+fills in from the plan document, not from anything the browser remembered.
+
+What the screen has to show, and what it refuses to guess about:
+
+* **the constraints that actually ran** are echoed as chips (`4/output`, `cut-only yes`,
+  `band 25-6k Hz`, `sub pair one PEQ`), read back out of the plan rather than out of the
+  input boxes, so the numbers on the screen are the numbers the fitter saw;
+* **what the plan costs**: total cut, total boost, how much of the gain cap that is, and the
+  worst post-EQ RMS. A boost in a cut-only plan is shown as a boost - the row says which
+  kind each filter is, because "-5.02 dB at 273 Hz" and "+2.5 dB at 44 Hz" are different
+  decisions;
+* **one card per channel**: trim, delay, RMS before and after, the channel's own band, the
+  PEQ table, the plan's notes, and an inline plot of measured / target / predicted post-EQ;
+* **the downloads** - `plan.json`, the markdown and HTML reports, the Flex HT preset, and one
+  REW-format text per channel. Each button says what the file is (`Flex HT .xml`, `REW L`),
+  and its tooltip carries the content-addressed name, the size and the digest
+  (`flex-ht-settings-8149115b0379.xml`); clicking it hands the browser that URL and the
+  server answers with `Content-Disposition: attachment`. Nothing is pasted into a textarea:
+  a preset that has to be copy-pasted is a preset that will get truncated.
+
+Then the honest part: load the preset, measure the same seats again, and press **Verify** on
+that new session. The panel re-measures *against the plan* - measured, predicted, measured
+post-EQ and the deltas - and gives each channel a verdict (`as-planned`, `better`, `worse`,
+`no-fit`), which is folded into the same plot as a fourth curve. A plan is a promise about a
+room; this is the console showing whether the room agreed.
+
+The arithmetic (what a totals row means, which artefacts count as downloads, what a verdict
+word maps to) is in `planview.js`, which touches no DOM so `scripts/dev/web_js_checks.js`
+can assert it against the real JSON the server writes.
+
+## 6. Files, and why there is no build step
 
 ```
 src/minirew/server/web.py        routes: /ui, /ui/, /ui/{name}, and / → /ui (302)
 src/minirew/server/plots.py      GET /api/sessions/{id}/plots/{job}
+src/minirew/server/plans.py      POST /api/optimize, the plans and their downloads, verify
 src/minirew/server/quality.py    the QC verdict rules (shared with the CLI)
-src/minirew/server/static/index.html   the document: rig editor + measure panels
+src/minirew/server/static/index.html   the document: rig editor, measure and optimise panels
                               api.js      token, JSON envelope, SSE client
                               rigform.js  the editor, built from the schema
-                              plot.js     canvas magnitude + impulse plots
+                              plot.js     canvas magnitude + impulse + comparison plots
+                              planview.js what a plan means (totals, filters, downloads,
+                                            verdicts) - arithmetic only, no DOM
                               session.js  the live view (the SSE reducer)
                               ui.js       tabs, shortcuts, wiring
 ```
@@ -107,7 +146,7 @@ work on a lab machine with no route outside, and it has to be debuggable with th
 own view-source. `tests/test_server_web.py` asserts the document references only assets that
 ship beside it and contains no external URL.
 
-## 6. Checking it in CI
+## 7. Checking it in CI
 
 ```bash
 make web-check                       # what the CI test job runs
@@ -118,15 +157,15 @@ Three layers, in `scripts/ci/`:
 
 | Script | What it proves |
 | --- | --- |
-| `web_ui_smoke.py` | boots a real `minirew serve --backend fake` on a real socket, PUTs a seven-output profile, reads it back, starts a session, follows the SSE stream to the terminal event, and reads the plot data (44 checks) |
-| `web_render_check.js` | runs the served page in jsdom against the payloads the smoke recorded: the editor renders all seven outputs, saving posts the rig, `a` starts a run, every frame reaches the live table, and both plots get stroked |
-| `tests/test_web_js.js` / `scripts/dev/web_js_checks.js` | the scripts parse (`node --check`), the SSE reducer handles every event type the server sends, and `rigform.js` reads the real rig JSON |
+| `web_ui_smoke.py` | boots a real `minirew serve --backend fake` on a real socket, PUTs a seven-output profile, reads it back, starts a session, follows the SSE stream to the terminal event, reads the plot data, then plans that run: every artefact downloads with a matching SHA-256, the Flex HT preset is handed to `minidsp.config_io.loads` and the inspector (a preset that does not parse is a preset that does not flash), a stale `?sha=` is refused, and a second measurement verifies the plan (64 checks) |
+| `web_render_check.js` | runs the served page in jsdom against the payloads the smoke recorded: the editor renders all seven outputs, saving posts the rig, `a` starts a run, every frame reaches the live table, both plots get stroked, and the optimise panel renders its cards, its curve plots, its download row and a verification |
+| `tests/test_web_js.py` / `scripts/dev/web_js_checks.js` | the scripts parse (`node --check`), the SSE reducer handles every event type the server sends, `rigform.js` reads the real rig JSON, and `planview.js` reads the real plan JSON (totals, cut-vs-boost rows, download rows, verdicts, the four-curve series) |
 
 jsdom is optional (`scripts/ci/jsdom_install.sh`, best effort): with it the render check
 runs, without it the check reports SKIP. A runner with no network must not turn red over an
 npm install.
 
-## 7. Gotchas
+## 8. Gotchas
 
 * **The token query parameter on the stream is not sloppiness.** `EventSource` cannot send
   headers, so `/events` accepts `?access_token=` and `auth_scheme = "query-token"`
