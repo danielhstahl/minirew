@@ -123,8 +123,8 @@ on, `--log-format json` makes them machine-readable.
 | `rigs/ht52.toml` | the reference rig (measurement-side only: devices, geometry, sweeps) |
 | `scripts/hw_smoke.py` | hardware smoke test for the UMIK-2 + Flex HT path (thin wrapper) |
 | `src/minirew/hardware_smoke.py` | the smoke checks themselves, so they are unit-tested |
-| `scripts/ci/`, `scripts/benchmark/` | CI entry points (coverage, benchmarks) |
-| `Makefile` | `lint` / `test` / `cov` / `bench`, one line each around `scripts/ci/` |
+| `scripts/ci/`, `scripts/benchmark/` | CI entry points (lint, coverage + its floor guard, benchmarks) |
+| `Makefile` | `lint` / `test` / `cov` / `bench` / `floor`, one line each around `scripts/ci/` |
 
 Each module's docstrings carry the measurement math and its REW-parity notes (see
 `impulse.py` for arrival/deconvolution conventions and `calibration.py` for the
@@ -138,8 +138,10 @@ the CI job and your shell run the same code.
 
 ```bash
 make lint                 # ruff check + ruff format --check + mypy src
-make test                 # pytest + the simulated hardware smoke run
-make cov                  # pytest --cov, gated at COV_FAIL_UNDER=80, writes coverage.xml
+make test                 # what the test job runs: pytest + coverage floor + smoke run
+make cov                  # same, with COV_FAIL_UNDER as the floor (default 85), writes coverage.xml
+make quick                # pytest without coverage and without the slow-marked numerics
+make floor                # print every declared coverage floor and whether the guard accepts it
 make bench                # benchmarks, failing on a regression vs the committed baseline
 make bench-update         # re-record the baseline on a new machine
 make install / make sync  # pip -e '.[dev]' / uv sync
@@ -148,24 +150,39 @@ make install / make sync  # pip -e '.[dev]' / uv sync
 Equivalents without make:
 
 ```bash
+scripts/ci/test.sh              # uv sync if needed, ruff+mypy, pytest at >=85%, smoke run
+scripts/ci/test.sh --no-lint    # ditto without the lint step (this is what the CI test job runs)
+scripts/ci/test.sh --no-cov --quick   # the fastest local loop; no coverage.xml, no gate
 scripts/ci/lint.sh              # ruff check + format check + mypy
-scripts/ci/test.sh              # pytest, then the simulated hardware smoke run
-COV_FAIL_UNDER=80 scripts/ci/test.sh --cov   # same, with a coverage gate + coverage.xml
+scripts/ci/check_coverage_floor.py    # the coverage floor guard, one verdict line
 scripts/ci/bench.sh --compare    # benchmarks against scripts/benchmark/baselines.json
 scripts/ci/bench.sh --update     # re-record the baseline on a new machine
 ```
+
+`scripts/ci/test.sh` is the whole test job in one file and always ends with exactly one
+machine-readable line, `COVERAGE: <pct>%` (it also exports `coverage`, `coverage_floor`
+and `smoke_ok` to `$GITHUB_OUTPUT`); a coverage total under the floor is a non-zero exit
+like any other failure. The floor itself
+is `COV_FAIL_UNDER="${COV_FAIL_UNDER:-85}"` in that script - nowhere else - and
+`scripts/ci/check_coverage_floor.py` (run as a step by `test.sh`, and again by
+`tests/test_ci_contract.py`) fails the build if it is lowered below 85 without a
+`# coverage-floor-justify: <reason>` comment in the same file.
 
 Tools are configured in `pyproject.toml` and nowhere else: ruff (lint **and**
 `ruff format` - there is no black), mypy (`mypy src` must be clean; deliberately not
 `--strict`, with `scipy`/`sounddevice` stub gaps ignored) and pytest/coverage
 (markers, `asyncio` mode, coverage source).
 
-`.github/workflows/ci.yml` runs those four entry points on every push and pull
-request: **lint**, **tests + coverage** (3.11-3.13, artifact `coverage.xml`, gate
-`COV_FAIL_UNDER=80`), **benchmark** (fails on a large regression against the
-committed baseline) and **hardware smoke (fake backend)**. No job needs audio
-hardware - `--backend fake` builds a room from the rig file itself, and
-`tests/conftest.py` hands every test the same fake:
+`.github/workflows/ci.yml` runs those entry points on **every commit** (`push` to any
+branch, plus `pull_request` and `workflow_dispatch`), and contains no logic of its own -
+every step is one call into `scripts/ci`. The jobs: **lint and types**;
+**tests and coverage** on 3.11-3.13 (`scripts/ci/test.sh --no-lint`, artifact
+`coverage-py<version>/coverage.xml`, plus a Codecov upload when the `CODECOV_TOKEN` secret
+is set); and **benchmark** (fails on a large regression against the committed baseline).
+Every job installs with `uv sync --frozen` from the committed lock file, via
+`actions/checkout@v4` + `actions/setup-python@v5` + `astral-sh/setup-uv@v5` - no ad-hoc
+system Python. No job needs audio hardware - `--backend fake` builds a room from the rig
+file itself, and `tests/conftest.py` hands every test the same fake:
 
 | fixture | what a test gets |
 | --- | --- |
@@ -177,7 +194,7 @@ hardware - `--backend fake` builds a room from the rig file itself, and
 
 ### What `minirew smoke` checks
 
-`minirew smoke --self-test` (the CI job) runs the same code as on real gear, against
+`minirew smoke --self-test` (step 5 of the coverage job, and `make smoke`) runs the same code as on real gear, against
 the simulated rig. On hardware it answers "is my audio path sane?" in one command:
 device enumeration and resolution (with a UMIK search fallback), the capsule that is
 actually live, sample-rate gotchas (a UMIK stuck at 44.1 kHz while the rig asks for

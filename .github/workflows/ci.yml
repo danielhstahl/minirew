@@ -1,12 +1,16 @@
 name: CI
 
-# Everything below runs against the fake backend, so no audio hardware is needed.
-# The four jobs mirror the four scripts in scripts/ci - the workflow stays thin and
-# every step can be reproduced locally with `scripts/ci/<job>.sh`.
+# Everything here runs against the fake backend, so no job needs audio hardware.
+#
+# The workflow holds no logic of its own: every step is one call into scripts/ci, so
+# `bash scripts/ci/test.sh` (or `make lint / test / cov / bench`) reproduces a CI job
+# exactly - locally and under act.  If a step looks like it needs an `if` or a loop, it
+# belongs in the script instead.
 
 on:
+  # Every commit, on every branch - not just the default branch.
   push:
-    branches: [main, master]
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
 
@@ -17,9 +21,17 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 env:
   PYTHONUNBUFFERED: "1"
   PIPELINE_LOG_LEVEL: WARNING
+  # No coverage floor is set here on purpose.  It is the COV_FAIL_UNDER default inside
+  # scripts/ci/test.sh, so the local run and the job cannot disagree, and
+  # scripts/ci/check_coverage_floor.py plus tests/test_ci_contract.py fail the build if it
+  # is lowered below 85 without a written justification.
 
 jobs:
   lint:
@@ -30,13 +42,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
-      - name: ruff + pyrefly
+      # Explicit action for the package/venv manager: no ad-hoc pip/apt bootstrapping, and
+      # uv.lock is the cache key.
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      # ruff check + ruff format --check + mypy src.
+      - name: ruff + mypy
         run: bash scripts/ci/lint.sh
 
   test:
@@ -46,22 +58,26 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
+    env:
+      # setup-python installs this interpreter and uv has to use it (no silent downloads).
+      UV_PYTHON: ${{ matrix.python-version }}
+      UV_PYTHON_DOWNLOADS: never
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
-      - name: pytest with coverage (plus the simulated hardware smoke run)
-        env:
-          COV_FAIL_UNDER: "80"
-        run: bash scripts/ci/test.sh --cov
-      - name: Upload coverage
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      # scripts/ci/test.sh installs with `uv sync --frozen`, guards the coverage floor,
+      # runs ruff + mypy (skipped here - the lint job owns them), then pytest with
+      # --cov=src/minirew --cov-report=xml --cov-report=term-missing --cov-fail-under=85
+      # and the simulated-rig smoke run.  Non-zero if anything fails, including a coverage
+      # total under the floor; its last line is always `COVERAGE: <pct>%`.
+      - name: Install, test and gate coverage
+        run: bash scripts/ci/test.sh --no-lint
+      - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -70,6 +86,15 @@ jobs:
             coverage.xml
             smoke-report.json
           if-no-files-found: warn
+      # Codecov only when the repo has a token; the artifact above is always the record.
+      - name: Upload coverage to Codecov
+        if: ${{ always() && hashFiles('coverage.xml') != '' && secrets.CODECOV_TOKEN != '' }}
+        uses: codecov/codecov-action@v4
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          flags: unittests
+          fail_ci_if_error: false
 
   benchmark:
     name: Benchmark
@@ -79,13 +104,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
-      # Fails if a stage regresses badly against scripts/benchmark/baselines.json.
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      # Installs with uv, then fails on a regression against scripts/benchmark/baselines.json.
       - name: Run benchmarks and compare with the stored baseline
         run: bash scripts/ci/bench.sh --compare
       - name: Upload timings
@@ -94,30 +116,4 @@ jobs:
         with:
           name: benchmark-${{ github.sha }}
           path: scripts/benchmark/last.json
-          if-no-files-found: warn
-
-  hw-smoke:
-    name: Hardware smoke (fake backend)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
-      - name: Smoke test every rig path against the simulated rig
-        run: |
-          python scripts/hw_smoke.py --self-test --json > smoke.json
-          python scripts/hw_smoke.py --self-test
-      - name: Upload the smoke report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: hw-smoke-${{ github.sha }}
-          path: smoke.json
           if-no-files-found: warn

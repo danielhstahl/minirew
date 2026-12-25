@@ -1,50 +1,114 @@
 #!/usr/bin/env bash
-# Test job for CI and the local equivalent.  Everything here must pass with no audio
-# hardware: the fake backend stands in for the UMIK-2 and the Flex HT.
+# Lint + tests + coverage: the entry point the CI test job runs, and the local equivalent
+# of it.  Everything here must pass with no audio hardware: the fake backend stands in for
+# the UMIK-2 and the Flex HT.
 #
-#   scripts/ci/test.sh            unit tests + the hardware smoke self-test
-#   scripts/ci/test.sh --cov      also write coverage reports (term + coverage.xml)
-#   COV_FAIL_UNDER=80 scripts/ci/test.sh --cov    fail the job below that coverage
-#   scripts/ci/test.sh --quick    skip the tests marked "slow"
+#   scripts/ci/test.sh                 install if needed, lint, test, gate coverage at 85
+#   scripts/ci/test.sh --no-lint       skip ruff/mypy (what CI does; `make lint` runs them)
+#   scripts/ci/test.sh --quick         skip the tests marked "slow"
+#   scripts/ci/test.sh --no-cov        pytest without coverage (no floor, no coverage.xml)
+#   scripts/ci/test.sh --install       force `uv sync` even with a healthy .venv
+#   COV_FAIL_UNDER=90 scripts/ci/test.sh    raise the floor for one run
+#
+# Any step that fails fails the script with a non-zero exit.  The last thing printed is
+# always exactly one machine-readable coverage line, e.g.
+#
+#   COVERAGE: 85.3%
+#
+# COV_FAIL_UNDER is the coverage floor and it defaults to 85.  That floor is deliberate:
+# scripts/ci/check_coverage_floor.py (and tests/test_ci_contract.py) fail the build if it
+# is lowered below 85 without a `coverage-floor-justify: <reason>` comment next to it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
-PY=${PYTHON:-.venv/bin/python}
-[[ -x "$PY" ]] || PY=$(command -v python3)
+# The coverage floor.  To lower it, add a `coverage-floor-justify: <reason>` comment here.
+COV_FAIL_UNDER="${COV_FAIL_UNDER:-85}"
 
-COV=0
+COV=1
+LINT=1
+INSTALL=auto
 QUICK=0
 for arg in "$@"; do
   case "$arg" in
     --cov) COV=1 ;;
+    --no-cov) COV=0 ;;
+    --no-lint) LINT=0 ;;
+    --install) INSTALL=1 ;;
+    --no-install) INSTALL=0 ;;
     --quick) QUICK=1 ;;
-    *) echo "usage: $0 [--cov] [--quick]" >&2; exit 2 ;;
+    *)
+      echo "usage: $0 [--cov|--no-cov] [--quick] [--no-lint] [--install|--no-install]" >&2
+      exit 2
+      ;;
   esac
 done
 
-PYTEST=("$PY" -m pytest -q)
-[[ "$QUICK" == 1 ]] && PYTEST+=(-m "not slow")
-if [[ "$COV" == 1 ]]; then
-  PYTEST+=(
-    --cov=minirew
-    --cov-report=term-missing
-    --cov-report=xml:coverage.xml
-  )
-  # COV_FAIL_UNDER is how CI turns coverage into a gate (see .github/workflows/ci.yml).
-  [[ -n "${COV_FAIL_UNDER:-}" ]] && PYTEST+=(--cov-fail-under="$COV_FAIL_UNDER")
+# 1/5 --------------------------------------------------------------- install with uv
+# A fresh checkout (CI, act) has no .venv, so `uv sync --frozen` from the committed lock
+# file is the install.  A developer tree already has one, so there it is only a no-op.
+# shellcheck source=./uv_env.sh
+. "$ROOT/scripts/ci/uv_env.sh"
+
+echo "== 1/5 environment =="
+ensure_venv "$INSTALL"
+resolve_tools
+
+# 2/5 ----------------------------------------------------------- the coverage floor
+# Cheap, so it runs before anything slow: a floor that slid down should fail immediately.
+echo "== 2/5 coverage floor guard (COV_FAIL_UNDER=${COV_FAIL_UNDER}) =="
+"$PY" scripts/ci/check_coverage_floor.py
+
+# 3/5 ------------------------------------------------------------------ ruff + mypy
+if [[ "$LINT" == 1 ]]; then
+  echo "== 3/5 ruff + mypy =="
+  bash scripts/ci/lint.sh
+else
+  echo "== 3/5 lint skipped (--no-lint): scripts/ci/lint.sh runs the same checks =="
 fi
 
-echo "== pytest =="
-"${PYTEST[@]}"
+# 4/5 ------------------------------------------------------ pytest + the coverage gate
+PYTEST=("$PY" -m pytest -q)
+if [[ "$QUICK" == 1 ]]; then
+  PYTEST+=(-m "not slow")
+fi
+if [[ "$COV" == 1 ]]; then
+  PYTEST+=(
+    --cov=src/minirew
+    --cov-report=xml # coverage.xml: the CI artifact and the Codecov input
+    --cov-report=term-missing # the per-module table in the job log
+    --cov-fail-under="$COV_FAIL_UNDER"
+  )
+fi
 
+echo "== 4/5 pytest (coverage floor ${COV_FAIL_UNDER}%) =="
+status=0
+"${PYTEST[@]}" || status=$?
+
+# The one parseable coverage line, printed even when the run or the gate failed.
+COVERAGE_PCT=""
+COVERAGE_NOTE="off"
+if [[ "$COV" == 1 ]]; then
+  COVERAGE_PCT=$("$PY" -m coverage report --format=total 2>/dev/null || echo "")
+  [[ -n "$COVERAGE_PCT" ]] || COVERAGE_PCT=0.0
+  COVERAGE_NOTE="${COVERAGE_PCT}%"
+  echo "COVERAGE: ${COVERAGE_PCT}%"
+  if awk -v got="$COVERAGE_PCT" -v floor="$COV_FAIL_UNDER" 'BEGIN { exit !(got + 0 < floor + 0) }'; then
+    echo "test.sh: FAILED - coverage ${COVERAGE_PCT}% is under the ${COV_FAIL_UNDER}% floor" >&2
+    echo "  raise it with tests, or justify a lower floor (see scripts/ci/check_coverage_floor.py)" >&2
+    status=1
+  fi
+fi
+
+# 5/5 ------------------------------------------------ hardware smoke (simulated rig)
 echo
-echo "== hardware smoke test (simulated rig) =="
-"$PY" scripts/hw_smoke.py --self-test --json >smoke-report.json
-"$PY" - "$@" <<'PY'
+echo "== 5/5 hardware smoke test (simulated rig) =="
+smoke=0
+"$PY" scripts/hw_smoke.py --self-test --json >smoke-report.json || smoke=1
+if [[ "$smoke" == 0 ]]; then
+  if ! "$PY" - <<'PY'
 import json
-import sys
 
 report = json.loads(open("smoke-report.json").read())
 print(f"smoke: {report['summary'] if 'summary' in report else str(len(report['checks'])) + ' checks'}")
@@ -57,11 +121,33 @@ print(f"  all {len(report['checks'])} checks passed (backend={report['backend']}
 if report.get("latency_ms") is not None:
     print(f"  measured round-trip latency: {report['latency_ms']:.3f} ms")
 PY
+  then
+    smoke=1
+  fi
+fi
+if [[ "$smoke" != 0 ]]; then
+  status=1
+fi
+
+CHECKS=$("$PY" -c "import json;print(len(json.load(open('smoke-report.json'))['checks']))" 2>/dev/null || echo 0)
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  echo "smoke_ok=true" >>"$GITHUB_OUTPUT"
-  echo "smoke_checks=$(python3 -c "import json;print(len(json.load(open('smoke-report.json'))['checks']))" 2>/dev/null || echo 0)" >>"$GITHUB_OUTPUT"
+  smoke_ok=false
+  if [[ "$smoke" == 0 ]]; then
+    smoke_ok=true
+  fi
+  echo "smoke_ok=$smoke_ok" >>"$GITHUB_OUTPUT"
+  echo "smoke_checks=$CHECKS" >>"$GITHUB_OUTPUT"
+  if [[ -n "$COVERAGE_PCT" ]]; then
+    echo "coverage=$COVERAGE_PCT" >>"$GITHUB_OUTPUT"
+  fi
+  echo "coverage_floor=$COV_FAIL_UNDER" >>"$GITHUB_OUTPUT"
 fi
 
 echo
-echo "test.sh: OK"
+if [[ "$status" == 0 ]]; then
+  echo "test.sh: OK ($CHECKS smoke checks, coverage $COVERAGE_NOTE, floor ${COV_FAIL_UNDER}%)"
+else
+  echo "test.sh: FAILED (see the steps above)" >&2
+fi
+exit "$status"

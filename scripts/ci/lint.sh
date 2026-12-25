@@ -3,6 +3,7 @@
 #
 #   scripts/ci/lint.sh            ruff check + ruff format --check + mypy
 #   scripts/ci/lint.sh --fix      apply ruff and format fixes locally
+#   scripts/ci/lint.sh --no-install   never run `uv sync` (default: only if .venv is missing)
 #
 # The three tools are the ones the dev extra installs (ruff, ruff-format, mypy), so a
 # local `make lint` and the CI lint job can never disagree.
@@ -11,23 +12,26 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
-PY=${PYTHON:-.venv/bin/python}
-[[ -x "$PY" ]] || PY=$(command -v python3)
-RUFF="${RUFF:-.venv/bin/ruff}"
-[[ -x "$RUFF" ]] || RUFF=$(command -v ruff || true)
-MYPY="${MYPY:-.venv/bin/mypy}"
-[[ -x "$MYPY" ]] || MYPY=$(command -v mypy || true)
+# shellcheck source=./uv_env.sh
+. "$ROOT/scripts/ci/uv_env.sh"
 
 FIX=0
+INSTALL=auto
 for arg in "$@"; do
   case "$arg" in
     --fix) FIX=1 ;;
-    *) echo "usage: $0 [--fix]" >&2; exit 2 ;;
+    --install) INSTALL=1 ;;
+    --no-install) INSTALL=0 ;;
+    *) echo "usage: $0 [--fix] [--install|--no-install]" >&2; exit 2 ;;
   esac
 done
 
+echo "== environment =="
+ensure_venv "$INSTALL"
+resolve_tools
+
 if [[ -z "$RUFF" ]]; then
-  echo "ruff not found (pip install -e '.[dev]' or uv sync)" >&2
+  echo "ruff not found (install uv and run 'uv sync', or pip install -e '.[dev]')" >&2
   exit 127
 fi
 

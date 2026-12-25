@@ -13,11 +13,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
-PY=${PYTHON:-.venv/bin/python}
-[[ -x "$PY" ]] || PY=$(command -v python3)
+# shellcheck source=./uv_env.sh
+. "$ROOT/scripts/ci/uv_env.sh"
 
 ARGS=(--out scripts/benchmark/last.json --reps 5)
 COMPARE=0
+INSTALL=auto
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --compare)
@@ -25,6 +26,8 @@ while [[ $# -gt 0 ]]; do
       ARGS+=(--compare)
       ;;
     --update) ARGS+=(--update-baseline) ;;
+    --install) INSTALL=1 ;;
+    --no-install) INSTALL=0 ;;
     --reps)
       shift
       [[ $# -gt 0 ]] || { echo "--reps needs a number" >&2; exit 2; }
@@ -32,12 +35,16 @@ while [[ $# -gt 0 ]]; do
       [[ "$COMPARE" == 1 ]] && ARGS+=(--compare)
       ;;
     *)
-      echo "usage: $0 [--compare] [--update] [--reps N]" >&2
+      echo "usage: $0 [--compare] [--update] [--reps N] [--install|--no-install]" >&2
       exit 2
       ;;
   esac
   shift
 done
+
+echo "== environment =="
+ensure_venv "$INSTALL"
+resolve_tools
 
 if [[ "$COMPARE" == 1 && ! -f scripts/benchmark/baselines.json ]]; then
   echo "no scripts/benchmark/baselines.json - run '$0 --update' and commit it" >&2

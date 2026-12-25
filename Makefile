@@ -1,20 +1,25 @@
-# minirew - one place for the four things CI runs.
+# minirew - one place for the things CI runs.
 #
-# Every target is a thin wrapper around scripts/ci/*.sh, so `make cov` and the
-# GitHub Actions job named "Tests and coverage" run exactly the same code.
-# `make help` lists the lot.
+# Every target is a thin wrapper around scripts/ci/*.sh, so `make cov` and the GitHub
+# Actions job named "Tests and coverage" run exactly the same code.  `make help` lists
+# the lot, `make help-ci` maps each CI job to its target.
 
 PYTHON ?= .venv/bin/python
 RUFF   ?= .venv/bin/ruff
 MYPY   ?= .venv/bin/mypy
-COV_FAIL_UNDER ?= 80
+# The coverage floor the test job is gated at.  Keep it at 85:
+# scripts/ci/check_coverage_floor.py and tests/test_ci_contract.py fail the build if it
+# drops below that without a written reason in the same file.
+COV_FAIL_UNDER ?= 85
 BENCH_ARGS     ?= --compare
 
 # uv is the environment manager of record: `uv sync` then `uv run make <target>`.
+# The CI jobs install with `uv sync --frozen` themselves (scripts/ci/uv_env.sh), so every
+# target also works on a bare checkout.
 UV ?= uv
 
 .DEFAULT_GOAL := help
-.PHONY: help install sync lint lint-fix format type test quick cov bench bench-update \
+.PHONY: help install sync lint lint-fix format type test quick cov floor bench bench-update \
         smoke clean help-ci
 
 help: ## show these targets
@@ -39,14 +44,17 @@ format: ## rewrite the tree with ruff format
 type: ## mypy over src/ only
 	$(MYPY) src
 
-test: ## pytest + the simulated hardware smoke run
-	bash scripts/ci/test.sh
+test: ## what the test job runs: pytest with the coverage floor + the smoke run
+	bash scripts/ci/test.sh --no-lint
 
-quick: ## pytest without the slow-marked numerics
-	bash scripts/ci/test.sh --quick
+quick: ## pytest without the slow-marked numerics and without coverage
+	bash scripts/ci/test.sh --no-lint --no-cov --quick
 
-cov: ## pytest with coverage, gated at COV_FAIL_UNDER (default 80)
-	COV_FAIL_UNDER=$(COV_FAIL_UNDER) bash scripts/ci/test.sh --cov
+cov: ## pytest with coverage, gated at COV_FAIL_UNDER (default 85)
+	COV_FAIL_UNDER=$(COV_FAIL_UNDER) bash scripts/ci/test.sh --no-lint
+
+floor: ## show every declared coverage floor and whether the guard accepts them
+	$(PYTHON) scripts/ci/check_coverage_floor.py --print
 
 bench: ## benchmarks, failing on a regression vs the committed baseline
 	bash scripts/ci/bench.sh $(BENCH_ARGS)
@@ -65,6 +73,6 @@ clean: ## remove caches, coverage output and run directories
 
 help-ci: ## show which CI job runs which target
 	@echo "lint      -> make lint          (ruff check, ruff format --check, mypy src)"
-	@echo "test      -> make cov           (pytest --cov, COV_FAIL_UNDER=80, smoke self-test)"
+	@echo "test      -> make test          (uv sync, floor guard, pytest --cov at $(COV_FAIL_UNDER)% + smoke)"
 	@echo "benchmark -> make bench         (scripts/benchmark/run_benchmarks.py --compare)"
-	@echo "hw-smoke  -> make smoke         (simulated rig, no hardware)"
+	@echo "(guard)   -> make floor         (scripts/ci/check_coverage_floor.py)"
