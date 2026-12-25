@@ -85,6 +85,7 @@ A bad key or value is one line on stderr naming the config path that broke
 | --- | --- |
 | `devices`, `measure`, `summary`, `trims`, `merge`, `identify`, `smoke`, `rig`, `config`, `version` | implemented |
 | `xml write` | implemented: a template preset + a TOML plan in, a complete Flex HT preset out (§ [docs/minidsp-xml.md §14](docs/minidsp-xml.md)) |
+| `xml inspect`, `xml diff`, `xml validate` | implemented: read a preset as a table, diff two of them, check one against the format and the device limits (§ [docs/minidsp-xml.md §15](docs/minidsp-xml.md)) |
 | `serve`, `optimize`, `report` | scaffolded stubs: they parse their final option set, print a `not_implemented` JSON error and exit **4** |
 
 ```console
@@ -110,6 +111,88 @@ the bound:
 $ minirew xml write --template … --plan loud.toml --out /tmp/loud.xml
 minirew: HeadroomExceededError: loud.toml: refused, the summed PEQ boost breaks the headroom budget
   - output 7: PEQ boosts sum to 28.0 dB, over the 18.0 dB headroom budget (config: optimizer.max_total_gain_db). Cut 10.0 dB of boost, or raise the budget if the amp really has the headroom.
+```
+
+The other three `xml` subcommands are the ones you use to look at a preset instead of writing one.
+`inspect` is the desktop app without the desktop app - gains, delays, the PEQ slots that are really
+in the signal path and the crossovers, and `--json` for scripts:
+
+```console
+$ minirew xml inspect "tests/fixtures/minidsp/Flex HTx-settings-2.xml"
+miniDSP Flex HT settings 1.1.17 defn 2.0 dspversion 113
+source    tests/fixtures/minidsp/Flex HTx-settings-2.xml
+saved     2024-06-14T14:30:24.701000+00:00 (epoch ms 1718375424701), device timestamp 3522065641
+geometry  690 elements / 1656 words, 48000 Hz implied by Delay_*
+
+out  label      gain/dB  delay/ms  BM/dB   PEQ  crossover (applied)
+  1  Sat Left       0.4     12.00  -10.0  0/10  LRLPF_4@100 / LRHPF_4@100
+  2  Sat Right      1.2     12.29  -10.0  0/10  LRLPF_4@100 / LRHPF_4@100
+  …
+  7  SubFront       0.7      1.33  -10.0  3/10  LRLPF_4@100 / LRHPF_4@100
+
+PEQ slots in the signal path (applied and not a pass-through)
+out  slot  type  freq/Hz       Q  gain/dB  sect  note
+  7     1  adv    122.75   14.31    -6.00     1  imported (coefficients authoritative)
+```
+
+The `freq`/`Q`/`gain` of those six `adv` slots are read **out of the coefficients**
+([docs/minidsp-xml.md §6.3](docs/minidsp-xml.md)): their `<freq>`/`<q>`/`<boost>` are the factory
+ladder whatever imported them left behind, so printing the metadata would print a lie.
+
+`diff` compares presets by value, not by bytes, which is the only reading that works on this
+format: the desktop app writes `-0.0` and `+0.0` interchangeably into the unused words of a
+fourth-order slot (§3), so a byte diff sees three changes in a file where one gain moved.
+
+```console
+$ minirew xml diff "tests/fixtures/minidsp/Flex HTx-settings-2.xml" \
+      "tests/fixtures/minidsp/Flex HTx-settings-2-extradbbumpright.xml"
+out  element     addr  field    old                          new
+ 3   BM_BPF_3_1  352   padding  -0, -0, -0, -0 @w13,14,18,19  0, 0, 0, 0 @w13,14,18,19
+ …
+ 2   DGain_2_0   930   gain_db  1.2                          2.2
+
+verdict:  1 value change; 3 text-only differences - same values, different bytes (…);
+          2 differences ignored (timestamp).
+```
+
+`<timestamp>`/`<lastsaved>` and the meter words are ignored by default (they move when nothing
+changed, and a saved preset's meters are always 0); `--ignore` adds to that list or replaces it
+with `none`, and takes a class (`meters`, `status`, `mixer`, `encoding`), an element glob
+(`BM_BPF_*`) or a word-address range (`784-823`).  Like `diff(1)`, it exits **1** when a value
+moved and **0** when they match - text-only differences do not count unless you ask for
+`--strict`.
+
+`validate` is the one to run over a folder of old presets: schema plus device limits, one finding
+per problem with the element name, its `addr` and its line, and a non-zero exit:
+
+```console
+$ minirew xml validate ~/presets/hand-measured.xml
+/home/me/presets/hand-measured.xml: FAIL - 2 errors, 1 warning
+
+  error [dec/hex] DGain_2_0 (addr 930, line 1942): <dec>1.3 quantises to <hex>3fa66666, the file says <hex>3f99999a
+  error [gain] DGain_1_0 (addr 826, line 1886): trims to 55 dB, outside -40..15 dB
+  warning [meters] Meter_1_0 (addr 834, line 1918): 1 element with a non-zero cell, …
+
+check            items  flagged
+structure        2            0
+dec/hex          690          2
+gain             16           1
+…
+$ echo $?
+1
+```
+
+Errors are things the device will not accept or a human was lied to about (`dec` not a rendering of
+`hex`, a trim outside the range, a delay outside the word, a non-finite coefficient, an applied PEQ
+outside the band, a slot with the wrong geometry); warnings are things the fixtures cannot settle
+(an unknown `dspversion`, a status word outside the observed `1/2/3`, a non-zero meter or mixer
+cell, PEQ boost over the headroom budget) and only fail with `--strict`.  A file that is not a
+preset at all - truncated XML, a `<bypass>` of `7`, a name outside the word map - is one finding
+with a line in it, not a traceback.  Pass the global `-c config.toml` to also check the preset
+against your own `[optimizer]` ranges, the same bounds `xml write` refuses a plan with.
+
+```console
+$ minirew -c configs/minirew.example.toml xml validate preset.xml --json | jq '.findings[0]'
 ```
 
 ```console
@@ -146,15 +229,16 @@ on, `--log-format json` makes them machine-readable.
 | `src/minirew/minidsp/config_io.py` | the Flex HT settings XML: `parse` a preset into a `DeviceConfig`, keep every element verbatim, `serialize` it back byte-for-byte |
 | `src/minirew/minidsp/biquads.py` | the biquad + float32 coefficient codec behind a `<filter>` slot: RBJ peaking, Linkwitz-Riley/Butterworth LPF+HPF of order 2 and 4, the dec/hex text both ways, and the inverses back to (freq, Q, gain) |
 | `src/minirew/minidsp/config_write.py` | the writer: a plan (TOML: per-output trim, delay, PEQ list, crossover) applied to a template preset, with the clamps, the refusals and the loadable check behind `minirew xml write` |
+| `src/minirew/minidsp/inspection.py` | the reader's three everyday faces: `inspect` (gains, delays, live PEQs, crossovers), `diff` (per-output delta by value, not bytes) and `validate` (schema + device limits with a name/addr/line per finding) |
 | `src/minirew/logging.py` | process logging: one handler, level from CLI/env, `text` or one-JSON-object-per-line |
-| `src/minirew/cli.py` | the `minirew` console script, including the `serve`/`optimize`/`report` stubs and `xml write` |
+| `src/minirew/cli.py` | the `minirew` console script, including the `serve`/`optimize`/`report` stubs and `xml write|inspect|diff|validate` |
 | `configs/minirew.example.toml` | the documented config file (kept in sync by a test) |
 | `rigs/ht52.toml` | the reference rig (measurement-side only: devices, geometry, sweeps) |
 | `scripts/hw_smoke.py` | hardware smoke test for the UMIK-2 + Flex HT path (thin wrapper) |
 | `src/minirew/hardware_smoke.py` | the smoke checks themselves, so they are unit-tested |
 | `scripts/ci/`, `scripts/benchmark/` | CI entry points (lint, coverage + its floor guard, benchmarks + its gate) |
 | `scripts/ci/run_all.sh` | runs both workflows after a commit through act-mcp (`act`/local fallbacks) |
-| `scripts/dev/` | the post-commit hook source + its installer (`make hooks`), the fixture manifest tool and its fetcher, the Flex HT XML spike (`minidsp_spike.py`) and its address-map generator (`minidsp_addrmap.py`) |
+| `scripts/dev/` | the post-commit hook source + its installer (`make hooks`), the fixture manifest tool and its fetcher, the Flex HT XML spike (`minidsp_spike.py`), its address-map generator (`minidsp_addrmap.py`) and the xml CLI snapshot recorder (`minidsp_snapshots.py`) |
 | `tests/fixtures/` | vendored reference data from a real 5.2 Flex HT rig (presets, UMIK calibration, MSO exports) + `expected.json`, the known-good outcomes transcribed from it |
 | `tests/golden/` | this repo's own expected output - a write plan and the preset it generates - byte-compared by the tests, and deliberately outside `tests/fixtures/` so the manifest keeps claiming only upstream data |
 | `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only |
@@ -189,6 +273,7 @@ make fixtures-refresh     # re-record that manifest after a deliberate fixture c
 make fixtures-fetch       # re-pull the fixtures from the pinned upstream commit
 make addrmap              # regenerate data/minidsp_addr_map.json from the Flex HT presets
 make spike                # re-derive every numeric claim in docs/minidsp-xml.md
+make snapshots            # re-record the three `xml inspect|diff|validate` tables
 make install / make sync  # pip -e '.[dev]' / uv sync
 ```
 
@@ -208,6 +293,7 @@ scripts/dev/fixtures.py --check  # verify tests/fixtures/ against tests/fixtures
 scripts/dev/fetch_fixtures.sh    # re-pull tests/fixtures/ from the pinned upstream commit
 scripts/dev/minidsp_spike.py     # recompute every numeric claim in docs/minidsp-xml.md
 scripts/dev/minidsp_addrmap.py --check  # data/minidsp_addr_map.json is still what the fixtures say
+scripts/dev/minidsp_snapshots.py  # re-record tests/golden/minidsp/*.txt (the xml CLI tables)
 scripts/benchmark/run_benchmarks.py --list    # the case ids and what each one measures
 ```
 

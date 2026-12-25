@@ -9,8 +9,13 @@ Three families of subcommands live here:
 
 * the implemented measurement commands - ``devices``, ``measure``, ``summary``,
   ``trims``, ``merge``, ``identify``, ``smoke``, ``rig``, ``config``, ``version``;
-* ``xml``, the Flex HT settings XML: ``minirew xml write --template --plan --out`` turns
-  an optimiser plan into a preset the desktop app loads (``minirew.minidsp.config_write``);
+* ``xml``, the Flex HT settings XML, four subcommands over the codec in
+  :mod:`minirew.minidsp`: ``write`` turns a template preset plus an optimiser plan into a file
+  the desktop app loads (``minirew.minidsp.config_write``), ``inspect`` prints one preset as a
+  per-channel table of gains, delays, live PEQs and crossovers, ``diff`` prints the delta
+  table between two of them (exit ``1`` when a value moved), and ``validate`` runs the schema
+  and device-limit checks with a non-zero exit and a line/addr pointer per finding
+  (``minirew.minidsp.inspection``);
 * the scaffold stubs - ``serve``, ``optimize``, ``report`` - which parse their future
   options, print a ``not_implemented`` JSON error and exit
   :data:`NOT_IMPLEMENTED_EXIT`, so scripts and the web front end can be written
@@ -37,6 +42,13 @@ from .identify import IdentificationAssistant, IdentificationReview
 from .logging import ENV_LOG_FORMAT, ENV_LOG_LEVEL, ENV_LOG_LEVEL_ALT, get_logger, setup_logging
 from .merge import merge_measurements, merge_report
 from .minidsp.config_write import WriteLimits, write_plan
+from .minidsp.inspection import (
+    DEFAULT_IGNORE,
+    ValidationLimits,
+    diff_files,
+    inspect_file,
+    validate_file,
+)
 from .rig import Rig, reference_rig
 from .session import Job, MeasurementSession, MeasurementStore
 from .signals import describe_sweep
@@ -45,6 +57,9 @@ from .util import dumps, format_table
 
 #: Exit code of a subcommand that is scaffolded but not implemented yet.
 NOT_IMPLEMENTED_EXIT = 4
+
+#: What ``xml diff`` suppresses unless told otherwise, for the help text.
+DEFAULT_IGNORE_TEXT = ", ".join(DEFAULT_IGNORE)
 
 #: Scaffold stubs and the promise each one makes (kept in sync with the epic).
 STUB_COMMANDS: dict[str, str] = {
@@ -71,6 +86,15 @@ def _emit(payload: Any, as_json: bool, text: str) -> int:
     else:
         print(text)
     return 0
+
+
+def _emit_as(payload: Any, as_json: bool, text: str, code: int) -> int:
+    """Like :func:`_emit`, but the command chooses the exit code (diff, validate)."""
+    if as_json:
+        print(dumps(payload, indent=2))
+    else:
+        print(text)
+    return code
 
 
 # ---------------------------------------------------------------------------------
@@ -436,6 +460,56 @@ def cmd_xml_write(args: argparse.Namespace) -> int:
     return _emit(payload, args.json, report.summary())
 
 
+def cmd_xml_inspect(args: argparse.Namespace) -> int:
+    """``minirew xml inspect``: per-output gains, delays, live PEQs and crossovers.
+
+    The numbers are the codec's: the gains and delays come from the ``hex`` words, and a
+    PEQ slot's ``freq``/``Q``/``gain`` come from its coefficients whenever the metadata is
+    decoration (``type="adv"``, the MSO imports - docs §6.3).  ``--json`` carries all of it,
+    including the slots that are bypassed, so a script does not have to parse a table.
+    """
+    report = inspect_file(args.path)
+    return _emit(report.to_mapping(), args.json, report.text())
+
+
+def cmd_xml_diff(args: argparse.Namespace) -> int:
+    """``minirew xml diff``: the per-output delta table between two presets.
+
+    Values, not bytes: the sign-of-zero padding the desktop app leaves in unused coefficient
+    words is reported as a text-only difference and does not change the exit code, because
+    §3 makes it not a change.  Exits ``1`` when a value moved, ``diff(1)``-style, and
+    ``--ignore`` re-states what is suppressed (``none`` shows everything).
+    """
+    report = diff_files(args.before, args.after, ignore=args.ignore)
+    code = report.exit_code(strict=args.strict)
+    return _emit_as(
+        report.to_mapping(),
+        args.json,
+        report.text(show_ignored=args.show_ignored),
+        code,
+    )
+
+
+def cmd_xml_validate(args: argparse.Namespace) -> int:
+    """``minirew xml validate``: the schema and the device limits, with pointers.
+
+    Every finding names the element, its ``addr`` and its line, and a file the reader cannot
+    even parse is one finding with a line in it rather than a traceback.  The exit code is
+    non-zero when anything failed: 1 for a preset that is not loadable, ``--strict`` makes
+    the warnings (a status word outside the observed vocabulary, a meter that is not zero)
+    fail it too.  ``-c`` additionally checks the preset against the operator's own
+    ``[optimizer]`` ranges, the same ones ``minirew xml write`` refuses a plan with.
+    """
+    limits = None if not args.config else ValidationLimits.from_config(load_config(args.config))
+    report = validate_file(args.path, limits=limits)
+    return _emit_as(
+        report.to_mapping(),
+        args.json,
+        report.text(strict=args.strict),
+        report.exit_code(strict=args.strict),
+    )
+
+
 # ---------------------------------------------------------------------------------
 # Scaffold stubs (serve / optimize / report)
 # ---------------------------------------------------------------------------------
@@ -595,7 +669,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", help="write the config to this path instead of stdout")
     p.set_defaults(func=cmd_config)
 
-    p = sub.add_parser("xml", help="Flex HT settings XML: write a loadable config from a plan")
+    p = sub.add_parser(
+        "xml",
+        help="Flex HT settings XML: write a config from a plan, inspect, diff and validate one",
+    )
     xml_sub = p.add_subparsers(dest="xml_command", required=True)
     w = xml_sub.add_parser(
         "write",
@@ -629,6 +706,52 @@ def build_parser() -> argparse.ArgumentParser:
         " this keeps the strongest ones and warns about the rest",
     )
     w.set_defaults(func=cmd_xml_write)
+
+    i = xml_sub.add_parser(
+        "inspect",
+        help="per-channel table of gains, delays, applied PEQs (freq/Q/gain/type) and crossovers",
+    )
+    i.add_argument("path", help="Flex HT settings XML to read")
+    i.set_defaults(func=cmd_xml_inspect)
+
+    d = xml_sub.add_parser(
+        "diff",
+        help="per-channel delta table between two presets (exit 1 when a value differs)",
+    )
+    d.add_argument("before", help="the older settings XML")
+    d.add_argument("after", help="the newer settings XML")
+    d.add_argument(
+        "--ignore",
+        action="append",
+        metavar="CLASS|NAME|ADDR-RANGE",
+        help="also suppress these rows: a class (timestamp, meters, status, mixer, polarity,"
+        " peq, crossover, gain, delay, encoding), an element name or glob (BM_BPF_*), or a"
+        f" word-address range (784-823); repeatable or comma-separated, added to the"
+        f" default ({DEFAULT_IGNORE_TEXT}), and 'none' ignores nothing",
+    )
+    d.add_argument(
+        "--show-ignored",
+        action="store_true",
+        help="print the suppressed rows too, marked with the token that suppressed them",
+    )
+    d.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit non-zero for text-only differences (sign-of-zero padding) as well",
+    )
+    d.set_defaults(func=cmd_xml_diff)
+
+    v = xml_sub.add_parser(
+        "validate",
+        help="schema and device-limit checks; non-zero exit, with name/addr/line per finding",
+    )
+    v.add_argument("path", help="Flex HT settings XML to check")
+    v.add_argument(
+        "--strict",
+        action="store_true",
+        help="warnings (a status word outside the observed set, a non-zero meter, ...) fail too",
+    )
+    v.set_defaults(func=cmd_xml_validate)
 
     # --- scaffold stubs: real option surface, not-implemented bodies ------------
     p = sub.add_parser("serve", help="serve the HTTP control API (not implemented yet)")

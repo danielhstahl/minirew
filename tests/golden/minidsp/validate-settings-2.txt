@@ -1,0 +1,24 @@
+tests/fixtures/minidsp/Flex HTx-settings-2.xml: PASS - clean (19 checks)
+miniDSP Flex HT settings 1.1.17 defn 2.0 dspversion 113 - 690 elements / 1656 words
+
+check            items  flagged
+---------------  -----  -------
+structure        2            0
+versions         3            0
+labels           16           0
+dec/hex          690          0
+gain             16           0
+delay            8            0
+compressor       48           0
+polarity         8            0
+status           160          0
+finite           690          0
+geometry         114          0
+filter-type      114          0
+bypass           114          0
+crossover-range  15           0
+imported         6            0
+peq-count        8            0
+headroom         8            0
+meters           64           0
+mixer            136          0

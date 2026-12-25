@@ -1,0 +1,44 @@
+miniDSP Flex HT settings 1.1.17 defn 2.0 dspversion 113
+source    tests/fixtures/minidsp/Flex HTx-settings-2.xml
+saved     2024-06-14T14:30:24.701000+00:00 (epoch ms 1718375424701), device timestamp 3522065641
+geometry  690 elements / 1656 words, 48000 Hz implied by Delay_*
+
+out  label      gain/dB  delay/ms  BM/dB   PEQ  crossover (applied)      
+---  ---------  -------  --------  -----  ----  -------------------------
+  1  Sat Left       0.4     12.00  -10.0  0/10  LRLPF_4@100 / LRHPF_4@100
+  2  Sat Right      1.2     12.29  -10.0  0/10  LRLPF_4@100 / LRHPF_4@100
+  3  Output 3       0.0      0.00    0.0  0/10  BWLPF_4@149              
+  4  Sat C         -2.2     11.35  -10.0  0/10  LRLPF_4@100 / LRHPF_4@100
+  5  Sat SL        -0.3      9.60  -10.0  0/10  LRLPF_4@100 / LRHPF_4@100
+  6  Sat SR        -0.6     10.06  -10.0  0/10  LRLPF_4@100 / LRHPF_4@100
+  7  SubFront       0.7      1.33  -10.0  3/10  LRLPF_4@100 / LRHPF_4@100
+  8  SubBack        4.9     13.12  -10.0  3/10  LRLPF_4@100 / LRHPF_4@100
+
+PEQ slots in the signal path (applied and not a pass-through)
+out  slot  type  freq/Hz       Q  gain/dB  sect  note                                 
+---  ----  ----  -------  ------  -------  ----  -------------------------------------
+  7     1  adv    122.75   14.31    -6.00     1  imported (coefficients authoritative)
+  7     2  adv    77.007   16.88    -6.00     1  imported (coefficients authoritative)
+  7     3  adv    40.661   6.313    -6.00     1  imported (coefficients authoritative)
+  8     1  adv    19.938  0.7683    -6.00     1  imported (coefficients authoritative)
+  8     2  adv    110.32   3.791    -6.00     1  imported (coefficients authoritative)
+  8     3  adv    19.938  0.7683    -6.00     1  imported (coefficients authoritative)
+
+crossover slots in the signal path
+out  slot        type     freq/Hz             Q  topology  applied
+---  ----------  -------  -------  ------------  --------  -------
+  1  BM_BPF_1_1  LRLPF_4      100        0.7072       LR4    yes  
+  1  BM_BPF_1_5  LRHPF_4      100        0.7072       LR4    yes  
+  2  BM_BPF_2_1  LRLPF_4      100        0.7072       LR4    yes  
+  2  BM_BPF_2_5  LRHPF_4      100        0.7072       LR4    yes  
+  3  BM_BPF_3_1  BWLPF_4      149  0.5412/1.307       BW4    yes  
+  4  BM_BPF_4_1  LRLPF_4      100        0.7072       LR4    yes  
+  4  BM_BPF_4_5  LRHPF_4      100        0.7072       LR4    yes  
+  5  BM_BPF_5_1  LRLPF_4      100        0.7072       LR4    yes  
+  5  BM_BPF_5_5  LRHPF_4      100        0.7072       LR4    yes  
+  6  BM_BPF_6_1  LRLPF_4      100        0.7072       LR4    yes  
+  6  BM_BPF_6_5  LRHPF_4      100        0.7072       LR4    yes  
+  7  BM_BPF_7_1  LRLPF_4      100        0.7072       LR4    yes  
+  7  BM_BPF_7_5  LRHPF_4      100        0.7072       LR4    yes  
+  8  BM_BPF_8_1  LRLPF_4      100        0.7072       LR4    yes  
+  8  BM_BPF_8_5  LRHPF_4      100        0.7072       LR4    yes

@@ -1,0 +1,12 @@
+before  tests/fixtures/minidsp/Flex HTx-settings-2.xml
+after   tests/fixtures/minidsp/Flex HTx-settings-2-extradbbumpright.xml
+ignoring  timestamp, meters
+
+out  element     addr  field                old                         new                                                           note                                               
+---  ----------  ----  -------  ----------------------------  ------------------------  -------------------------------------------------------------------------------------------------
+ 3   BM_BPF_3_1  352   padding  -0, -0, -0, -0 @w13,14,18,19  0, 0, 0, 0 @w13,14,18,19  same values: the sign of zero in the unused (bypassed) sections of a fourth-order slot (§3, §6.1)
+ 4   BM_BPF_4_1  392   padding  -0, -0, -0, -0 @w13,14,18,19  0, 0, 0, 0 @w13,14,18,19  same values: the sign of zero in the unused (bypassed) sections of a fourth-order slot (§3, §6.1)
+ 4   BM_BPF_4_5  412   padding  -0, -0, -0, -0 @w13,14,18,19  0, 0, 0, 0 @w13,14,18,19  same values: the sign of zero in the unused (bypassed) sections of a fourth-order slot (§3, §6.1)
+ 2   DGain_2_0   930   gain_db              1.2                         2.2                                                                                                              
+
+verdict:  1 value change; 3 text-only differences - same values, different bytes (BM_BPF_3_1, BM_BPF_4_1, BM_BPF_4_5); 2 differences ignored (timestamp).

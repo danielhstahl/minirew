@@ -11,6 +11,12 @@ presets under ``tests/fixtures/minidsp/``.
 delays, trims, LR4 bass management) applied to a template preset, with the refusals
 (:class:`~minirew.errors.SettingsPlanError`, :class:`~minirew.errors.HeadroomExceededError`)
 that keep a plan nobody can load from being written (``mini-yyl.4``).
+
+``minirew.minidsp.inspection`` is the everyday face of the reader: ``inspect_config`` (gains,
+delays, the PEQ slots and crossovers that are really in the signal path), ``diff_config``s - a
+delta by value, so the sign-of-zero padding of docs §3 is not reported as a change - and
+``validate_config`` (the schema and the device limits, with a name/addr/line per finding), which
+are ``minirew xml inspect|diff|validate`` (``mini-yyl.5``).
 """
 
 from __future__ import annotations
@@ -94,8 +100,30 @@ from .config_write import (
     validate_plan,
     write_plan,
 )
+from .inspection import (
+    DEFAULT_IGNORE,
+    ChannelInspection,
+    CrossoverRow,
+    DiffReport,
+    DiffRow,
+    Finding,
+    Ignore,
+    InspectionReport,
+    PeqRow,
+    Tally,
+    ValidationLimits,
+    ValidationReport,
+    diff_configs,
+    diff_files,
+    inspect_config,
+    inspect_file,
+    load_settings,
+    validate_config,
+    validate_file,
+)
 
 __all__ = [
+    "DEFAULT_IGNORE",
     "AddressMapError",
     "BiquadDesignError",
     "HexWordError",
@@ -106,6 +134,24 @@ __all__ = [
     "FAMILIES",
     "BassManagement",
     "Biquad",
+    "validate_file",
+    "validate_config",
+    "load_settings",
+    "inspect_file",
+    "inspect_config",
+    "diff_files",
+    "diff_configs",
+    "ValidationReport",
+    "ValidationLimits",
+    "Tally",
+    "PeqRow",
+    "InspectionReport",
+    "Ignore",
+    "Finding",
+    "DiffRow",
+    "DiffReport",
+    "CrossoverRow",
+    "ChannelInspection",
     "ChannelConfig",
     "CompressorParams",
     "CrossoverParams",

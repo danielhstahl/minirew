@@ -20,7 +20,7 @@ UV ?= uv
 
 .DEFAULT_GOAL := help
 .PHONY: help install sync lint lint-fix format type test quick cov floor bench bench-update \
-        smoke ci hooks fixtures fixtures-refresh fixtures-fetch addrmap spike clean help-ci
+        smoke ci hooks fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots clean help-ci
 
 help: ## show these targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -87,6 +87,9 @@ addrmap: ## regenerate data/minidsp_addr_map.json from the vendored Flex HT pres
 spike: ## re-derive every numeric claim in docs/minidsp-xml.md (float32, bypass, biquads)
 	$(PYTHON) scripts/dev/minidsp_spike.py --quiet
 
+snapshots: ## re-record the `xml inspect|diff|validate` tables under tests/golden/minidsp/
+	$(PYTHON) scripts/dev/minidsp_snapshots.py
+
 clean: ## remove caches, coverage output and run directories
 	rm -rf .pytest_cache .ruff_cache .coverage coverage.xml coverage.cobertura.xml \
 		smoke-report.json smoke.json runs dist build src/*.egg-info
@@ -100,5 +103,6 @@ help-ci: ## show which CI job runs which target
 	@echo "(guard)   -> make fixtures      (scripts/dev/fixtures.py: vendored reference data vs its manifest)"
 	@echo "(docs)    -> make addrmap       (scripts/dev/minidsp_addrmap.py: Flex HT word map -> data/)"
 	@echo "(docs)    -> make spike         (scripts/dev/minidsp_spike.py: the Flex HT XML proofs)"
+	@echo "(snap)    -> make snapshots     (scripts/dev/minidsp_snapshots.py: the xml CLI tables)"
 	@echo "ci        -> make ci            (scripts/ci/run_all.sh: ci.yml + benchmark.yml, through act-mcp)"
 	@echo "hooks     -> make hooks         (post-commit hook that runs make ci; docs/ci.md)"
