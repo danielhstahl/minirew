@@ -1,0 +1,269 @@
+"""The ADR 0004 evidence that can be recomputed is recomputed here (``mini-yyl.6``).
+
+The transport decision rests on one claim about a *foreign* implementation: that minidsp-rs'
+Flex HTx device definition and this repo's reverse-engineered Flex HT address map are the same map.
+That is not something to take on faith from a ticket comment, and it is not something to re-verify by
+eye next time somebody wonders - so both files are vendored (ours in ``tests/fixtures``, upstream's
+in ``data/upstream``, provenance in that directory's README) and this module does the arithmetic.
+
+It also pins the numbers the ADR quotes, so the document cannot drift from the data: an ADR that says
+"490 at identical addresses" while the files say 489 is the same kind of rot
+``tests/test_settings_budget.py`` exists to stop.
+
+The rule the 200 elements line up under, restated for the reader who arrives here first: the Flex
+HTx is the 16-wide member of the family and names an output's controls ``..._<n + 8>_...`` where the
+Flex HT names the same word ``..._<n>_...``.  ``DGain_1_0`` ↔ ``DGain_9_0``, ``Delay_1_0`` ↔
+``Delay_9_0``, ``COMP_1_0_ratio`` ↔ ``COMP_9_0_ratio``, ``Meter_Out_1`` ↔ ``Meter_Out_9``,
+``PEQ_1_1`` ↔ ``PEQ_9_1`` - all at word 136, 784, … , 816, 838 respectively.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from minirew import device
+
+REPO = Path(__file__).resolve().parents[1]
+FLEX_HT_PRESET = REPO / "tests" / "fixtures" / "minidsp" / "Flex HTx-settings-2.xml"
+UPSTREAM_MAP = REPO / "data" / "upstream" / "minidsp-rs-flexhtx-codegen-config.xml"
+UPSTREAM_README = REPO / "data" / "upstream" / "README.md"
+ADR = REPO / "docs" / "adr" / "0004-minidsp-transport.md"
+ADR_TEXT = ADR.read_text(encoding="utf-8")
+ADDR_MAP = REPO / "data" / "minidsp_addr_map.json"
+
+#: The families whose per-channel element carries the *output* index, and so shifts by 8 between
+#: the two products.  Anything not matched by this pattern has to match name-for-name.
+INDEXED = re.compile(r"^(?P<family>[A-Za-z]+(?:_[A-Za-z]+)?)_(?P<index>\d+)_(?P<tail>.+)$")
+SINGLE_INDEX = re.compile(r"^(?P<family>Meter_Out|Meter_Comp)_(?P<index>\d+)$")
+
+
+def named_elements(path: Path) -> dict[str, int]:
+    """``{element name: word address}`` for every ``<item>`` and ``<filter>`` of a settings file."""
+    found: dict[str, int] = {}
+    for element in ET.parse(path).getroot():
+        if element.tag in {"item", "filter"} and element.get("addr") is not None:
+            name = element.get("name")
+            assert name is not None and element.get("addr") is not None, path
+            assert name not in found, f"{name} appears twice in {path}"
+            found[name] = int(element.get("addr"))
+    return found
+
+
+def htx_name(name: str) -> str | None:
+    """What upstream's HTx map calls the word our Flex HT map calls ``name``.
+
+    Either the same name (for the eight-wide halves both products number 1..8 - bass management,
+    the output matrix, the input meters), or the same name with the output index written ``n + 8``.
+    """
+    indexed = INDEXED.match(name)
+    if indexed is not None:
+        index = int(indexed.group("index"))
+        if index > 8:  # the Flex HT only has eight outputs; nothing to shift
+            return None
+        return (
+            f"{indexed.group('family')}_{index + device.OUTPUT_INDEX_OFFSET}_"
+            f"{indexed.group('tail')}"
+        )
+    single = SINGLE_INDEX.match(name)
+    if single is not None and int(single.group("index")) <= 8:
+        return f"{single.group('family')}_{int(single.group('index')) + device.OUTPUT_INDEX_OFFSET}"
+    return None
+
+
+def _unshift(name: str) -> str:
+    """Our map's name for upstream's ``name``: the HTx index minus the +8, when it has one."""
+    indexed = INDEXED.match(name)
+    if indexed is not None and int(indexed.group("index")) > 8:
+        return (
+            f"{indexed.group('family')}_{int(indexed.group('index')) - device.OUTPUT_INDEX_OFFSET}_"
+            f"{indexed.group('tail')}"
+        )
+    single = SINGLE_INDEX.match(name)
+    if single is not None and int(single.group("index")) > 8:
+        return f"{single.group('family')}_{int(single.group('index')) - device.OUTPUT_INDEX_OFFSET}"
+    return name
+
+
+@pytest.fixture(scope="module")
+def ours() -> dict[str, int]:
+    return named_elements(FLEX_HT_PRESET)
+
+
+@pytest.fixture(scope="module")
+def upstream() -> dict[str, int]:
+    return named_elements(UPSTREAM_MAP)
+
+
+class TestTheTwoMapsAreOneMap:
+    def test_both_files_are_what_they_claim_to_be(self) -> None:
+        assert "<dspversion>113</dspversion>" in FLEX_HT_PRESET.read_text(encoding="utf-8")
+        upstream_text = UPSTREAM_MAP.read_text(encoding="utf-8")
+        assert "<dspversion>115</dspversion>" in upstream_text, "that is the HTx's version"
+        assert re.search(r'<setting version="[\d.]+" defn="2\.0"', upstream_text)
+
+    def test_every_element_of_the_flex_ht_preset_is_accounted_for(
+        self, ours: dict[str, int], upstream: dict[str, int]
+    ) -> None:
+        exact = sorted(name for name, addr in ours.items() if upstream.get(name) == addr)
+        shifted = sorted(
+            name
+            for name, addr in ours.items()
+            if upstream.get(name) != addr and upstream.get(htx_name(name) or "") == addr
+        )
+        unexplained = sorted(
+            name
+            for name, addr in ours.items()
+            if upstream.get(name) != addr and upstream.get(htx_name(name) or "") != addr
+        )
+        assert unexplained == [], f"elements that match neither rule: {unexplained[:10]}"
+        assert len(exact) == 490, "the ADR quotes this number"
+        assert len(shifted) == 200, "the ADR quotes this number"
+        assert len(exact) + len(shifted) == len(ours) == 690
+
+    def test_the_shift_only_ever_applies_to_the_eight_output_side_families(
+        self, ours: dict[str, int], upstream: dict[str, int]
+    ) -> None:
+        shifted = {name for name, addr in ours.items() if upstream.get(name) != addr}
+        families = {re.sub(r"\d+", "#", name) for name in shifted}
+        assert families == {
+            "BPF_#_#",
+            "COMP_#_#_atime",
+            "COMP_#_#_gain",
+            "COMP_#_#_knee",
+            "COMP_#_#_ratio",
+            "COMP_#_#_rtime",
+            "COMP_#_#_status",
+            "COMP_#_#_threshold",
+            "DGain_#_#",
+            "DGain_#_#_status",
+            "Delay_#_#",
+            "Meter_Comp_#",
+            "Meter_Out_#",
+            "PEQ_#_#",
+            "polarity_out_#_#",
+        }, "a new family shifting is a new fact about the device, not a test to widen"
+
+    def test_the_shared_half_is_the_bass_management_and_the_mixer(
+        self, ours: dict[str, int], upstream: dict[str, int]
+    ) -> None:
+        """The parts the writer relies on most are the parts named identically, at the same words."""
+        for prefix in ("BM_DGain_", "BM_Mixer_", "Out_Mixer_", "Meter_D_In_", "BM_BPF_"):
+            names = [name for name in ours if name.startswith(prefix)]
+            assert names, prefix
+            assert all(upstream.get(name) == ours[name] for name in names), prefix
+
+    def test_upstream_has_one_region_the_flex_ht_preset_does_not(
+        self, ours: dict[str, int], upstream: dict[str, int]
+    ) -> None:
+        """The input PEQ bank, which starts where our preset's whole word space ends (E7)."""
+        word_space = json.loads(ADDR_MAP.read_text(encoding="utf-8"))["word_space"]
+        assert word_space["first_addr"] == 0 and word_space["words"] == 1_656
+        input_peqs = {
+            name: addr
+            for name, addr in upstream.items()
+            if name.startswith("PEQ_") and addr >= word_space["words"]
+        }
+        assert len(input_peqs) == 80, "eight input banks of ten slots, and nothing else outside"
+        assert min(input_peqs.values()) == word_space["words"]
+        assert not any(addr < word_space["words"] for addr in input_peqs.values())
+
+    def test_the_upstream_map_holds_nothing_else_that_our_preset_lacks(
+        self, ours: dict[str, int], upstream: dict[str, int]
+    ) -> None:
+        """Read backwards: every HTx name is a name we have, or the same thing minus the +8."""
+        extra = [name for name in upstream if name not in ours]
+        assert extra, "upstream's map is wider than ours - that is the point"
+        unexplained = [name for name in extra if _unshift(name) not in ours]
+        assert unexplained == []
+
+    def test_the_one_name_that_means_two_things_is_the_peq_prefix(
+        self, ours: dict[str, int], upstream: dict[str, int]
+    ) -> None:
+        """The hazard, named: ``PEQ_<n>_<m>`` is the *input* bank upstream and the *output* bank us.
+
+        Upstream's HTx map carries both, so the collision is visible in one file: ``PEQ_1_1`` is
+        word 1656 (input 1) and ``PEQ_9_1`` is word 838 (output 1).  Our preset has one PEQ bank,
+        at 838..1636, and no region at or above 1656 at all - which is why ``minirew.device`` builds
+        payloads from the preset it wrote and never from a name pattern, and why the input side is
+        off limits (ADR 0004 Decision 4).
+        """
+        assert ours["PEQ_1_1"] == 838
+        assert upstream["PEQ_9_1"] == 838
+        assert upstream["PEQ_1_1"] == 1_656
+        assert min(ours.values()) == 0 and max(ours.values()) < 1_656
+
+
+class TestTheVendoringIsHonest:
+    def test_the_recorded_hash_matches_the_file(self) -> None:
+        recorded = re.search(
+            r"sha256.*?`([0-9a-f]{64})`", UPSTREAM_README.read_text(encoding="utf-8")
+        )
+        assert recorded, "data/upstream/README.md must record the sha256"
+        digest = hashlib.sha256(UPSTREAM_MAP.read_bytes()).hexdigest()
+        assert digest == recorded.group(1)
+
+    def test_the_provenance_names_the_project_commit_and_licence(self) -> None:
+        text = UPSTREAM_README.read_text(encoding="utf-8")
+        for needle in (
+            "mrene/minidsp-rs",
+            "Apache-2.0",
+            "8e987f9d16c580482eda1b52692b3238c18d7ab8",
+        ):
+            assert needle in text, needle
+
+
+class TestTheAdrQuotesThisData:
+    """The document and the arithmetic cannot disagree, because the document is checked here."""
+
+    def test_the_adr_exists_and_names_the_ticket(self) -> None:
+        assert "mini-yyl.6" in ADR_TEXT
+        assert "0002-minidsp-transport.md" in ADR_TEXT, "the naming note explains the number"
+
+    def test_the_adr_quotes_the_map_comparison_numbers(self) -> None:
+        for needle in ("490", "200", "690"):
+            assert needle in ADR_TEXT, f"ADR 0004 no longer states the {needle}"
+        assert "PEQ_9_1" in ADR_TEXT and "838" in ADR_TEXT
+
+    def test_the_adr_carries_the_identity_pairs_and_the_limits(self) -> None:
+        assert "31 / 113" in ADR_TEXT and "32 / 115" in ADR_TEXT
+        assert "--force-kind flexhtx" in ADR_TEXT
+        for limit in ("source", "input PEQ", "meter"):
+            assert limit in ADR_TEXT
+
+    def test_the_adr_has_the_permission_and_upgrade_sections(self) -> None:
+        for heading in ("Decision 5", "Decision 6", "udev", "plugdev", "WRITES_ENABLED"):
+            assert heading in ADR_TEXT, heading
+
+    def test_the_adr_carries_the_three_options_and_the_gate(self) -> None:
+        for needle in (
+            "minidsp-rs daemon",
+            "USB HID",
+            "XML-only",
+            "The gate",
+            "volatile",
+        ):
+            assert needle in ADR_TEXT, needle
+
+    def test_the_identity_constants_are_the_adrs(self) -> None:
+        assert (device.FLEX_HT_HW_ID, device.FLEX_HT_DSP_VERSION) == (31, 113)
+        assert (device.FLEX_HTX_HW_ID, device.FLEX_HTX_DSP_VERSION) == (32, 115)
+        assert device.OUTPUT_INDEX_OFFSET == 8
+
+    def test_the_write_gate_is_shut(self) -> None:
+        assert device.WRITES_ENABLED is False
+        assert "0004-minidsp-transport.md" in device.WRITE_GATE_REASON
+
+
+def test_the_addr_map_and_the_fixture_agree_on_the_word_space() -> None:
+    """The map JSON this repo generates is about the same file the comparison uses."""
+    manifest: dict[str, Any] = json.loads(ADDR_MAP.read_text(encoding="utf-8"))
+    assert manifest["device"]["dspversion"] == "113"
+    assert manifest["device"]["settings_defn"] == "2.0"
+    assert manifest["word_space"]["elements"] == 690

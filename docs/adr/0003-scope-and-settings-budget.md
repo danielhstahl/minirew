@@ -48,9 +48,9 @@ commit the user-facing surface is:
 | --- | --- | --- |
 | config-file keys (`AppConfig`, leaf keys incl. the per-speaker fields) | **77** | `tests/test_settings_budget.py` |
 | rig-document keys (`Rig`'s own fields; `[[positions]]`/`[[channels]]` count once each) | **29** | same |
-| `minirew` subcommands | **22** | same (`build_parser()`) |
-| long CLI flags, summed over subcommands | **249** | same (see the `mini-lu3.8` and `mini-lu3.9` amendments under Decision 3) |
-| `MINIREW_*` environment variables | **10** | same (grep of `src/`) |
+| `minirew` subcommands | **23** | same (`build_parser()`) |
+| long CLI flags, summed over subcommands | **254** | same (see the `mini-lu3.8`, `mini-lu3.9` and `mini-yyl.6` amendments under Decision 3) |
+| `MINIREW_*` environment variables | **11** | same (grep of `src/`) |
 | controls in the web console's static shell (`<input>` + `<select>`) | **35** | same |
 
 Those numbers are a ratchet, not a quota: being under them is not a reason to spend them.
@@ -223,6 +223,46 @@ folder is skipped with a stated reason. That is the ratchet working: four flags,
 already has the measurement. What an import cannot do is the last step - *verify by
 re-measuring* - because an exported response has no SPL reading and no impulse response, which is
 why the plan it produces says so in its own notes instead of leaving the gap to be discovered.
+
+### Amendment (`mini-yyl.6`) - one command for the control path, and one variable to point it
+
+[ADR 0004](0004-minidsp-transport.md) answered the transport question. Its answer - the preset file
+stays the contract, the minidsp-rs daemon is the transport, live writes stay behind a gate - needs
+exactly two things in the user-facing surface, and the ticket's own acceptance criterion names one
+of them:
+
+| new surface | why no lower surface could carry it |
+| --- | --- |
+| `minirew device probe` / `minirew device push` (one command, `device`) | "what is attached, and what can it be driven as" is not derivable from anything minirew already knows - the answer lives in the daemon - and the answer decides whether a session is finishable at all. A rig key or config key could not carry it because it is a *question*, not a setting; a web-UI control is the last place a hardware diagnostic belongs. The alternative was "document the upstream CLI and write nothing", which is the fallback the ADR keeps alive by printing those very commands from `push --dry-run` |
+| `$MINIREW_MINIDSP_URL` (one environment variable) | where the daemon lives is a property of the machine, not of the invocation or the rig: the packaged daemon owns `/tmp/minidsp.sock`, a container or a second box does not. Lower surfaces fail on the evidence: a rig key would put a host in a rig document that is otherwise all acoustics, and a config key would be one more key in a file that is copied between machines. A default carries the common case - the socket if it exists, otherwise loopback - so most operators set nothing |
+
+**What it costs.** `src/minirew/device.py` (client, identity classification, payload builder, the
+write gate), two error types, two subcommands in `cli.py`, a fake daemon and three test modules
+(`tests/test_device_transport.py`, `tests/test_device_payload.py`,
+`tests/test_minidsp_transport_evidence.py`), a vendored upstream map in `data/upstream/`, and a
+section here and in [docs/cli.md](../docs/cli.md).
+
+**What it defaults or replaces.** Zero config keys, zero rig keys and zero web controls. The counted
+flag total moves **249 → 254** and every one of those five is an inherited global
+(`--json`, `--remote`, `--token`, `--timeout`, `--help`) that the ratchet charges each top-level
+command for; the command's own flags (`--url`, `--device-index`, `--dry-run`, `--apply`, `--out`,
+`--template`, `--plan`) live on `device probe`/`device push`, where `xml write`'s `--template` and
+`--plan` have always lived - so the counting level does not see them and neither does a user who
+types `minirew device --help`. `--dry-run` is not a new idea either: `xml write --dry-run` already
+means "check and report, write nothing", and `device push` keeps that meaning.
+
+**What it deliberately did not buy.** A verb that touches the box. `--apply` exists in the parser and
+refuses with exit 2, because a flag that is honest about being gated is a decision and a hidden
+switch that works is not. Writing to the device is therefore *open* work with a decision
+(`docs/parity.md`'s row for it stays `open`), not a new non-goal - and Decision 2's rows are
+unchanged, including the one that refuses a second device model: `device probe` says
+`not_a_flex_ht` and stops rather than planning for hardware this repo has no evidence for.
+
+**Which step of Decision 1's sentence needs it.** The last one, *"and verify it by
+re-measuring"* - the clause `minirew verify` currently covers by asking the operator to promise the
+preset went in (`--preset-loaded`). Until a push is enabled that promise is still the only
+mechanism, which is exactly what the amendment is spending one command on: the path that will make
+it unnecessary.
 
 
 ## Decision 4 — the shipped defaults, and where each one comes from

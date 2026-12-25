@@ -66,6 +66,7 @@ Exit codes are the contract a shell loop branches on:
 | `rig show/save/validate` | show, write or validate a rig definition | no |
 | `config show/save` | the resolved configuration | no |
 | `xml write/inspect/diff/validate` | the Flex HT preset codec (§ [docs/minidsp-xml.md](minidsp-xml.md)) | no - it is a file tool |
+| `device probe/push` | the box itself, through the minidsp-rs daemon: what is attached and what a plan would send (nothing is written; § [below](#talking-to-the-box)) | no - it talks to USB, not to the control API |
 | `optimize` | a session in, a plan out: `plan.json`, report, REW text, preset - or a folder of REW exports with `--from-rew DIR` (§ [importing a REW measurement](#importing-a-rew-measurement)) | yes (`--remote-session ID`) |
 | `report` | re-render a stored plan, `--check` a directory of artefacts | yes (`--list`, `--plan-id`) |
 | `verify` | the closed loop: apply the plan, re-measure, score it, refine until the gains plateau (§ below) | yes (`--plan-id`, `--session`) - and locally without `--remote` |
@@ -401,6 +402,114 @@ a different decision, an empty pass list, a foreign schema - fails the check.
 stored plan (see [docs/api.md](api.md)); `--verify-id` asks for a particular verification, and
 `--strict` makes a channel the plan never fitted (no-fit) fail the exit code. The remote half
 scores a plan the server has; the local half is the loop.
+
+## Talking to the box {#talking-to-the-box}
+
+Until today the deliverable was a file: `minirew xml write` produced a preset and the desktop app
+loaded it. `minirew device` is the beginning of the other half - the part where a remote session
+finishes by itself - taken exactly as far as
+[ADR 0004](adr/0004-minidsp-transport.md) says it can go: **look, and review; do not write.**
+
+It talks to [minidsp-rs' daemon](https://minidsp-rs.pages.dev/), not to USB, because the daemon owns
+the frame format, the device dialect and the byte order, and it is on the box already if you
+installed the `.deb`. The socket is the whole security boundary of that daemon (it has no
+authentication), so the default is the unix socket `/tmp/minidsp.sock` if it exists, else
+`http://127.0.0.1:5380`; `--url` or `$MINIREW_MINIDSP_URL` override either, and a `tcp://` address
+- the raw-HID frame forwarder - is refused rather than tried. The adapter keeps no connection open
+between calls, so a daemon restart is not an event to handle. `--timeout` on these two commands is
+the *daemon* timeout and defaults to 3 s, not the 120 s `--remote` client uses.
+
+```console
+$ minirew device probe
+minidsp-rs daemon  unix:///tmp/minidsp.sock
+live writes        disabled (ADR 0004 gate)
+
+[0] Generic at usb:3-1%3A1.3?vid=2752&pid=004b
+     hw_id 31, dsp_version 113, serial 901173  ->  flex_ht_needs_force_kind
+     - upstream's probe table maps (31, 113) to Generic, which can change master gain, mute and
+       the active preset but nothing else: PEQ, delay and trim writes need the daemon started with
+       --force-kind flexhtx
+     - the two maps agree element for element (490 names at identical word addresses, 200 more
+       under the output index +8 rule), which is what makes that force defensible - see ADR 0004
+     - source selection reports NotInstalled and cannot be changed, so an input-source control has
+       no transport here (mini-pep.7 stays preset-only until upstream has a flexht definition)
+     - the input PEQ bank is not writable - upstream puts it at words 1656..2055, outside a Flex HT
+       preset's whole word space (0..1656) - so a payload carries outputs only, never inputs
+     - level meters come back only when the device is recognised; a Generic Flex HT reports none,
+       and minirew does not read levels at all rather than reporting silence as zero
+```
+
+Five notes, and they are the ticket's findings in the order the argument runs: the identity gap,
+why closing it is defensible, and the three things that still do not work afterwards (ADR 0004
+Decision 4). `--json` gives the same as data, with `verdict` as one of `flex_ht_needs_force_kind`,
+`flex_ht_forced`, `flex_htx`, `other`, and exit codes `0` found / `1` not reachable or nothing
+usable.
+
+That verdict is the useful part. miniDSP's Flex HT - the box every fixture in this repo came from,
+`<dspversion>113</dspversion>` - is **not** in minidsp-rs' device matrix: it probes as `Generic`,
+which can change master gain, mute and the active preset and nothing else. Driving its PEQs, delays
+and trims needs `--force-kind flexhtx`, and that in turn is only defensible because the Flex HTx
+memory map and this repo's reverse-engineered Flex HT map turned out to be the same map for all 690
+named elements of a real preset (490 at the same name and word address, 200 more under one
+index-offset rule). `tests/test_minidsp_transport_evidence.py` recomputes that sentence from the
+two files, so it stays true.
+
+`device push` is the reviewable half of a write: the same `--template`/`--plan` pair `xml write`
+takes, run through the same clamps and refusals, rendered as the `POST /devices/{i}/config` bodies
+that would carry it - plus the upstream `minidsp` commands that express the same intent, for anyone
+who would rather run those:
+
+```console
+$ minirew device push --template "tests/fixtures/minidsp/Flex HTx-settings-2.xml" \
+      --plan tests/golden/minidsp/plan.toml
+minidsp-rs daemon  http://127.0.0.1:5380
+would POST         8 body(s) to /devices/0/config
+live writes        disabled (ADR 0004 gate)
+
+output 1 (index 0): gain +0.4 dB, delay 12 ms (576 samples), PEQ 2 applied, 8 parked, 10 slots owned
+    slot 0: bypass=false b0=0.98531431 b1=-1.95252514 b2=0.967628479 a1=1.95252514 a2=-0.952942789
+    slot 1: bypass=false b0=1.00069714 b1=-1.87193644 b2=0.878900826 a1=1.87193644 a2=-0.879597902
+    slot 2: bypass=True
+    … 8 more parked slots
+output 2 (index 1): gain +2.2 dB, delay 12.29 ms (590 samples)
+output 3 (index 2): gain +0 dB
+output 4 (index 3): gain -2.2 dB, delay 11.35 ms (545 samples)
+…
+  wrote  PEQ_1_1: PK 158 Hz Q 0.7 -8.5 dB applied
+  wrote  PEQ_1_2: PK 690 Hz Q 0.7 +0.1 dB applied
+  wrote  DGain_2_0: output trim 2.2 dB
+
+the same intent with the upstream CLI (ADR 0004 Decision 6, step 1):
+    minidsp --url http://127.0.0.1:5380 --force-kind flexhtx output 0 peq all import peq/<channel>.rew.txt
+    minidsp --url http://127.0.0.1:5380 --force-kind flexhtx output 0 gain 0.4
+    minidsp --url http://127.0.0.1:5380 --force-kind flexhtx output 0 delay 12
+    minidsp --url http://127.0.0.1:5380 --force-kind flexhtx output 1 gain 2.2
+    minidsp --url http://127.0.0.1:5380 --force-kind flexhtx output 1 delay 12.29
+    …
+```
+
+Two decisions are visible in that output and both are deliberate. **The coefficients are the
+preset's**: the five numbers a slot sends are the five words `xml write` would have put in its
+`<hex>` element, so the wire cannot disagree with the file (a test writes both and compares them),
+and a plan that `xml write` would refuse never becomes a payload at all. **A PEQ block is owned
+whole**: two filters means ten slots, eight of them parked, because a three-filter plan that sent
+three filters would leave whatever the box was already holding in slots 4..10 sounding like the
+plan.
+
+And nothing is sent. `--apply` exits `2` with a pointer to the ADR: a write is the one act in this
+pipeline that can be heard, the device cannot be read back to confirm one, and four questions
+(whether a write survives a power cycle, where the words really land, the output index on the wire,
+the JSON spelling of a delay) need a real Flex HT in front of somebody. The gate is one constant,
+`WRITES_ENABLED` in `src/minirew/device.py`, and the checklist that would justify flipping it is at
+the end of that ADR. A plan that also asks for bass management or a crossover says so too - those
+live on the input side of the matrix, which a forced HTx definition must not write - and would be
+refused as a partial write even after the gate opens.
+
+The same intent, with no minirew involvement at all, is documented in the ADR and printed by
+`--dry-run`: `minidsp output N peq all import peq/<channel>.rew.txt` for the filters (minirew's
+REW text export is that format, `Output: N` header and all), `minidsp output N gain -- -2.2` and
+`minidsp output N delay 11.35` for the rest. Who may run those - the udev rule, the group, why the
+daemon stays on loopback - is ADR 0004 Decision 5, and the service install is `mini-pep.5`.
 
 ## Errors
 

@@ -790,3 +790,26 @@ operator's own `[optimizer]` ranges via the same
 | the +1 dB commit reads as one value change plus three text-only ones, and the padding alone is not a change | `TestDiff.test_the_real_difference_is_the_one_db_bump_on_the_right`, `test_the_three_moved_filter_slots_are_reported_as_text_only`, `test_padding_alone_is_not_a_change_but_strict_says_so` |
 | an `adv` slot publishes the freq/Q/gain of its coefficients, not its metadata (§6.3) | `TestInspect.test_the_live_peq_slots_are_the_mso_imports` |
 | every finding carries name/addr/line, and a file that is not the format is a finding with a line in it, not a traceback | `TestValidate.test_a_broken_value_is_one_error_with_a_pointer`, `test_a_file_that_is_not_the_format_fails_with_a_line` |
+
+---
+
+## 16. Getting the preset into the box
+
+Everything above is about the **file**. The file is the contract, and that is a decision on record:
+[ADR 0004](adr/0004-minidsp-transport.md) is the control-path decision - *why* the preset stays the
+deliverable, why the transport is the minidsp-rs daemon rather than a driver of our own, what the
+Flex HT's absence from upstream's device matrix means, the udev/permission story, and the checklist
+that has to be run on hardware before a live write is allowed at all.
+
+Two things in this document are worth carrying across that boundary, because `minirew device push`
+depends on them:
+
+* the **stored coefficient order of §6.2** (`[b0, b1, b2, −a1, −a2]`, the same five numbers REW and
+  MSO export) is also the order and sign the daemon's `coeff {b0,b1,b2,a1,a2}` object takes, so a
+  payload's coefficients are the preset's `<hex>` words verbatim - checked by a test that writes
+  both and compares them; and
+* the **inverted `<bypass>` polarity of §7** means the preset's `bypass=0` is the daemon's
+  `bypass: false`, i.e. an even number of negations across two formats that each look obvious.
+
+Commands: `minirew device probe` and `minirew device push --dry-run`
+(§ [docs/cli.md](cli.md#talking-to-the-box)). `--apply` refuses, by design.

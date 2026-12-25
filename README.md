@@ -96,7 +96,7 @@ carry it (better default → rig key → config key → flag → API field → U
 
 [`docs/adr/0003-scope-and-settings-budget.md`](docs/adr/0003-scope-and-settings-budget.md) is the
 full decision: the one-sentence scope, the non-goals table, the settings rule with its current
-budget (**77 config keys, 29 rig keys, 22 commands, 249 flags, 10 environment variables,
+budget (**77 config keys, 29 rig keys, 23 commands, 254 flags, 11 environment variables,
 35 web-console controls**), **the defaults table** with where each number comes from in the recorded
 reference rig, the four places our default deliberately differs from that rig, and the power-user
 escape hatch (profile JSON, plan TOML, config file, API - no new knobs). The numbers and the
@@ -179,6 +179,7 @@ The reference for every command, its flags, its `--json` shape and its exit code
 | `devices`, `measure`, `summary`, `trims`, `delays`, `merge`, `identify`, `smoke`, `rig`, `config`, `version` | implemented |
 | `xml write` | implemented: a template preset + a TOML plan in, a complete Flex HT preset out (§ [docs/minidsp-xml.md §14](docs/minidsp-xml.md)) |
 | `xml inspect`, `xml diff`, `xml validate` | implemented: read a preset as a table, diff two of them, check one against the format and the device limits (§ [docs/minidsp-xml.md §15](docs/minidsp-xml.md)) |
+| `device probe`, `device push` | implemented for the parts that are safe without hardware: classify what the minidsp-rs daemon has attached, and render a plan as the daemon payloads it would receive. **Nothing is written to the box** - `--apply` refuses until ADR 0004's hardware checklist is run (§ [docs/cli.md § talking to the box](docs/cli.md#talking-to-the-box)) |
 | `optimize` | implemented: a measurement session in, `plan.json` + `report.md`/`report.html` + REW PEQ text + (with `--template`) the Flex HT preset out, headless; `--from-rew DIR` plans a folder of **REW-exported measurements** instead (PEQ only - an export has no SPL reading and no impulse response); `make optimize-check` runs it end to end (§ [docs/optimizer-report.md](docs/optimizer-report.md), [docs/cli.md § importing a REW measurement](docs/cli.md#importing-a-rew-measurement)) |
 | `report` | implemented: re-render a stored plan's report (`--plan`), or validate a directory of artefacts with `--check DIR` and a non-zero exit (§ [docs/optimizer-report.md](docs/optimizer-report.md) §6) |
 | `serve` | implemented: the REST + SSE control API over the run store - start a session, watch it, download it, plan it (§ [docs/api.md](docs/api.md)) |
@@ -401,6 +402,33 @@ same ones `minirew xml write` writes into the device's unsigned, whole-sample de
 the recorded rig's delays are reproduced to 0.1 ms by the tests
 ([docs/delay-alignment.md](docs/delay-alignment.md)).
 
+### Getting the preset into the box
+
+The deliverable is the file, and that is a decision rather than a gap:
+[ADR 0004](docs/adr/0004-minidsp-transport.md) is the control-path decision - the preset stays the
+contract, the minidsp-rs daemon (not raw USB HID) is the transport if there is one, and a live write
+is the only act in the pipeline that can be heard, so it is gated.
+
+What landed with the decision is the half that needs no hardware:
+
+```console
+$ minirew device probe                     # what is attached, and what it can be driven as
+$ minirew device push --template A.xml --plan plan.toml --dry-run
+```
+
+`probe` matters because the Flex HT every fixture here came from - `hw_id 31`, `dsp_version 113` -
+is **not** in minidsp-rs' device matrix: it probes as `Generic`, which can change master gain, mute
+and the active preset and nothing else. Driving its PEQs and delays means `--force-kind flexhtx`,
+and `probe` is the command that tells you that, plus the three things that then do not work. That
+forcing is only defensible because upstream's Flex HTx map and this repo's reverse-engineered map
+proved to be the same map for all 690 elements of a real preset - a comparison kept honest by
+`tests/test_minidsp_transport_evidence.py` against the vendored upstream file in `data/upstream/`.
+`push --dry-run` then prints the exact `POST /devices/{i}/config` bodies (the same five coefficients
+the preset's `<hex>` words hold, every PEQ slot owned so no stale filter survives) and the
+`minidsp output N peq all import …` commands that say the same thing without minirew. `--apply`
+exists and refuses; the gate is `WRITES_ENABLED` in `src/minirew/device.py`, and the checklist for
+lifting it is the last section of ADR 0004.
+
 ## Layout
 
 | path | what it holds |
@@ -423,6 +451,7 @@ the recorded rig's delays are reproduced to 0.1 ms by the tests
 | `src/minirew/minidsp/biquads.py` | the biquad + float32 coefficient codec behind a `<filter>` slot: RBJ peaking, Linkwitz-Riley/Butterworth LPF+HPF of order 2 and 4, the dec/hex text both ways, and the inverses back to (freq, Q, gain) |
 | `src/minirew/minidsp/config_write.py` | the writer: a plan (TOML: per-output trim, delay, PEQ list, crossover) applied to a template preset, with the clamps, the refusals and the loadable check behind `minirew xml write` |
 | `src/minirew/minidsp/inspection.py` | the reader's three everyday faces: `inspect` (gains, delays, live PEQs, crossovers), `diff` (per-output delta by value, not bytes) and `validate` (schema + device limits with a name/addr/line per finding) |
+| `src/minirew/device.py` | the live control path (ADR 0004): a client for the minidsp-rs daemon over HTTP or its unix socket, the Flex HT / Flex HTx identity verdict upstream does not have, the payload builder behind `minirew device probe\|push`, and the `WRITES_ENABLED` gate that keeps a live write off the table |
 | `src/minirew/logging.py` | process logging: one handler, level from CLI/env, `text` or one-JSON-object-per-line |
 | `src/minirew/cli.py` | the `minirew` console script, including the `serve` stub and `xml write|inspect|diff|validate` |
 | `src/minirew/remote.py` | the CLI's side of `--remote`: one small HTTP client (bearer header, SSE follow, verified artefact downloads) so every remote command is the command it mirrors, and no client needs FastAPI |
@@ -452,6 +481,7 @@ the recorded rig's delays are reproduced to 0.1 ms by the tests
 | `docs/parity.md` | the REW/MSO parity matrix - every capability graded `implemented` / `partial` / `deliberately not` / `open`, each row linked to its ticket - and the migration guide keyed to the reference repo's own folders, including re-creating its calibrated preset from scratch |
 | `docs/adr/` | architecture decision records; 0001 records how the Flex HT XML was interpreted, 0002 how a plan becomes a preset (clamps, refusals, timestamps), 0003 the scope boundaries, the non-goals list and the settings budget (enforced by `tests/test_settings_budget.py`) |
 | `data/minidsp_addr_map.json` | the generated Flex HT word map: 29 name families, address formulas, units, write policies and the evidence line for each |
+| `data/upstream/` | vendored third-party reference data, with provenance: minidsp-rs' Flex HTx device map, the second witness on the address map (§ [ADR 0004](docs/adr/0004-minidsp-transport.md)) |
 | `benchmarks/baseline.json` | the committed benchmark baseline (ns/op per case) that the benchmark job gates on |
 | `Makefile` | `lint` / `test` / `cov` / `bench` / `floor` / `ci` / `hooks`, one line each around `scripts/ci/` |
 

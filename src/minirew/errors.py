@@ -73,6 +73,28 @@ class PlanningError(MinirewError):
     """A measurement/identification plan cannot be built (bad rig, ...)."""
 
 
+class DeviceError(MinirewError):
+    """Something on the live control path to the box went wrong (:mod:`minirew.device`)."""
+
+
+class DeviceTransportError(DeviceError):
+    """The minidsp-rs daemon could not be reached, or answered something unexpected.
+
+    Always names the URL that was tried, because the three real causes are "not running", "a
+    different socket than the one I asked for" and "bound where I may not reach it" - and the
+    fourth, a ``tcp://`` address, is refused on purpose (ADR 0004 Decision 2 and Decision 5).
+    """
+
+
+class DeviceWriteGated(DeviceError):
+    """A live write was asked for and refused: see ``WRITES_ENABLED`` in :mod:`minirew.device`.
+
+    Not a transport failure. The gate is a decision - the checklist at the end of
+    ``docs/adr/0004-minidsp-transport.md`` has not been run on a real Flex HT - and the message
+    says what would lift it.
+    """
+
+
 class TargetCurveError(MinirewError):
     """A target curve could not be read, built, shaped or round-tripped.
 

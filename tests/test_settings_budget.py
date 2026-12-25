@@ -55,9 +55,9 @@ UI_INDEX = REPO / "src" / "minirew" / "server" / "static" / "index.html"
 #: scope sentence needs it) written into the ADR in the same commit.
 MAX_CONFIG_KEYS = 77
 MAX_RIG_KEYS = 29
-MAX_CLI_COMMANDS = 22
-MAX_CLI_FLAGS = 249
-MAX_ENV_VARS = 10
+MAX_CLI_COMMANDS = 23
+MAX_CLI_FLAGS = 254
+MAX_ENV_VARS = 11
 MAX_UI_CONTROLS = 35
 
 RULE = (

@@ -27,6 +27,12 @@ Five families of subcommands live here:
   table between two of them (exit ``1`` when a value moved), and ``validate`` runs the schema
   and device-limit checks with a non-zero exit and a line/addr pointer per finding
   (``minirew.minidsp.inspection``);
+* ``device``, the live control path (``minirew.device``, ``mini-yyl.6`` / ADR 0004): ``probe``
+  classifies what the minidsp-rs daemon has attached - a Flex HT is ``Generic`` upstream and needs
+  ``--force-kind flexhtx``, which is worth knowing before a session is planned around it - and
+  ``push`` renders a write plan as the ``POST /devices/{i}/config`` bodies that would carry it.
+  Nothing is written: ``--apply`` refuses until the hardware checklist of ADR 0004 has been run,
+  so a live write is a decision with a name, not a flag a user can reach by mistake;
 * ``optimize`` and ``report``, the optimiser's output (``minirew.report``, ``mini-lu3.6``):
   ``optimize`` turns a measurement session into ``plan.json`` plus the markdown/HTML report,
   the REW PEQ text and - given a template preset - the Flex HT XML, fully headless;
@@ -55,6 +61,14 @@ from . import __version__
 from .audio_io import get_backend
 from .config import AppConfig, load_config
 from .delay import ARRIVAL_MODES, MeasuredIR, SubMerge, distance_from_positions, extract_delays
+from .device import (
+    DEFAULT_DAEMON_SOCKET,
+    ENV_DAEMON_URL,
+    DaemonClient,
+    apply_push,
+    probe,
+    push_for_command,
+)
 from .errors import ConfigError, MinirewError
 from .fake import fake_backend_for
 from .hardware_smoke import run_smoke
@@ -1023,6 +1037,47 @@ def cmd_xml_validate(args: argparse.Namespace) -> int:
         report.text(strict=args.strict),
         report.exit_code(strict=args.strict),
     )
+
+
+def cmd_device_probe(args: argparse.Namespace) -> int:
+    """``minirew device probe``: what is on the minidsp-rs daemon, and what it can be driven as.
+
+    A read, always: one ``GET /devices`` and nothing else (ADR 0004 Decision 3).  The value it adds
+    over ``minidsp probe`` is the verdict - a Flex HT (``hw_id`` 31, ``dsp_version`` 113) is
+    ``Generic`` to upstream, and saying so with the ``--force-kind`` remedy and its three limits is
+    the difference between a working session and an afternoon of wondering why nothing changed.
+    Exits ``1`` when the daemon is unreachable or holds no Flex-HT-family box, so a script can branch
+    on it.
+    """
+    report = probe(DaemonClient.connect(args.url))
+    return _emit_as(
+        report.to_mapping(), args.json, report.text(), 0 if report.ok else RESULT_FAILED_EXIT
+    )
+
+
+def cmd_device_push(args: argparse.Namespace) -> int:
+    """``minirew device push``: a write plan as the daemon would receive it - and no further.
+
+    The plan goes through the same :func:`~minirew.minidsp.config_write.apply_plan` that
+    ``minirew xml write`` uses, so every ADR 0002 refusal (the head-room budget, the slot count, the
+    frequency/Q/gain ranges) is paid here too: a live push is the preset in another encoding, never a
+    plan that skipped its checks.  ``--dry-run`` is the default and ``--apply`` refuses with exit 2
+    until the hardware checklist of ADR 0004 has been run, because a write is the one act in this
+    pipeline that can be heard.
+    """
+    config = load_config(args.config) if getattr(args, "config", None) else AppConfig()
+    push = push_for_command(
+        template=args.template,
+        plan=args.plan,
+        config=config,
+        daemon_url=args.url,
+        device_index=args.device_index,
+    )
+    if args.apply:
+        apply_push(DaemonClient.connect(args.url), push)
+    if args.out:
+        Path(args.out).write_text(dumps(push.as_mapping(), indent=2) + "\n", encoding="utf-8")
+    return _emit(push.as_mapping(), args.json, push.text())
 
 
 # ---------------------------------------------------------------------------------
@@ -2510,6 +2565,70 @@ def build_parser() -> argparse.ArgumentParser:
         help="warnings (a status word outside the observed set, a non-zero meter, ...) fail too",
     )
     v.set_defaults(func=cmd_xml_validate)
+
+    # --- device: the live control path (mini-yyl.6, ADR 0004) --------------------
+    p = sub.add_parser(
+        "device",
+        help="the box itself, through the minidsp-rs daemon: probe it, review a push (no writes yet)",
+    )
+    device_sub = p.add_subparsers(dest="device_command", required=True)
+    device_probe = device_sub.add_parser(
+        "probe",
+        help="ask the minidsp-rs daemon what is attached and say what each box can be driven as",
+    )
+    device_probe.add_argument(
+        "--url",
+        help="the daemon: a unix socket path, unix:///path or http://host:port"
+        f" (default: ${ENV_DAEMON_URL} or {DEFAULT_DAEMON_SOCKET})",
+    )
+    device_probe.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="accepted for symmetry with push: a probe writes nothing either way",
+    )
+    device_probe.set_defaults(func=cmd_device_probe)
+    device_push = device_sub.add_parser(
+        "push",
+        help="a write plan as the daemon would receive it: the payloads, and nothing sent",
+    )
+    device_push.add_argument(
+        "--template",
+        required=True,
+        help="the Flex HT settings XML the preset would be written from - the same file"
+        " `xml write` wants, and the thing to reload in the desktop app if a push surprised you",
+    )
+    device_push.add_argument(
+        "--plan",
+        required=True,
+        help="write plan (.toml/.yaml/.json), validated here by the same checks `xml write` runs",
+    )
+    device_push.add_argument(
+        "--device-index",
+        type=int,
+        default=0,
+        help="which device on the daemon (its 0-based index, as `device probe` prints it)",
+    )
+    device_push.add_argument(
+        "--url",
+        help="the daemon to address (same spellings as `device probe --url`)",
+    )
+    device_mode = device_push.add_mutually_exclusive_group()
+    device_mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="the default: build and print the payloads, write nothing anywhere",
+    )
+    device_mode.add_argument(
+        "--apply",
+        action="store_true",
+        help="send them - refused until the hardware checklist in"
+        " docs/adr/0004-minidsp-transport.md has been run on a real Flex HT",
+    )
+    device_push.add_argument(
+        "--out",
+        help="write the payloads as JSON to this path, for review or a git-tracked record",
+    )
+    device_push.set_defaults(func=cmd_device_push)
 
     # --- serve: the control API (implemented in mini-pep.1) --------------------
     p = sub.add_parser(
