@@ -1,0 +1,123 @@
+name: CI
+
+# Everything below runs against the fake backend, so no audio hardware is needed.
+# The four jobs mirror the four scripts in scripts/ci - the workflow stays thin and
+# every step can be reproduced locally with `scripts/ci/<job>.sh`.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUNBUFFERED: "1"
+  PIPELINE_LOG_LEVEL: WARNING
+
+jobs:
+  lint:
+    name: Lint and types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: ruff + pyrefly
+        run: bash scripts/ci/lint.sh
+
+  test:
+    name: Tests and coverage
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: pytest with coverage (plus the simulated hardware smoke run)
+        env:
+          COV_FAIL_UNDER: "80"
+        run: bash scripts/ci/test.sh --cov
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-py${{ matrix.python-version }}
+          path: |
+            coverage.xml
+            smoke-report.json
+          if-no-files-found: warn
+
+  benchmark:
+    name: Benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      # Fails if a stage regresses badly against scripts/benchmark/baselines.json.
+      - name: Run benchmarks and compare with the stored baseline
+        run: bash scripts/ci/bench.sh --compare
+      - name: Upload timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-${{ github.sha }}
+          path: scripts/benchmark/last.json
+          if-no-files-found: warn
+
+  hw-smoke:
+    name: Hardware smoke (fake backend)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Smoke test every rig path against the simulated rig
+        run: |
+          python scripts/hw_smoke.py --self-test --json > smoke.json
+          python scripts/hw_smoke.py --self-test
+      - name: Upload the smoke report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hw-smoke-${{ github.sha }}
+          path: smoke.json
+          if-no-files-found: warn

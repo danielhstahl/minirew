@@ -1,0 +1,166 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "minirew"
+version = "0.1.0"
+description = "Linux-native room measurement and correction toolchain for the miniDSP Flex HT + UMIK-2 rig (REW/MSO replacement)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "minirew authors" }]
+keywords = ["rew", "room-correction", "dsp", "minidsp", "umik", "audio-measurement"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Manufacturing",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Sound/Audio :: Analysis",
+]
+# Runtime dependencies.  Everything here is on the import path of the console script:
+#   numpy/scipy      the DSP and the FFTs
+#   sounddevice      ALSA/PortAudio capture and playback
+#   pydantic         the config models in minirew.config
+#   pyyaml           YAML config files (TOML is stdlib tomllib)
+#   fastapi/uvicorn  the control API that `minirew serve` will host
+#   click            the option parser for the API-side helper commands
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "sounddevice>=0.4.6",
+    "pydantic>=2.7",
+    "pyyaml>=6",
+    "click>=8.1",
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "types-pyyaml>=6",
+]
+
+[project.scripts]
+minirew = "minirew.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/minirew/minirew"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/minirew"]
+
+# ---------------------------------------------------------------------------------
+# uv
+# ---------------------------------------------------------------------------------
+# The lock file (uv.lock) is committed; `uv sync` is the one-command setup and
+# `uv run minirew --help` is the smoke test that the console script works.
+
+[tool.uv]
+default-groups = ["dev"]
+
+[dependency-groups]
+# Kept identical to the `dev` extra so `pip install -e '.[dev]'` (what CI does) and
+# `uv sync` give the same tool set.
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "types-pyyaml>=6",
+]
+
+# ---------------------------------------------------------------------------------
+# ruff: lint + format (ruff format is the formatter of record, no black)
+# ---------------------------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RET504"]
+ignore = [
+    "E501",   # long lines are common in DSP formulas
+    "SIM108", # ternaries hurt readability in the DSP paths
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+
+[tool.ruff.format]
+# The defaults are the house style; spelled out so `ruff format --check` cannot drift.
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "lf"
+docstring-code-format = false
+
+[tool.ruff.lint.isort]
+known-first-party = ["minirew"]
+
+# ---------------------------------------------------------------------------------
+# mypy
+# ---------------------------------------------------------------------------------
+# `mypy src` must stay clean; scripts/ci/lint.sh enforces it.  Deliberately not
+# --strict: this is a numerics codebase where the value is in checking the plumbing
+# (Optional handling, public signatures) rather than annotating every ndarray.
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "src"
+packages = ["minirew"]
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_configs = true
+warn_unreachable = true
+strict_equality = true
+show_error_codes = true
+pretty = false
+# numpy/scipy typing is still version-sensitive; keep the report actionable instead
+# of complete, and let the tests carry the numeric contracts.
+warn_unused_ignores = false
+
+[[tool.mypy.overrides]]
+module = ["scipy.*", "sounddevice.*"]
+ignore_missing_imports = true
+
+# ---------------------------------------------------------------------------------
+# pytest / coverage
+# ---------------------------------------------------------------------------------
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "slow: longer-running numerical checks",
+    "stub: command-surface contract for scaffolded subcommands",
+]
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["error::DeprecationWarning", "ignore::DeprecationWarning:pkg_resources.*"]
+
+[tool.coverage.run]
+source = ["minirew"]
+branch = true
+omit = ["*/minirew/__init__.py"]
+
+[tool.coverage.report]
+skip_covered = false
+show_missing = true
+precision = 1
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]

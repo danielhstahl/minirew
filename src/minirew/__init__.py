@@ -1,0 +1,116 @@
+"""minirew - Linux-native room measurement and correction for a UMIK-2 + miniDSP Flex HT.
+
+This is the acquisition half of the tool (the REW side of the user's current
+REW + MSO workflow): play a log sweep out of one Flex HT output, capture it with
+the UMIK-2, deconvolve to an impulse response, smooth it into a transfer function
+and report the SPL level - for every output and every microphone position, with
+every step exercised in CI through :class:`~minirew.audio_io.FakeBackend`.
+
+Module map (see ``docs/architecture.md``):
+
+``minirew.signals``      sweep / tone / noise generation with level control
+``minirew.audio_io``     ALSA (sounddevice) and fake audio backends
+``minirew.calibration``  UMIK calibration files and SPL weightings
+``minirew.impulse``      alignment, deconvolution, clipping checks
+``minirew.transfer``     transfer functions, octave smoothing, export
+``minirew.spl``          SPL metering and the gain-trim solver
+``minirew.rig``          the rig model (outputs, speakers, mic positions)
+``minirew.session``      the measurement session / run store / resume
+``minirew.merge``        multi-position merging and averaging
+``minirew.identify``     which output drives which speaker
+``minirew.cli``          ``minirew measure`` and friends
+"""
+
+from __future__ import annotations
+
+from .audio_io import (
+    Capture,
+    DeviceInfo,
+    FakeBackend,
+    PathSpec,
+    SimulatedRoom,
+    SoundDeviceBackend,
+    get_backend,
+)
+from .calibration import CalibrationFile, SPLCalibration, load_calibration, weighting_curve_db
+from .errors import (
+    BackendError,
+    CaptureError,
+    ClippedCaptureError,
+    ConfigError,
+    DeviceNotFoundError,
+    MeasurementFailed,
+    MinirewError,
+)
+from .impulse import (
+    ClippingReport,
+    ImpulseOptions,
+    ImpulseResponse,
+    check_clipping,
+    measure_impulse_response,
+)
+from .rig import ChannelSpec, MicPosition, Rig, reference_rig
+from .session import MeasurementSession, MeasurementStore, RunReport
+from .signals import SweepSpec, make_log_sweep, make_noise, make_sine
+from .spl import SPLCalibration as SPLCalibrationAlias  # noqa: F401  (re-export convenience)
+from .spl import SPLMeter, SPLReading, measure_spl, solve_gain_trims
+from .transfer import TransferFunction, ir_to_transfer, read_response_txt, smooth_fractional_octave
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "AppConfig",
+    "AudioConfig",
+    "BackendError",
+    "CaptureError",
+    "CalibrationFile",
+    "Capture",
+    "ChannelSpec",
+    "ClippedCaptureError",
+    "ClippingReport",
+    "ConfigError",
+    "DeviceInfo",
+    "DeviceNotFoundError",
+    "FakeBackend",
+    "ImpulseOptions",
+    "ImpulseResponse",
+    "Layout",
+    "LoggingConfig",
+    "MeasurementFailed",
+    "MeasurementSession",
+    "MeasurementStore",
+    "MicConfig",
+    "MicPosition",
+    "MinirewError",
+    "OptimizerLimits",
+    "PathSpec",
+    "Rig",
+    "RunReport",
+    "SPLCalibration",
+    "SPLMeter",
+    "SPLReading",
+    "SimulatedRoom",
+    "SoundDeviceBackend",
+    "Speaker",
+    "SweepSpec",
+    "TargetCurve",
+    "TransferFunction",
+    "__version__",
+    "check_clipping",
+    "get_backend",
+    "get_logger",
+    "ir_to_transfer",
+    "load_calibration",
+    "load_config",
+    "make_log_sweep",
+    "make_noise",
+    "make_sine",
+    "measure_impulse_response",
+    "measure_spl",
+    "read_response_txt",
+    "reference_rig",
+    "setup_logging",
+    "smooth_fractional_octave",
+    "solve_gain_trims",
+    "weighting_curve_db",
+]

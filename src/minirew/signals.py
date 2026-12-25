@@ -1,0 +1,485 @@
+"""Test-signal generation: log sweeps, tones and noise with explicit level control.
+
+The signal generator is the only place that decides *how loud* minirew plays, so
+headroom management lives here:
+
+* every generator takes a ``level_dbfs`` (peak, relative to digital full scale)
+  and returns float64 samples in ``[-1, 1]``;
+* :func:`level_report` measures what was actually generated (peak, RMS, crest
+  factor and the resulting digital headroom) so a session can refuse or shrink a
+  signal that would clip either the D/A or the A/d;
+* :class:`SweepSpec` carries the sweep parameters used by a measurement channel,
+  including the defaults taken from the reference workflow (see
+  ``docs/acquisition.md``): ``-20 dBFS``, 100 Hz - 20 kHz for satellites and
+  10 - 150 Hz for subwoofers.
+
+Sweeps are exponential ("log") sine sweeps in the Farina sense; the *exact*
+array returned here is the array that is played, and the same array is what
+:mod:`minirew.impulse` divides by during deconvolution, so fades and DC handling
+never introduce a mismatch.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence  # noqa: F401  (re-exported for typing convenience)
+from dataclasses import dataclass, replace
+from typing import Any
+
+import numpy as np
+from scipy import signal as sps
+
+from .util import db_to_lin, fft_len, lin_to_db, rms, seconds_to_samples
+
+#: Sweep defaults taken from the reference REW workflow (see docs/acquisition.md).
+DEFAULT_SWEEPS: dict[str, SweepSpec] = {}
+
+
+@dataclass(frozen=True)
+class SweepSpec:
+    """An exponential sine sweep.
+
+    Parameters
+    ----------
+    fstart, fend:
+        Sweep band in Hz.  ``fend < fstart`` (a downsweep, as REW uses by
+        default) is supported and handled by working in log-frequency.
+    duration_s:
+        Sweep duration, excluding leading/trailing silence.
+    level_dbfs:
+        Target *peak* level in dBFS (0 = full scale).
+    leading_silence_s, trailing_silence_s:
+        Digital silence wrapped around the sweep.  The lead lets the DAC and the
+        output device settle; the tail is what the impulse response rings out in,
+        so it must be at least as long as the analysis window.
+    fade_ms:
+        Raised-cosine fade applied to the first/last ``fade_ms`` of the sweep
+        itself to keep spectral splatter out of the deconvolution.
+    oversample:
+        Generate at ``oversample * samplerate`` and resample back.  Sub-sample
+        accurate endpoints at the cost of a little CPU; ``1`` is exact enough for
+        48 kHz measurements.
+    """
+
+    fstart: float = 100.0
+    fend: float = 20_000.0
+    duration_s: float = 6.0
+    level_dbfs: float = -20.0
+    leading_silence_s: float = 0.05
+    trailing_silence_s: float = 0.30
+    fade_ms: float = 5.0
+    oversample: int = 1
+    name: str = "log_sweep"
+
+    def __post_init__(self) -> None:
+        if self.fstart <= 0 or self.fend <= 0:
+            raise ValueError("sweep band edges must be > 0 Hz")
+        if math.isclose(self.fstart, self.fend):
+            raise ValueError("sweep band edges must differ")
+        if self.duration_s <= 0:
+            raise ValueError("duration_s must be > 0")
+        if self.level_dbfs > 0:
+            raise ValueError(f"level_dbfs must be <= 0 dBFS, got {self.level_dbfs}")
+        if self.oversample < 1 or int(self.oversample) != self.oversample:
+            raise ValueError("oversample must be a positive integer")
+
+    # -- constructors -------------------------------------------------------
+
+    @classmethod
+    def for_kind(cls, kind: str) -> SweepSpec:
+        """Reference sweeps for a channel kind (``satellite``, ``sub``, ``full``)."""
+        spec = {
+            # REW workflow of record: -20 dBFS, 100 Hz-20 kHz mains, 10-150 Hz subs.
+            "satellite": cls(fstart=100.0, fend=20_000.0, duration_s=6.0),
+            "sub": cls(fstart=10.0, fend=150.0, duration_s=8.0, trailing_silence_s=0.5),
+            "full": cls(fstart=20.0, fend=20_000.0, duration_s=8.0),
+        }.get(str(kind).lower())
+        if spec is None:
+            raise ValueError(
+                f"unknown channel kind {kind!r}; expected one of {sorted(DEFAULT_SWEEPS)}"
+            )
+        return spec
+
+    @classmethod
+    def from_mapping(cls, data: dict[str, Any], base: SweepSpec | None = None) -> SweepSpec:
+        """Build from a rig-file mapping; unknown keys raise."""
+        base = base or cls()
+        allowed = set(cls.__dataclass_fields__)
+        unknown = set(data) - allowed
+        if unknown:
+            raise ValueError(f"unknown sweep option(s): {sorted(unknown)}")
+        return replace(base, **data)
+
+    # -- helpers ------------------------------------------------------------
+
+    @property
+    def low_hz(self) -> float:
+        return min(self.fstart, self.fend)
+
+    @property
+    def high_hz(self) -> float:
+        return max(self.fstart, self.fend)
+
+    def samples_at(self, samplerate: int) -> tuple[int, int, int]:
+        """Return ``(lead, sweep, tail)`` sample counts at ``samplerate``."""
+        return (
+            seconds_to_samples(self.leading_silence_s, samplerate),
+            seconds_to_samples(self.duration_s, samplerate),
+            seconds_to_samples(self.trailing_silence_s, samplerate),
+        )
+
+    def with_level(self, level_dbfs: float) -> SweepSpec:
+        """Copy at a different play level (used to back off after a clip)."""
+        return replace(self, level_dbfs=level_dbfs)
+
+    def lowered(self, db: float) -> SweepSpec:
+        return self.with_level(self.level_dbfs - float(db))
+
+    def to_json_dict(self) -> dict[str, Any]:
+        from dataclasses import asdict
+
+        return asdict(self)
+
+    def total_seconds(self) -> float:
+        return self.leading_silence_s + self.duration_s + self.trailing_silence_s
+
+
+DEFAULT_SWEEPS = {k: SweepSpec.for_kind(k) for k in ("satellite", "sub", "full")}
+
+
+def make_log_sweep(spec: SweepSpec, samplerate: int) -> np.ndarray:
+    """Render ``spec`` into a float64 array at ``samplerate``.
+
+    The sweep is generated in log-frequency (constant Q) form::
+
+        phase(t) = 2*pi*f0 * L * (exp(t/L) - 1),   L = T / ln(f1/f0)
+
+    which sweeps exponentially from ``f0`` to ``f1`` in ``T`` seconds.  Downward
+    sweeps are produced by negating the log ratio, so both directions share the
+    same code path.
+    """
+    sr = int(samplerate) * int(spec.oversample)
+    lead = seconds_to_samples(spec.leading_silence_s, sr)
+    n = seconds_to_samples(spec.duration_s, sr)
+    tail = seconds_to_samples(spec.trailing_silence_s, sr)
+    if n < 8:
+        raise ValueError("sweep is too short to render")
+
+    t = np.arange(n, dtype=float) / sr
+    log_ratio = math.log(spec.fend / spec.fstart)
+    k = log_ratio / spec.duration_s  # rad-less sweep rate, 1/s
+    # Farina exponential sweep: dphase/dt = 2*pi*fstart*exp(k*t), so the
+    # instantaneous frequency runs fstart -> fend in exactly duration_s.
+    # For a downsweep k < 0 and the expression stays real and positive.
+    phase = 2.0 * math.pi * spec.fstart * np.expm1(k * t) / k
+    sweep = np.sin(phase)
+
+    sweep = _dc_block(sweep)
+    fade = seconds_to_samples(spec.fade_ms / 1000.0, sr)
+    if fade > 1:
+        ramp = 0.5 * (1.0 - np.cos(np.pi * np.arange(fade) / (fade - 1)))
+        sweep[:fade] *= ramp
+        sweep[-fade:] *= ramp[::-1]
+
+    if spec.oversample > 1:
+        sweep = _resample(sweep, sr, int(samplerate))
+        lead = seconds_to_samples(spec.leading_silence_s, samplerate)
+        tail = seconds_to_samples(spec.trailing_silence_s, samplerate)
+
+    sweep = sweep / max(float(np.max(np.abs(sweep))), 1e-12)
+    body = db_to_lin(spec.level_dbfs) * sweep
+    out = np.zeros(lead + body.size + tail, dtype=float)
+    out[lead : lead + body.size] = body
+    return out
+
+
+def sweep_length_samples(spec: SweepSpec, samplerate: int) -> int:
+    """Total played length (lead + sweep + tail) in samples."""
+    lead, n, tail = spec.samples_at(samplerate)
+    return lead + n + tail
+
+
+def sweep_start_index(spec: SweepSpec, samplerate: int) -> int:
+    """Index inside the played buffer where the sweep energy actually starts."""
+    return spec.samples_at(samplerate)[0]
+
+
+def make_sine(
+    freq_hz: float,
+    duration_s: float,
+    samplerate: int,
+    *,
+    level_dbfs: float = -20.0,
+    phase_deg: float = 0.0,
+    fade_ms: float = 5.0,
+    offset_samples: int = 0,
+) -> np.ndarray:
+    """A single sine tone with a raised-cosine envelope (no clicks)."""
+    if freq_hz <= 0 or freq_hz >= samplerate / 2:
+        raise ValueError(f"freq_hz={freq_hz} is outside (0, nyquist) for sr={samplerate}")
+    n = seconds_to_samples(duration_s, samplerate)
+    t = np.arange(n, dtype=float) / samplerate
+    x = np.sin(2.0 * np.pi * freq_hz * t + math.radians(phase_deg))
+    fade = min(seconds_to_samples(fade_ms / 1000.0, samplerate), max(n // 2, 1))
+    if fade > 1:
+        ramp = 0.5 * (1.0 - np.cos(np.pi * np.arange(fade) / (fade - 1)))
+        x[:fade] *= ramp
+        x[-fade:] *= ramp[::-1]
+    x = db_to_lin(level_dbfs) * x / max(float(np.max(np.abs(x))), 1e-12)
+    if offset_samples:
+        x = np.concatenate([np.zeros(int(offset_samples)), x])
+    return x
+
+
+def make_burst(
+    freq_hz: float,
+    cycles: int,
+    samplerate: int,
+    *,
+    level_dbfs: float = -20.0,
+    tone: str = "sine",
+) -> np.ndarray:
+    """An integer number of cycles of a tone (``sine`` or square-ish ``click``)."""
+    n = int(cycles * samplerate / freq_hz)
+    if n < 4:
+        raise ValueError("burst too short")
+    t = np.arange(n, dtype=float) / samplerate
+    if tone == "sine":
+        x = np.sin(2.0 * np.pi * freq_hz * t)
+    elif tone == "pulse":
+        x = np.where(np.arange(n) == 0, 1.0, 0.0)
+    else:
+        raise ValueError(f"unknown burst tone {tone!r}")
+    return db_to_lin(level_dbfs) * x / max(float(np.max(np.abs(x))), 1e-12)
+
+
+def make_noise(
+    duration_s: float,
+    samplerate: int,
+    *,
+    color: str = "pink",
+    rms_level_dbfs: float = -30.0,
+    seed: int = 0,
+    band_hz: tuple[float, float] | None = None,
+    fade_ms: float = 10.0,
+) -> np.ndarray:
+    """Deterministic noise generator.
+
+    ``color`` is one of ``white``, ``pink`` (-3 dB/oct), ``brown`` (-6 dB/oct) or
+    ``blue`` (+3 dB/oct).  ``band_hz`` applies a smooth brick-wall mask, which is
+    what the channel-identification probes use.  Output RMS is exactly
+    ``10**(rms_level_dbfs/20)`` whenever the colour/band leaves energy behind.
+    """
+    n = seconds_to_samples(duration_s, samplerate)
+    if n < 16:
+        raise ValueError("noise window too short")
+    rng = np.random.default_rng(seed)
+    n_fft = fft_len(n)
+    white = rng.standard_normal(n_fft)
+    freqs = np.fft.rfftfreq(n_fft, 1.0 / samplerate)
+    color = color.lower()
+    with np.errstate(divide="ignore"):
+        if color == "white":
+            shape = np.ones_like(freqs)
+        elif color == "pink":
+            shape = 1.0 / np.sqrt(np.maximum(freqs, 1.0))
+        elif color == "brown":
+            shape = 1.0 / np.maximum(freqs, 1.0)
+        elif color == "blue":
+            shape = np.sqrt(np.maximum(freqs, 1.0))
+        else:
+            raise ValueError(f"unknown noise colour {color!r}")
+    shape[0] = 0.0
+    spectrum = np.fft.rfft(white) * shape
+    if band_hz is not None:
+        low, high = float(min(band_hz)), float(max(band_hz))
+        if not (0 < low < high <= samplerate / 2):
+            raise ValueError(f"band {band_hz} invalid for sr={samplerate}")
+        mask = np.zeros_like(freqs)
+        edge = 0.1  # 10 % cosine taper keeps the mask from ringing
+        in_band = (freqs >= low) & (freqs <= high)
+        mask[in_band] = 1.0
+        ramp_lo = (freqs >= low * (1 - edge)) & (freqs < low)
+        mask[ramp_lo] = 0.5 * (1 - np.cos(np.pi * (freqs[ramp_lo] / low - (1 - edge)) / edge))
+        ramp_hi = (freqs > high) & (freqs <= high * (1 + edge))
+        mask[ramp_hi] = 0.5 * (1 + np.cos(np.pi * (freqs[ramp_hi] / high - 1.0) / edge))
+        spectrum = spectrum * mask
+    x = np.fft.irfft(spectrum, n=n_fft)[:n]
+    x = x - float(np.mean(x))
+    current = float(rms(x))
+    if current <= 0:
+        raise ValueError("noise generator produced silence (band too narrow?)")
+    x = x * (db_to_lin(rms_level_dbfs) / current)
+    fade = min(seconds_to_samples(fade_ms / 1000.0, samplerate), max(n // 4, 1))
+    if fade > 1:
+        ramp = 0.5 * (1.0 - np.cos(np.pi * np.arange(fade) / (fade - 1)))
+        x[:fade] *= ramp
+        x[-fade:] *= ramp[::-1]
+    return x
+
+
+def make_impulse(n: int, *, level_dbfs: float = 0.0, index: int = 0) -> np.ndarray:
+    """Unit sample scaled to ``level_dbfs`` - useful for backend self-tests."""
+    out = np.zeros(int(n))
+    out[int(index)] = float(db_to_lin(level_dbfs))
+    return out
+
+
+def place_in_channels(
+    signal: np.ndarray,
+    channels: int,
+    index: int,
+    *,
+    length: int | None = None,
+    others: dict[int, np.ndarray] | None = None,
+) -> np.ndarray:
+    """Wrap ``signal`` into a ``(samples, channels)`` buffer with only ``index`` active.
+
+    ``others`` lets a session put a copy of the sweep on a second output (the
+    electrical timing reference) in the same buffer.
+    """
+    if not 0 <= index < channels:
+        raise ValueError(f"channel index {index} out of range for {channels} channels")
+    sig = np.asarray(signal, dtype=float).reshape(-1)
+    n = int(length) if length is not None else sig.size
+    out = np.zeros((n, int(channels)), dtype=float)
+    if n < sig.size:
+        raise ValueError(f"target length {n} shorter than signal {sig.size}")
+    out[: sig.size, index] = sig
+    for other_idx, other in (others or {}).items():
+        other = np.asarray(other, dtype=float).reshape(-1)
+        out[: other.size, int(other_idx)] = other[:n]
+    return out
+
+
+# ---------------------------------------------------------------------------------
+# Level / headroom management
+# ---------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LevelReport:
+    """What a signal actually does to the digital signal path."""
+
+    peak_dbfs: float
+    rms_dbfs: float
+    crest_factor_db: float
+    headroom_db: float
+    clipped_samples: int = 0
+
+    @property
+    def would_clip(self) -> bool:
+        return self.clipped_samples > 0 or self.peak_dbfs > 0.0
+
+    @property
+    def headroom_limited(self) -> bool:
+        """True when there is less than 1 dB of digital headroom left."""
+        return self.headroom_db < 1.0
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return {
+            "peak_dbfs": round(self.peak_dbfs, 3),
+            "rms_dbfs": round(self.rms_dbfs, 3),
+            "crest_factor_db": round(self.crest_factor_db, 3),
+            "headroom_db": round(self.headroom_db, 3),
+            "clipped_samples": self.clipped_samples,
+        }
+
+    def __str__(self) -> str:
+        return (
+            f"peak {self.peak_dbfs:6.1f} dBFS  rms {self.rms_dbfs:6.1f} dBFS  "
+            f"crest {self.crest_factor_db:5.1f} dB  headroom {self.headroom_db:5.1f} dB"
+        )
+
+
+def level_report(x: np.ndarray, *, clip_threshold: float = 0.999) -> LevelReport:
+    """Peak/RMS/crest/headroom summary of a float signal."""
+    arr = np.asarray(x, dtype=float)
+    if arr.size == 0:
+        raise ValueError("level_report() needs a non-empty signal")
+    peak = float(np.max(np.abs(arr)))
+    rms_val = float(rms(arr))
+    peak_db = lin_to_db(max(peak, 1e-12))
+    rms_db = lin_to_db(max(rms_val, 1e-12))
+    return LevelReport(
+        peak_dbfs=peak_db,
+        rms_dbfs=rms_db,
+        crest_factor_db=peak_db - rms_db,
+        headroom_db=-peak_db,
+        clipped_samples=int(np.count_nonzero(np.abs(arr) >= clip_threshold)),
+    )
+
+
+def fit_level(
+    signal: np.ndarray,
+    target_level_dbfs: float,
+    *,
+    mode: str = "peak",
+    safety_db: float = 0.0,
+) -> np.ndarray:
+    """Rescale ``signal`` so its peak (or RMS) lands on ``target_level_dbfs``."""
+    if mode == "peak":
+        current = lin_to_db(float(np.max(np.abs(signal))))
+    elif mode == "rms":
+        current = lin_to_db(float(rms(signal)))
+    else:
+        raise ValueError(f"unknown mode {mode!r}")
+    return signal * db_to_lin(target_level_dbfs + safety_db - current)
+
+
+def clamp_to_headroom(signal: np.ndarray, limit_dbfs: float = 0.0) -> np.ndarray:
+    """Scale down (never up) so the signal cannot clip the output."""
+    report = level_report(signal)
+    if report.peak_dbfs <= limit_dbfs:
+        return signal
+    return signal * db_to_lin(limit_dbfs - report.peak_dbfs)
+
+
+def describe_sweep(spec: SweepSpec, samplerate: int) -> str:
+    """One-line human summary of a sweep, used in CLI output and run logs."""
+    lead, n, tail = spec.samples_at(samplerate)
+    rate = abs(math.log2(spec.fend / spec.fstart)) / spec.duration_s
+    return (
+        f"{spec.name} {spec.low_hz:g}-{spec.high_hz:g} Hz in {spec.duration_s:g} s "
+        f"({rate:.2f} oct/s), {spec.level_dbfs:g} dBFS peak, "
+        f"{(lead + n + tail) / samplerate:.2f} s @ {samplerate} Hz"
+    )
+
+
+def _dc_block(x: np.ndarray) -> np.ndarray:
+    """Remove the DC term.
+
+    A plain mean subtraction is used on purpose: a ramp/high-pass style blocker
+    adds low-frequency energy inside the band that a subwoofer sweep measures
+    (10 Hz and up), which would show up as a phantom near-DC impulse response.
+    Combined with the fades the residual click energy is negligible.
+    """
+    return x - float(np.mean(x))
+
+
+def _resample(x: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
+    if sr_in == sr_out:
+        return x
+    from math import gcd
+
+    g = gcd(int(sr_in), int(sr_out))
+    return sps.resample_poly(x, int(sr_out) // g, int(sr_in) // g)
+
+
+__all__ = [
+    "DEFAULT_SWEEPS",
+    "LevelReport",
+    "SweepSpec",
+    "clamp_to_headroom",
+    "describe_sweep",
+    "fit_level",
+    "level_report",
+    "make_burst",
+    "make_impulse",
+    "make_log_sweep",
+    "make_noise",
+    "make_sine",
+    "place_in_channels",
+    "sweep_length_samples",
+    "sweep_start_index",
+]

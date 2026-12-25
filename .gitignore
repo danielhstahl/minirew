@@ -1,0 +1,20 @@
+.transcripts/
+.fathom/*
+!.fathom/reviews/
+!.fathom/ratchet.toml
+!.fathom/LAYOUT.md
+.fathom/**/*.tmp
+.fathom/**/*.sqlite3-*
+.pi/*
+mact.log
+
+# test / CI artefacts
+.coverage
+coverage.xml
+coverage.cobertura.xml
+smoke-report.json
+smoke.json
+runs/
+.venv/
+__pycache__/
+*.pyc

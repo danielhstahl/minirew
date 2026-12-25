@@ -1,0 +1,180 @@
+# minirew configuration - the file `minirew -c <path> ...` reads.
+#
+# Copy it next to your checkout as `minirew.toml` (or point $MINIREW_CONFIG at it) and
+# edit the three sections you actually care about: your devices, your microphone and
+# your speaker layout.  The target curve and the optimiser limits only matter once the
+# `optimize` command exists, but they are declared here so the file is stable.
+#
+# The schema (and every default) lives in src/minirew/config.py; `minirew config`
+# prints this file with the defaults filled in, and unknown keys are an error rather
+# than a silently ignored typo.
+#
+# Formats: TOML (this file), YAML and JSON all load - same keys, same validation.
+
+# Config schema version; bump only when the layout of this file changes.
+version = 1
+# Shown in run manifests and reports.
+name = "ht52"
+# Where measurement runs go (`minirew measure --root` overrides it).
+runs_root = "runs"
+
+# --------------------------------------------------------------------------
+# [audio] the sound card: what `sounddevice` is asked to open.
+# backend = "fake" needs no hardware and is what CI and the tests use; switch to
+# "alsa" on the machine the UMIK-2 and the Flex HT are plugged into.
+# --------------------------------------------------------------------------
+[audio]
+backend = "fake"
+output_device = "Flex HT"
+input_device = "UMIK-2"
+samplerate = 48000
+blocksize = 256
+# The UMIK-2 is stereo; 1 keeps just the measuring capsule, 2 lets channel 2 carry a
+# timing reference.
+input_channels = 1
+# A Flex HT presents 8 playback outputs; outputs 1-7 are used by the 5.2 layout.
+output_channels = 8
+# Wire an electrical loopback (Flex HT output -> a capture channel) and set both keys
+# to anchor impulse responses on the card's own timing instead of the first arrival.
+# reference_output = 1
+# reference_input_channel = 2
+# Measured by `minirew smoke` (playback -> capture round trip). Leave at 0 for the
+# self-anchored ("alignment = self") path.
+input_latency_correction_s = 0.0
+
+# --------------------------------------------------------------------------
+# [mic] the measuring microphone: calibration file and how levels are read.
+# --------------------------------------------------------------------------
+[mic]
+# The file that came with the mic, e.g. "cal/umik-7103798.txt" (UMIK .txt or REW .cal).
+calibration_path = ""
+model = "umik2"
+# Which capsule of a stereo UMIK does the measuring: "left", "right" or "average".
+capsule = "left"
+# SPL weighting ("z" flat, "a", "c") and time weight ("fast" 125 ms, "slow" 1 s).
+weighting = "c"
+time_weight = "slow"
+# Smoothing bands shown in reports.
+smoothing = ["1/12", "1/6", "1/3"]
+
+# --------------------------------------------------------------------------
+# [layout] the speakers: 5 satellites + 2 subwoofers here.
+# The name is checked against the speakers, so a file called "5.2" must really have
+# five "satellite" and two "sub" entries.  Coordinates are metres, origin at the main
+# listening position: +x right, +y towards the front wall, +z up.
+# --------------------------------------------------------------------------
+[layout]
+name = "5.2"
+
+[[layout.speakers]]
+name = "L"
+output = 1
+role = "satellite"
+group = "mains"
+spl_target_db = 75.0
+position_m = [-1.5, 2.6, 0.9]
+band_hz = [100.0, 20000.0]
+
+[[layout.speakers]]
+name = "R"
+output = 2
+role = "satellite"
+group = "mains"
+spl_target_db = 75.0
+position_m = [1.5, 2.6, 0.9]
+band_hz = [100.0, 20000.0]
+
+[[layout.speakers]]
+name = "C"
+output = 3
+role = "satellite"
+group = "center"
+spl_target_db = 75.0
+position_m = [0.0, 2.7, 0.9]
+band_hz = [100.0, 20000.0]
+
+[[layout.speakers]]
+name = "SL"
+output = 4
+role = "satellite"
+group = "surround"
+spl_target_db = 75.0
+position_m = [-2.9, -1.2, 0.9]
+band_hz = [100.0, 20000.0]
+
+[[layout.speakers]]
+name = "SR"
+output = 5
+role = "satellite"
+group = "surround"
+spl_target_db = 75.0
+position_m = [2.9, -1.2, 0.9]
+band_hz = [100.0, 20000.0]
+
+# Subwoofers are measured over their own band and usually run hotter than the
+# satellites; `with_louder_subs()` is the one-line way to move both at once.
+[[layout.speakers]]
+name = "SubFront"
+output = 6
+role = "sub"
+group = "subs"
+spl_target_db = 75.0
+position_m = [-2.2, 3.0, 0.0]
+band_hz = [20.0, 150.0]
+
+[[layout.speakers]]
+name = "SubBack"
+output = 7
+role = "sub"
+group = "subs"
+spl_target_db = 75.0
+position_m = [2.7, -2.4, 0.0]
+band_hz = [20.0, 150.0]
+
+# --------------------------------------------------------------------------
+# [target] what the optimiser aims at.
+# kind = "flat" | "harman" (the shipped house curve) | "points" (the table below)
+#        | "file" (a two-column "freq<TAB>dB" curve, REW/miniDSP format).
+# `shelf_db`/`shelf_hz` and `tilt_db_per_octave` are applied on top of whichever
+# source you pick.  The full curve library is a later ticket (mini-lu3.1).
+# --------------------------------------------------------------------------
+[target]
+kind = "harman"
+# path = "curves/ht-target.txt"        # only for kind = "file"
+# points = [[20.0, 7.5], [100.0, 4.0], [1000.0, 0.0], [10000.0, -3.0]]  # kind = "points"
+shelf_db = 0.0
+shelf_hz = 120.0
+tilt_db_per_octave = 0.0
+smoothing = "1/6"
+max_frequency_hz = 20000.0
+
+# --------------------------------------------------------------------------
+# [optimizer] the limits a generated biquad set has to respect (Flex HT).
+# Every generated filter is checked against these numbers - see OptimizerLimits.
+# --------------------------------------------------------------------------
+[optimizer]
+min_frequency_hz = 20.0
+max_frequency_hz = 8000.0
+min_gain_db = -12.0
+max_gain_db = 12.0
+min_q = 0.1
+max_q = 20.0
+max_filters_per_output = 10
+gain_step_db = 0.5
+target_tolerance_db = 1.5
+max_target_error_db = 18.0
+min_useful_q = 2.0
+max_total_gain_db = 18.0
+filter_kinds = ["highpass", "lowpass", "peaking", "lowshelf", "highshelf"]
+
+# --------------------------------------------------------------------------
+# [logging] level and format of the stderr log (minirew never logs to stdout, so
+# `--json` output stays parseable).
+# --------------------------------------------------------------------------
+[logging]
+level = "WARNING"
+# "text" for humans, "json" for a log collector (one object per line).
+format = "text"
+# file = "logs/minirew.log"
+# [logging.module_levels]
+# audio_io = "DEBUG"

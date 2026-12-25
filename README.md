@@ -1,0 +1,194 @@
+# minirew
+
+A small, Linux-native, remotely controllable replacement for the **REW + MSO** half
+of a home-theatre room-correction workflow: a UMIK-2 measuring a 5.2 rig through a
+miniDSP Flex HT.
+
+The acquisition side is implemented here:
+
+```
+minirew measure --rig rigs/ht52.toml --backend fake
+```
+
+plays an exponential log sweep out of one Flex HT output at a time, captures the
+UMIK-2, checks the capture for clipping, aligns the sweep, deconvolves it into an
+impulse response, derives a transfer function with 1/12, 1/6 and 1/3-octave
+smoothed versions, and reports the absolute SPL level - for every one of the seven
+outputs and every microphone position, with the whole path exercised in CI through
+the `FakeAudioBackend`.
+
+## Install
+
+The environment is managed by **uv**; `pyproject.toml` is the single source of truth and
+`uv.lock` is committed, so a fresh clone is one command:
+
+```bash
+uv sync                                   # package + dev tools (pytest, ruff, mypy, ...)
+uv run minirew --help                     # the console script, straight from the lock
+pip install -e '.[dev]'                   # the same tool set without uv
+apt install libportaudio2                 # only for real audio I/O (ALSA)
+```
+
+Python >= 3.11. Runtime deps: numpy, scipy, sounddevice (ALSA/PortAudio), pydantic and
+PyYAML (the config file), fastapi/uvicorn/click (the control API `minirew serve` will
+host). `sounddevice` is imported lazily, so nothing needs a sound card to import.
+
+## Quick start
+
+```bash
+# No hardware needed - runs the whole pipeline against the simulated rig
+minirew measure --backend fake --run-id demo
+
+# What the pipeline produced
+minirew summary --run-id demo
+minirew trims --run-id demo            # SPL-matching gain trims from the run
+
+# Real hardware
+minirew devices
+minirew smoke                          # UMIK-2 + Flex HT loopback self-test
+minirew measure --rig rigs/ht52.toml --backend alsa --channels L,R,C --resume demo
+```
+
+## Configuration
+
+`minirew` reads one config file - TOML, YAML or JSON - for everything that is not a
+single-run switch:
+
+```bash
+minirew config                         # print the resolved config (TOML)
+minirew --json config                  # ... as JSON
+minirew -c configs/minirew.example.toml measure --backend fake
+MINIREW_CONFIG=~/rigs/studio.toml minirew config   # or point at it once
+```
+
+Resolution order is `-c/--config`, then `$MINIREW_CONFIG`, then `minirew.toml` /
+`minirew.yaml` / `minirew.json` in the working directory, then the built-in defaults -
+which are the reference 5.2 rig on the fake backend.  [`configs/minirew.example.toml`](configs/minirew.example.toml)
+is that file with every key and its meaning spelled out, and `tests/test_config.py`
+fails if it drifts from the code.  Sections:
+
+| section | what it holds |
+| --- | --- |
+| `[audio]` | backend, input/output device names, sample rate, block size, loopback reference |
+| `[mic]` | UMIK calibration file path, capsule, SPL weighting and time weight |
+| `[layout]` | the speakers - the shipped default is **5 satellites + 2 subs**, and the layout name is checked against the entries |
+| `[target]` | target curve source (`flat`, `harman`, inline `points`, or a `file`) plus shelf/tilt shaping |
+| `[optimizer]` | biquad limits: frequency, gain, Q, filters per output, target tolerance |
+| `[logging]` | log level, `text` or `json` format, optional log file |
+
+A bad key or value is one line on stderr naming the config path that broke
+(`audio.backend: audio.backend must be one of (...)`), never a traceback.
+
+### Command surface and exit codes
+
+| command | status |
+| --- | --- |
+| `devices`, `measure`, `summary`, `trims`, `merge`, `identify`, `smoke`, `rig`, `config`, `version` | implemented |
+| `serve`, `optimize`, `report`, `xml` | scaffolded stubs: they parse their final option set, print a `not_implemented` JSON error and exit **4** |
+
+```console
+$ minirew optimize --run-id demo
+{
+  "error": "not_implemented",
+  "command": "minirew optimize",
+  "message": "minirew optimize is scaffolded but not implemented yet: it will generate the Flex HT biquads for a run against the target curve",
+  "exit_code": 4,
+  "options": { "root": "runs", "run_id": "demo" }
+}
+```
+
+Exit codes: `0` ok, `1` a measurement or check failed, `2` bad config / bad input (the
+message is on stderr), `4` subcommand not implemented yet.  Logs go to stderr - never
+to stdout - so `--json` output always parses; `--log-level INFO` (or `-v`) turns them
+on, `--log-format json` makes them machine-readable.
+
+## Layout
+
+| path | what it holds |
+| --- | --- |
+| `src/minirew/signals.py` | log sweep, tones, pink/band-limited noise, level + headroom control |
+| `src/minirew/audio_io.py` | ALSA/PortAudio backend, UMIK-2 capsule handling, `FakeBackend` room simulator |
+| `src/minirew/calibration.py` | UMIK calibration parsing, A/B/C/Z weightings, electrical -> acoustic calibration |
+| `src/minirew/impulse.py` | clip check, sweep alignment, deconvolution, IR windowing |
+| `src/minirew/transfer.py` | transfer function, fractional-octave smoothing, minimum phase, REW text export |
+| `src/minirew/spl.py` | SPL meter (Leq / fast / slow) and the channel gain-trim solver |
+| `src/minirew/session.py` | measurement session: scheduling, clip retries, resume, run store |
+| `src/minirew/merge.py` | multi-position merging, averaging and coherence |
+| `src/minirew/identify.py` | which output drives which speaker |
+| `src/minirew/rig.py` | rig model: outputs, speakers, mic positions, targets (TOML/JSON) |
+| `src/minirew/config.py` | the operator config file: pydantic models, TOML/YAML/JSON loading, target curve and optimiser limits |
+| `src/minirew/logging.py` | process logging: one handler, level from CLI/env, `text` or one-JSON-object-per-line |
+| `src/minirew/cli.py` | the `minirew` console script, including the `serve`/`optimize`/`report`/`xml` stubs |
+| `configs/minirew.example.toml` | the documented config file (kept in sync by a test) |
+| `rigs/ht52.toml` | the reference rig (measurement-side only: devices, geometry, sweeps) |
+| `scripts/hw_smoke.py` | hardware smoke test for the UMIK-2 + Flex HT path (thin wrapper) |
+| `src/minirew/hardware_smoke.py` | the smoke checks themselves, so they are unit-tested |
+| `scripts/ci/`, `scripts/benchmark/` | CI entry points (coverage, benchmarks) |
+| `Makefile` | `lint` / `test` / `cov` / `bench`, one line each around `scripts/ci/` |
+
+Each module's docstrings carry the measurement math and its REW-parity notes (see
+`impulse.py` for arrival/deconvolution conventions and `calibration.py` for the
+weighting and SPL scale); the ticket history in beads records the remaining
+decisions.
+
+## Development
+
+`make help` lists the targets; each one is a thin wrapper around `scripts/ci/*.sh`, so
+the CI job and your shell run the same code.
+
+```bash
+make lint                 # ruff check + ruff format --check + mypy src
+make test                 # pytest + the simulated hardware smoke run
+make cov                  # pytest --cov, gated at COV_FAIL_UNDER=80, writes coverage.xml
+make bench                # benchmarks, failing on a regression vs the committed baseline
+make bench-update         # re-record the baseline on a new machine
+make install / make sync  # pip -e '.[dev]' / uv sync
+```
+
+Equivalents without make:
+
+```bash
+scripts/ci/lint.sh              # ruff check + format check + mypy
+scripts/ci/test.sh              # pytest, then the simulated hardware smoke run
+COV_FAIL_UNDER=80 scripts/ci/test.sh --cov   # same, with a coverage gate + coverage.xml
+scripts/ci/bench.sh --compare    # benchmarks against scripts/benchmark/baselines.json
+scripts/ci/bench.sh --update     # re-record the baseline on a new machine
+```
+
+Tools are configured in `pyproject.toml` and nowhere else: ruff (lint **and**
+`ruff format` - there is no black), mypy (`mypy src` must be clean; deliberately not
+`--strict`, with `scipy`/`sounddevice` stub gaps ignored) and pytest/coverage
+(markers, `asyncio` mode, coverage source).
+
+`.github/workflows/ci.yml` runs those four entry points on every push and pull
+request: **lint**, **tests + coverage** (3.11-3.13, artifact `coverage.xml`, gate
+`COV_FAIL_UNDER=80`), **benchmark** (fails on a large regression against the
+committed baseline) and **hardware smoke (fake backend)**. No job needs audio
+hardware - `--backend fake` builds a room from the rig file itself, and
+`tests/conftest.py` hands every test the same fake:
+
+| fixture | what a test gets |
+| --- | --- |
+| `FakeAudioBackend` | the `minirew.audio_io.FakeBackend` class, to build a bespoke world |
+| `fake_audio_backend` | a fresh seeded backend with an **electrical loopback**: capture channel 2 is a delay-known copy of output 1 (the card's round trip, nothing else), so timing assertions are exact |
+| `loopback_rig`, `sim_backend`, `sim_backend_full` | the rigs those backends were built from |
+| `reference_config` | the built-in `AppConfig` (5.2, fake backend, house target curve) |
+| `temp_workspace` | an empty scratch directory |
+
+### What `minirew smoke` checks
+
+`minirew smoke --self-test` (the CI job) runs the same code as on real gear, against
+the simulated rig. On hardware it answers "is my audio path sane?" in one command:
+device enumeration and resolution (with a UMIK search fallback), the capsule that is
+actually live, sample-rate gotchas (a UMIK stuck at 44.1 kHz while the rig asks for
+48 kHz, PipeWire/ALSA plug-in resampling), `audio` group / `/dev/snd` permissions,
+capsule noise floor, the measured playback-to-capture round trip minus the geometry's
+flight time (printed as the `input_latency_correction_s` to paste into the rig file),
+and per output: capture peak, clipping, noise floor, SNR verdict and the deconvolved
+IR. Failures print the single most likely fix first and the process exits non-zero.
+
+```bash
+scripts/hw_smoke.py --self-test                      # CI path (fake backend)
+scripts/hw_smoke.py --input UMIK-2 --output "Flex HT" --json > smoke.json
+```
+
