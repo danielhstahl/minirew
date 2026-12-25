@@ -33,19 +33,27 @@ from typing import Any
 from fastapi import Depends, FastAPI, Request
 
 from .. import __version__
+from ..calibration import WEIGHTINGS
 from ..errors import MinirewError
 from ..logging import get_logger, log_with_fields
+from ..rig import CHANNEL_KINDS
+from ..transfer import SMOOTHING_FRACTIONS
 from ..util import Duration
 from .auth import get_hub, require_token
 from .errors import DOCUMENTED_ERRORS, install_error_handlers
 from .plans import PLAN_ARTIFACTS, PlanStore
 from .plans import router as plans_router
+from .plots import router as plots_router
 from .profiles import router as profiles_router
 from .progress import EVENT_TYPES
+from .quality import QC_VERDICTS
 from .runner import MEASUREMENT_KINDS, SESSION_STATUSES, SessionHub
 from .sessions import router as sessions_router
 from .settings import ServerSettings
 from .store import ProfileStore
+from .web import UI_PATH, redirect_to_ui
+from .web import prefers_html as _prefers_html
+from .web import router as web_router
 
 #: Advertised in ``/openapi.json`` and ``GET /api/version`` so a client can check what it
 #: is talking to before it relies on the shapes.
@@ -56,6 +64,10 @@ TAGS_METADATA: list[dict[str, str]] = [
     {"name": "optimizer", "description": "POST /api/optimize and the plans it writes"},
     {"name": "profiles", "description": "rig profiles a session can be started from"},
     {"name": "system", "description": "health, version, devices"},
+    {
+        "name": "ui",
+        "description": "the single-page console and its assets (served without a token)",
+    },
 ]
 
 
@@ -112,8 +124,12 @@ def create_app(
     install_system_routes(app)
     # Every guarded route documents the envelope it refuses with (see DOCUMENTED_ERRORS):
     # a client switches on error.code, so the codes belong in the OpenAPI document.
-    for router in (profiles_router, sessions_router, plans_router):
+    for router in (profiles_router, sessions_router, plots_router, plans_router):
         app.include_router(router, responses=DOCUMENTED_ERRORS)
+    if resolved.ui:
+        # The console is public like /docs (its API calls still carry the token), and
+        # `--no-ui` leaves it off for a deployment that only wants the machine-readable half.
+        app.include_router(web_router)
     return app
 
 
@@ -171,8 +187,10 @@ def request_client_of(request: Request) -> str:
 def install_system_routes(app: FastAPI) -> None:
     """``/``, ``/api/health``, ``/api/version`` and ``GET /api/devices``."""
 
-    @app.get("/", tags=["system"], summary="what this is")
-    def index() -> dict[str, Any]:
+    @app.get("/", tags=["system"], summary="what this is (a browser is sent to the console)")
+    def index(request: Request) -> Any:
+        if getattr(request.app.state.settings, "ui", False) and _prefers_html(request):
+            return redirect_to_ui()
         return {
             "name": "minirew control API",
             "version": __version__,
@@ -180,6 +198,7 @@ def install_system_routes(app: FastAPI) -> None:
             "docs": "/docs",
             "openapi": "/openapi.json",
             "health": "/api/health",
+            "ui": UI_PATH if getattr(request.app.state.settings, "ui", False) else None,
         }
 
     @app.get("/api/health", tags=["system"], summary="liveness (no token required)")
@@ -207,7 +226,12 @@ def install_system_routes(app: FastAPI) -> None:
         responses={401: DOCUMENTED_ERRORS[401]},
     )
     def version() -> dict[str, Any]:
-        """The enums a client switches on, so nothing has to guess at spellings."""
+        """The enums a client switches on, so nothing has to guess at spellings.
+
+        The extra blocks are the console's dropdowns: a front end that hard-codes
+        ``satellite``/``sub``/``full`` drifts the day a kind is added, and this costs one
+        request per page load.
+        """
         return {
             "version": __version__,
             "api": API_SCHEMA,
@@ -215,6 +239,13 @@ def install_system_routes(app: FastAPI) -> None:
             "session_statuses": list(SESSION_STATUSES),
             "event_types": list(EVENT_TYPES),
             "plan_artefact_kinds": sorted(PLAN_ARTIFACTS),
+            "channel_kinds": list(CHANNEL_KINDS),
+            "spl_weightings": list(WEIGHTINGS),
+            "spl_time_weights": ["fast", "slow"],
+            "mic_capsules": ["left", "right", "first", "mean"],
+            "smoothing_options": [f"1/{n}" for n in SMOOTHING_FRACTIONS],
+            "qc_verdicts": list(QC_VERDICTS),
+            "ui": UI_PATH if getattr(app.state.settings, "ui", False) else None,
         }
 
     @app.get(
@@ -277,8 +308,9 @@ def serve(
 def banner_text(settings: ServerSettings, *, stream: Any = None) -> None:
     """Where the server is listening and how it is guarded, on stderr before the bind."""
     auth = "bearer token required" if settings.auth_required else "DISABLED (no token given)"
+    front = f"console at {UI_PATH}, docs at /docs" if settings.ui else "API only, docs at /docs"
     lines = [
-        f"minirew {__version__} control API on {settings.url} (docs at /docs)",
+        f"minirew {__version__} control API on {settings.url} ({front})",
         f"  auth: {auth}",
         f"  run store: {settings.runs_dir}  backend: {settings.backend}",
     ]

@@ -12,6 +12,8 @@ MYPY   ?= .venv/bin/mypy
 # drops below that without a written reason in the same file.
 COV_FAIL_UNDER ?= 85
 BENCH_ARGS     ?= --compare
+# Where the console smoke leaves the payloads the jsdom render check replays.
+WEB_FIXTURES   ?= .ci/web-fixtures
 
 # uv is the environment manager of record: `uv sync` then `uv run make <target>`.
 # The CI jobs install with `uv sync --frozen` themselves (scripts/ci/uv_env.sh), so every
@@ -21,7 +23,7 @@ UV ?= uv
 .DEFAULT_GOAL := help
 .PHONY: help install sync lint lint-fix format type test quick cov floor bench bench-update \
         smoke ci hooks fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots \
-        optimize-check report-goldens clean help-ci
+        optimize-check report-goldens web-check clean help-ci
 
 help: ## show these targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -94,6 +96,9 @@ snapshots: ## re-record the `xml inspect|diff|validate` tables under tests/golde
 optimize-check: ## optimiser end to end on the fake backend: measure, plan, four artefacts, check
 	bash scripts/ci/optimize_check.sh
 
+web-check: ## the web console: script syntax, live SSE smoke, and the jsdom render check
+	FIXTURES=$(WEB_FIXTURES) bash scripts/ci/web_check.sh
+
 report-goldens: ## re-record the plan/report goldens under tests/golden/report/ (read the diff!)
 	$(PYTHON) scripts/dev/report_goldens.py
 
@@ -113,5 +118,6 @@ help-ci: ## show which CI job runs which target
 	@echo "(snap)    -> make snapshots     (scripts/dev/minidsp_snapshots.py: the xml CLI tables)"
 	@echo "(plan)    -> make optimize-check (scripts/ci/optimize_check.sh: the CI plan check, mini-lu3.6)"
 	@echo "(goldens) -> make report-goldens (scripts/dev/report_goldens.py: the plan/report goldens)"
+	@echo "(web)     -> make web-check      (scripts/ci/web_check.sh: the console render + SSE smoke, mini-pep.2)"
 	@echo "ci        -> make ci            (scripts/ci/run_all.sh: ci.yml + benchmark.yml, through act-mcp)"
 	@echo "hooks     -> make hooks         (post-commit hook that runs make ci; docs/ci.md)"

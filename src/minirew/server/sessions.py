@@ -9,7 +9,7 @@ against:
     ``202`` with the session record, or ``409 device_busy`` naming the session that has
     the device.
 ``GET /api/sessions/{id}``
-    status plus the journal's per-job rows and the level table.
+    status plus the journal's per-job rows, the level table and the QC verdicts.
 ``GET /api/sessions/{id}/events``
     the SSE stream (``job_started`` / ``job_done`` / ``progress`` / a terminal event),
     replayable via ``Last-Event-ID`` and the only route that also takes ``?access_token``.
@@ -107,7 +107,14 @@ def list_sessions(request: Request) -> dict[str, Any]:
 def get_session(session_id: str, request: Request) -> dict[str, Any]:
     hub: SessionHub = get_hub(request)
     record = hub.get(session_id)
-    return {**record.to_json_dict(), "jobs": hub.jobs(session_id), "levels": hub.levels(session_id)}
+    return {
+        **record.to_json_dict(),
+        "jobs": hub.jobs(session_id),
+        "levels": hub.levels(session_id),
+        # The QC table the console renders: one row per job with its verdict and advice.
+        # A client that only wants one job's curves asks /api/sessions/{id}/plots/{job}.
+        "qc": hub.qc(session_id),
+    }
 
 
 @router.post(

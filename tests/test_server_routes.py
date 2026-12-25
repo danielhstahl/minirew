@@ -17,6 +17,7 @@ Everything runs in-process against :class:`~minirew.audio_io.FakeBackend`.
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import sys
@@ -231,14 +232,18 @@ class TestOpenApi:
         scheme = next(iter(schemes.values()))
         assert scheme["type"] == "http" and scheme["scheme"] == "bearer"
         tags = {tag["name"] for tag in spec.get("tags", [])}
-        assert {"system", "profiles", "sessions", "optimizer"} <= tags
-        # every guarded route says it needs the token
+        assert {"system", "profiles", "sessions", "optimizer", "ui"} <= tags
+        # Every route says whether it needs the token, and the unauthenticated set is
+        # exactly the things that are not secrets: the index, the healthcheck and the
+        # console itself (its own calls still carry the token - mini-pep.2).
+        unauthenticated = {"/", "/api/health", "/ui", "/ui/{asset}"}
         for path, operations in spec["paths"].items():
             for verb, operation in operations.items():
-                if path in {"/", "/api/health"}:
-                    continue
                 security = operation.get("security") or spec.get("security")
+                if path in unauthenticated:
+                    continue
                 assert security, f"{verb.upper()} {path} is documented as unauthenticated"
+        assert unauthenticated <= set(spec["paths"]), "a public route vanished from the document"
 
     def test_the_error_envelope_is_a_documented_schema(self, client: TestClient) -> None:
         spec = client.get("/openapi.json").json()
@@ -359,7 +364,29 @@ class TestServeCommand:
         assert payload["port"] == 9, "the flag/env precedence is what the banner will say"
         assert payload["auth"] is True
         assert payload["root"] == str(tmp_path)
+        assert payload["ui"] is True and payload["ui_url"] == "/ui"
         assert "token" not in payload, "the secret is never part of the published settings"
+
+    def test_the_console_can_be_left_off_from_the_command_line(self, tmp_path: Any) -> None:
+        """`--no-ui` is the answer to "I only want the API on this box"."""
+        result = run_cli("serve", "--no-ui", "--print-config", "--root", str(tmp_path))
+        assert result.returncode == 0, result.stderr
+        payload = body(result)
+        assert payload["ui"] is False and payload["ui_url"] is None
+
+    def test_the_banner_points_at_the_console_too(self) -> None:
+        from minirew.server import ServerSettings
+        from minirew.server.app import banner_text
+
+        lines = io.StringIO()
+        banner_text(ServerSettings.resolve(root="runs", token="t"), stream=lines)
+        text = lines.getvalue()
+        assert "console at /ui" in text
+        assert "docs at /docs" in text
+
+        quiet = io.StringIO()
+        banner_text(ServerSettings.resolve(root="runs", token="t", ui=False), stream=quiet)
+        assert "API only" in quiet.getvalue()
 
     def test_a_routable_bind_without_a_token_is_refused(self) -> None:
         import os

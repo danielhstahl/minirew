@@ -51,6 +51,7 @@ from ..session import MeasurementSession, MeasurementStore
 from ..util import Duration, iso_now, slug
 from .errors import ApiError
 from .progress import ProgressLog
+from .quality import QcThresholds, qc_from_event, qc_from_journal
 from .store import ProfileStore, describe_file, resolve_inside, safe_name
 
 #: What a session may be asked to measure (the ticket's ``measurement kinds``).
@@ -91,6 +92,8 @@ JOB_EVENTS = {
     "failed": "job_failed",
     "skipped": "job_skipped",
 }
+#: Job events that carry a measurement, and so carry a QC verdict with it.
+QC_EVENTS = {"job_done": "done", "job_failed": "failed", "job_skipped": "skipped"}
 
 log = get_logger("server")
 
@@ -475,6 +478,33 @@ class SessionHub:
             reader = csv.DictReader(handle)
             return [{key: _number_or_text(value) for key, value in row.items()} for row in reader]
 
+    def qc(self, session_id: str) -> list[dict[str, Any]]:
+        """One QC row per job: the numbers, the verdict and the advice (see :mod:`.quality`).
+
+        Prefer each job's ``meta.json`` - it is written as that job finishes, so a run that
+        died half-way still reads back - and fall back to ``levels.csv``, then to the bare
+        journal row for a job that never got measured.
+        """
+        store = self.store(session_id)
+        thresholds = QcThresholds.from_mapping(store.manifest().get("rig"))
+        by_job = {str(row.get("job")): row for row in self.levels(session_id)}
+        rows: list[dict[str, Any]] = []
+        for state in store.load_state().values():
+            meta: dict[str, Any] | None = None
+            meta_path = store.path / slug(state.id) / "meta.json"
+            if meta_path.is_file():
+                with contextlib.suppress(OSError, json.JSONDecodeError):
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            rows.append(
+                qc_from_journal(
+                    state.to_json_dict(),
+                    meta=meta,
+                    level=by_job.get(state.id),
+                    thresholds=thresholds,
+                )
+            )
+        return rows
+
     def jobs(self, session_id: str) -> list[dict[str, Any]]:
         """The journal's per-job states (status, attempts, warnings, artefact names)."""
         states = self.store(session_id).load_state()
@@ -620,7 +650,7 @@ class SessionHub:
                 channels=options["channels"],
                 positions=options["positions"],
                 level_dbfs=options["level_dbfs"],
-                progress=progress_hook(record, events, session_id, cancel),
+                progress=progress_hook(record, events, session_id, cancel, rig=rig),
             )
             jobs = session.plan()
             record.jobs_total = len(jobs)
@@ -724,19 +754,33 @@ class SessionHub:
 
 
 def progress_hook(
-    record: SessionRecord, events: ProgressLog, session_id: str, cancel: threading.Event
+    record: SessionRecord,
+    events: ProgressLog,
+    session_id: str,
+    cancel: threading.Event,
+    *,
+    rig: Rig | None = None,
 ) -> Callable[..., None]:
     """The hook handed to ``MeasurementSession``: republish, count, and honour cancel.
 
     Raising :class:`~minirew.errors.SessionCancelled` here is what stops the loop: the
     session catches per-job failures itself, so every remaining job fails immediately
     without touching the audio path, and the journal is repaired afterwards.
+
+    Each finished job also gets its QC verdict attached (``qc`` on the event) - the same
+    sentence :func:`minirew.server.quality` writes for the journal, so the row a browser
+    paints while the sweep is running and the row it paints after a refresh cannot disagree.
+    ``rig`` supplies the thresholds (``min_snr_db``, ``clip_retry_step_db``) the judgement uses.
     """
+    thresholds = QcThresholds.from_mapping(None if rig is None else rig.to_json_dict())
 
     def progress(event: str, **info: Any) -> None:
         if cancel.is_set():
             raise SessionCancelled("cancelled through the control API")
         name = JOB_EVENTS.get(str(event), str(event))
+        if name in QC_EVENTS:
+            info = dict(info)
+            info["qc"] = qc_from_event(info, thresholds=thresholds, status=QC_EVENTS[name])
         events.publish(name, session_id=session_id, **info)
         if name in ("job_done", "job_failed", "job_skipped"):
             record.jobs_done += 1
@@ -941,6 +985,7 @@ __all__ = [
     "JOB_EVENTS",
     "LEVEL_PROBE_S",
     "MEASUREMENT_KINDS",
+    "QC_EVENTS",
     "ROOT_ARTIFACTS",
     "SESSION_STATUSES",
     "BackendFactory",

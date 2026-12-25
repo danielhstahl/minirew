@@ -1,0 +1,332 @@
+/*
+  web_render_check.js - render the console in a DOM and drive it with a real measurement.
+
+  `web_ui_smoke.py` proves the wire contract against a live server; this proves the other
+  half of the acceptance wording: the served page actually *renders the profile editor* and
+  paints the progress and the results when a measurement arrives.  There is no browser on a
+  CI runner, so:
+
+  * `jsdom` gives the document (optional - the check reports SKIP when it is not installed),
+  * `fetch` is stubbed from the fixtures the smoke test recorded (`--fixtures DIR`), so what
+    gets rendered is a real measurement from the fake rig, not an invented JSON,
+  * `EventSource` is a stub that replays the recorded SSE frames in order,
+  * `getContext('2d')` is a recording stub, because "the plot was drawn" has to mean
+    something when nothing can be rasterised.
+
+  Run it (see scripts/ci/web_check.sh):
+
+      node scripts/ci/web_render_check.js <fixture-dir>
+
+  Exit 0 all checks passed, 1 a check failed, 3 jsdom/fixtures are missing (nothing to check).
+*/
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const REPO = path.resolve(__dirname, '..', '..');
+const STATIC = path.join(REPO, 'src', 'minirew', 'server', 'static');
+const SCRIPTS = ['api.js', 'rigform.js', 'plot.js', 'session.js', 'ui.js'];
+const fixtureDir = process.argv[2] ? path.resolve(process.argv[2]) : null;
+
+function resolveJsdom() {
+  const candidates = [];
+  if (process.env.JSDOM_PATH) candidates.push(process.env.JSDOM_PATH);
+  candidates.push(path.join(REPO, '.ci', 'jsdom', 'node_modules', 'jsdom'));
+  candidates.push('jsdom');
+  for (const candidate of candidates) {
+    try {
+      return require(candidate);
+    } catch (err) { /* try the next one */ }
+  }
+  return null;
+}
+
+// ------------------------------------------------------------------- reporting
+
+const results = [];
+function check(name, ok, detail) {
+  results.push({ name: name, ok: !!ok, detail: detail || '' });
+  console.log('  ' + (ok ? 'PASS' : 'FAIL') + '  ' + name + (detail ? ' - ' + detail : ''));
+  return !!ok;
+}
+function equal(name, got, want) {
+  return check(name, got === want, got === want ? '' : 'got ' + JSON.stringify(got) +
+    ', want ' + JSON.stringify(want));
+}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until(what, predicate, ms) {
+  const deadline = Date.now() + (ms || 5000);
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await sleep(15);
+  }
+  return check(what, false, 'never happened within the timeout');
+}
+
+// ---------------------------------------------------------------- stubs
+
+/** Every `2d` call is counted, so "the curve was drawn" is a number, not a hope. */
+function canvasContext(kind) {
+  const canvas = this;
+  const calls = { stroke: 0, fillText: 0, setTransform: 0, beginPath: 0, kind: kind };
+  canvas.__calls = calls;
+  const handler = {
+    get(target, key) {
+      if (key in target) return target[key];
+      return function () {
+        if (key in calls) calls[key] += 1;
+        return undefined;
+      };
+    },
+    set(target, key, value) { target[key] = value; return true; }
+  };
+  const base = {
+    canvas: canvas,
+    setTransform: function () { calls.setTransform += 1; },
+    clearRect: function () {},
+    measureText: function () { return { width: 10 }; }
+  };
+  return new Proxy(base, handler);
+}
+
+function makeFetch(fixtures, posted) {
+  const read = (name) => JSON.parse(fs.readFileSync(path.join(fixtures, name), 'utf8'));
+  const respond = (payload, status) => {
+    const code = status || 200;
+    return {
+      ok: code === 200,
+      status: code,
+      url: 'stub',
+      text: async () => JSON.stringify(payload)
+    };
+  };
+  return async function fetch(url, options) {
+    const target = String(url);
+    if (process.env.WEB_RENDER_DEBUG) console.error('fetch', (options && options.method) || 'GET', target);
+    const method = ((options && options.method) || 'GET').toUpperCase();
+    if (method === 'POST') {
+      posted.push({ url: target, body: options && options.body ? JSON.parse(options.body) : {} });
+      if (target === '/api/sessions') return respond(read('new-session.json'));
+      return respond({});
+    }
+    if (target === '/api/health') return respond(read('health.json'));
+    if (target === '/api/version') return respond(read('version.json'));
+    if (target === '/api/devices') return respond(read('devices.json'));
+    if (target === '/api/profiles') return respond(read('profiles.json'));
+    if (target.startsWith('/api/profiles/')) {
+      const name = decodeURIComponent(target.slice('/api/profiles/'.length));
+      const file = path.join(fixtures, 'profile-' + name + '.json');
+      if (fs.existsSync(file)) return respond(read('profile-' + name + '.json'));
+      const all = read('profiles.json');
+      const found = (all.profiles || []).find((row) => row.name === name);
+      return found
+        ? respond({ summary: found, rig: read('profile-smoke-rig.json').rig })
+        : respond({ error: { code: 'not_found', message: 'no profile ' + name, status: 404 } }, 404);
+    }
+    if (target === '/api/sessions') return respond(read('sessions.json'));
+    const plot = /\/api\/sessions\/[^/]+\/plots\/(.+)$/.exec(target);
+    if (plot) {
+      const file = path.join(fixtures, 'plots', decodeURIComponent(plot[1]) + '.json');
+      if (fs.existsSync(file)) return respond(JSON.parse(fs.readFileSync(file, 'utf8')));
+      return respond({ error: { code: 'not_found', message: 'no plot', status: 404 } }, 404);
+    }
+    if (/^\/api\/sessions\/[^/]+$/.test(target)) return respond(read('session.json'));
+    return respond({ error: { code: 'not_found', message: 'stub: ' + method + ' ' + target, status: 404 } }, 404);
+  };
+}
+
+/** The SSE client, replayed from the recorded frames instead of a socket. */
+function installEventSource(window, fixtures) {
+  const frames = JSON.parse(fs.readFileSync(path.join(fixtures, 'events.json'), 'utf8'));
+  const made = [];
+  class FakeEventSource {
+    constructor(url) {
+      this.url = url;
+      this.listeners = {};
+      this.readyState = 0;
+      this.closed = false;
+      made.push(this);
+      window.__stream = this;
+      this.connect();
+    }
+
+    addEventListener(type, handler) {
+      (this.listeners[type] = this.listeners[type] || []).push(handler);
+    }
+
+    connect() {
+      this.readyState = 1;
+      if (this.onopen) this.onopen();
+      // delivered on a later tick, the way a socket would
+      setTimeout(() => this.replay(), 0);
+    }
+
+    replay() {
+      frames.forEach((frame) => {
+        (this.listeners[frame.type] || []).forEach((handler) => {
+          handler({ data: JSON.stringify(frame.data), lastEventId: String(frame.seq || 0) });
+        });
+      });
+      this.readyState = 2;
+      if (this.onerror) this.onerror({});
+    }
+
+    close() { this.closed = true; }
+  }
+  window.EventSource = FakeEventSource;
+  window.__streams = made;
+  return frames.length;
+}
+
+// ---------------------------------------------------------------- the run
+
+async function main() {
+  const jsdom = resolveJsdom();
+  if (!jsdom) {
+    console.log('web_render_check: SKIP (no jsdom - npm install --prefix .ci/jsdom jsdom)');
+    return 3;
+  }
+  if (!fixtureDir || !fs.existsSync(path.join(fixtureDir, 'session.json'))) {
+    console.log('web_render_check: SKIP (no fixtures; run web_ui_smoke.py --fixtures DIR)');
+    return 3;
+  }
+  const { JSDOM, VirtualConsole } = typeof jsdom.JSDOM === 'function' ? jsdom
+    : { JSDOM: jsdom, VirtualConsole: null };
+  console.log('console render check against fixtures ' + fixtureDir);
+
+  const posted = [];
+  // jsdom 26 renamed sendTo -> forwardTo; either name is fine, and silence is not.
+  let virtualConsole;
+  if (VirtualConsole) {
+    virtualConsole = new VirtualConsole();
+    if (virtualConsole.forwardTo) virtualConsole.forwardTo(console);
+    else if (virtualConsole.sendTo) virtualConsole.sendTo(console);
+  }
+  const dom = new JSDOM(fs.readFileSync(path.join(STATIC, 'index.html'), 'utf8'), {
+    url: 'http://127.0.0.1:8033/ui/',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+    virtualConsole: virtualConsole
+  });
+  const window = dom.window;
+  // The operator pastes the token once and the browser remembers it; do the same here,
+  // before the scripts run, so the console boots the way a second visit does.
+  window.localStorage.setItem('minirew.token', 'fixture-token');
+  window.fetch = makeFetch(fixtureDir, posted);
+  window.HTMLCanvasElement.prototype.getContext = canvasContext;
+  window.URL.createObjectURL = () => 'blob:stub';
+  window.confirm = () => true;
+  window.prompt = () => 'copied-rig';
+  const frameCount = installEventSource(window, fixtureDir);
+
+  SCRIPTS.forEach((name) => {
+    window.eval(fs.readFileSync(path.join(STATIC, name), 'utf8'));
+  });
+
+  // 1 - the editor hydrates from the profile the server serves -------------------
+  await until('the console finished booting', () => window.minirew && window.minirew.ui);
+  const doc = window.document;
+  const select = doc.getElementById('profile-select');
+  await until('the profile list arrived', () => select.options.length > 0);
+  check('the profile dropdown is populated', select.options.length > 0,
+    select.options.length + ' profiles');
+  // wait for boot's own load to settle before driving the select, or the two race
+  await until('the first profile finished loading', () => window.minirew.ui.state.profileName);
+
+  select.value = 'smoke-rig';
+  select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until('the editor filled in',
+    () => doc.querySelector('[data-key="name"]').value === 'smoke-rig');
+  equal('the editor renders all seven Flex HT outputs',
+    doc.querySelectorAll('#channel-rows tr').length, 7);
+  const firstRow = doc.querySelector('#channel-rows tr');
+  equal('the first output is L on output 1',
+    firstRow.querySelector('[data-field="name"]').value + '/' +
+      firstRow.querySelector('[data-field="output"]').value, 'L/1');
+  equal('with the sub on the sub row',
+    doc.querySelectorAll('#channel-rows tr')[5].querySelector('[data-field="kind"]').value, 'sub');
+  equal('the mic positions are listed',
+    doc.querySelectorAll('#position-rows tr').length, 1);
+  equal('and the rig name is in the name field',
+    doc.querySelector('[data-key="name"]').value, 'smoke-rig');
+  equal('the sample rate survived parsing',
+    doc.querySelector('[data-key="samplerate"]').value, '48000');
+  equal('the measure panel lists one row per output',
+    doc.querySelectorAll('#speaker-rows tr').length, 7);
+  equal('the smoothing options came from the server',
+    doc.querySelectorAll('#smoothing-chips input').length > 3, true);
+
+  // 2 - saving the edited profile posts the whole rig ---------------------------
+  doc.querySelector('[data-key="name"]').value = 'smoke-rig';
+  posted.length = 0;
+  doc.getElementById('btn-save-profile').click();
+  await until('saving posted a profile', () => posted.some((p) => p.url === '/api/profiles'));
+  const saved = posted.find((p) => p.url === '/api/profiles');
+  check('save posts the rig document', !!saved && saved.body.rig.channels.length === 7,
+    saved ? saved.body.channels ? 'rows' : 'channels' : 'nothing posted');
+  check('including the sweep parameters',
+    !!saved && saved.body.rig.channels.every((c) => c.sweep && c.sweep.fend > c.sweep.fstart));
+
+  // 3 - "measure all" drives a session over the stream --------------------------
+  posted.length = 0;
+  doc.querySelector('.tab[data-tab="measure"]').click();
+  equal('the measure panel is shown',
+    doc.getElementById('panel-measure').classList.contains('hidden'), false);
+  doc.getElementById('btn-measure-all').click();
+  await until('measure-all posted a session', () => posted.some((p) => p.url === '/api/sessions'));
+  const start = posted.find((p) => p.url === '/api/sessions');
+  equal('measure-all asks for the profile', start.body.profile, 'smoke-rig');
+  check('and does not name channels (that means "all")',
+    start.body.channels === undefined, JSON.stringify(start.body));
+  await until('the SSE stream opened', () => window.__streams.length > 0);
+  equal('with the token in the query, as EventSource must',
+    /access_token=/.test(window.__streams[0].url), true);
+  await until('the live table filled from the stream',
+    () => doc.querySelectorAll('#live-rows tr').length === 7);
+  equal('one live row per sweep', doc.querySelectorAll('#live-rows tr').length, 7);
+  equal('every frame was replayed into the event log',
+    doc.querySelectorAll('#event-log li').length, frameCount);
+  const verdicts = Array.from(doc.querySelectorAll('#live-rows .verdict'))
+    .map((node) => node.textContent);
+  check('each live row carries a QC verdict',
+    verdicts.length === 7 && verdicts.every((v) => v && v !== 'pending'), verdicts.join(','));
+  equal('the progress bar finished at 100%',
+    doc.getElementById('live-progress').value, 100);
+
+  // 4 - the completed measurements are listed with their plots ------------------
+  await until('the results rendered', () => doc.querySelectorAll('#result-cards .card').length === 7);
+  equal('one card per measurement', doc.querySelectorAll('#result-cards .card').length, 7);
+  const canvases = Array.from(doc.querySelectorAll('#result-cards canvas'));
+  equal('each card drew both inline plots', canvases.length, 14);
+  check('the plot code actually ran (strokes on both canvases)',
+    canvases.every((canvas) => canvas.__calls && canvas.__calls.stroke > 0),
+    canvases.map((canvas) => (canvas.__calls || {}).stroke).join(','));
+  const redo = doc.querySelectorAll('#result-cards [data-redo]');
+  check('each card can be redone on its own', redo.length >= 7, redo.length + ' redo buttons');
+
+  // 5 - the keyboard does the same thing a button does -------------------------
+  posted.length = 0;
+  doc.getElementById('tab-rig').click();
+  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+  await until('the a key measures all', () => posted.some((p) => p.url === '/api/sessions'));
+  check('a keyboard shortcut started the same session', true);
+  posted.length = 0;
+  const input = doc.querySelector('[data-key="name"]');
+  input.focus();
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+  await sleep(40);
+  check('typing a letter in a field does not start a run',
+    posted.filter((p) => p.url === '/api/sessions').length === 0);
+
+  const failed = results.filter((row) => !row.ok);
+  console.log('\nweb_render_check: ' + (failed.length ? 'FAILED' : 'OK') +
+    ' (' + (results.length - failed.length) + '/' + results.length + ' checks)');
+  return failed.length ? 1 : 0;
+}
+
+main().then((code) => process.exit(code)).catch((error) => {
+  console.log('web_render_check: ERROR ' + (error && error.stack || error));
+  process.exit(1);
+});

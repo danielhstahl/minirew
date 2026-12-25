@@ -798,6 +798,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         root=args.root,
         backend=args.backend,
         allow_unauthenticated=bool(getattr(args, "allow_unauthenticated", False)),
+        ui=getattr(args, "ui", None),
     )
     settings.validate()
     if bool(getattr(args, "print_config", False)):
@@ -1130,6 +1131,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow-unauthenticated",
         action="store_true",
         help="allow a non-loopback bind with no token (a trusted network is assumed)",
+    )
+    p.add_argument(
+        "--no-ui",
+        dest="ui",
+        action="store_false",
+        default=None,
+        help="do not serve the web console at /ui (API only)",
     )
     p.add_argument(
         "--dev", action="store_true", help="reload on source changes (needs the source tree)"

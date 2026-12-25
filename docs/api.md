@@ -230,10 +230,50 @@ profile. It never takes the device, so a front end may poll it while a run is in
 read them back. The plan refuses to be written for a channel it cannot fit, so the failure
 mode is an error envelope, never a half-applied preset.
 
+## Quality checks, and the plot data
+
+Every finished job carries a **QC verdict**, computed once in `src/minirew/server/quality.py`
+and published in three places so a front end, a CSV and a script all agree:
+
+* on the session resource as `qc` - one row per job with `status`, `verdict`, `suggestion`,
+  `peak_dbfs`, `snr_db`, `spl_db`, `fmax_hz`, `taps`, `latency_ms`, `clnr_db`, `target_error_db`
+  and `warnings`; a channel that was planned but never measured still gets a row,
+* on each `job_done` / `job_failed` event as `qc`, so a live table can update the row the
+  moment its sweep ends rather than waiting for the session,
+* on disk as `<slug>/verdicts.json`, next to the same numbers in the measurement metadata.
+
+The verdicts are `ok`, `off-level`, `no-signal`, `low-snr`, `clipped`, `no-input`, `error`,
+`cancelled` and `skipped`; each non-`ok` one brings a `suggestion` the console shows next to
+the verdict ("lower input gain ~5.5 dB", "connect the measurement input"). The thresholds -
+peak floor, SNR floor, level tolerance, CLNR floor, max taps, minimum fmax - are per-profile
+fields (`level_check`, `qc` in the rig), so a room's limits travel with its rig; the defaults
+are `QcThresholds` in the QC module.
+
+`GET /api/quality-checks` (or `--json` on the CLI's `quality-checks` command) is the same
+rules as a standalone endpoint, for a session that is already on disk.
+
+`GET /api/sessions/{id}/plots/{job}?smoothing=1/6&points=800` returns the decimated curves
+for one finished job - `magnitude` (`x`, `db`, `points`, `octaves` when smoothed) and `ir`
+(`t_ms`, `db`, `window_hz`, `preecho_ms`) - plus the smoothed `target` curve and that job's
+`qc`. Decimation (min/max per bucket, so peaks survive) happens server-side: the browser is
+never asked to draw 96 000 points. `GET /api/exports/{id}/csv` grew the matching QC columns
+(`peak_dbfs`, `snr_db`, `fmax_hz`, `taps`, `latency_ms`, `clnr_db`, `verdict`).
+
+## The console
+
+`GET /ui` serves a build-free single page out of the package - the profile editor, the run
+panel with live SSE progress and QC verdicts, and the inline plots - and `/` redirects to
+it. It is public like `/docs` is and can be turned off with `--no-ui` (or `[api] ui = false`).
+`docs/web-ui.md` is its manual, including how CI checks it.
+
 ## Testing it
 
 `tests/test_server_api.py` (auth, envelope, logging, system routes),
 `tests/test_server_sessions.py` (the lifecycle against a gated fake backend, so "live" means
-live), `tests/test_server_sse.py` (event order and the ring) and
-`tests/test_server_routes.py` (devices, profiles, OpenAPI, the `serve` command) all run in
-`scripts/ci/test.sh` - the same command CI runs, coverage gate included.
+live), `tests/test_server_sse.py` (event order and the ring), `tests/test_server_quality.py`
+(the verdict rules and the `qc` table), `tests/test_server_plots.py` (decimation and the plot
+payload), `tests/test_server_web.py` (the console is served, is self-contained and matches
+the API) and `tests/test_server_routes.py` (devices, profiles, OpenAPI, the `serve` command)
+all run in `scripts/ci/test.sh` - the same command CI runs, coverage gate included.
+The console also gets a live smoke and a jsdom render check in `scripts/ci/web_check.sh`
+(`make web-check`).

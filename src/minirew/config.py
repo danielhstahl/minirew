@@ -830,6 +830,8 @@ class ApiConfig(_Model):
     max_events: int = Field(default=512, ge=16, le=100_000)
     #: One structured log line per request (method, path, status, duration).
     log_requests: bool = True
+    #: Serve the single-page web console at ``/ui`` (``minirew serve --no-ui`` turns it off).
+    ui: bool = True
 
     @field_validator("bind")
     @classmethod

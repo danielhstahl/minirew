@@ -772,7 +772,33 @@ class MeasurementSession:
                 state.play_level_dbfs = measurement.play_level_dbfs
                 state.error = None
                 measurements.append(measurement)
-                self.progress("done", job=job.id, spl=round(measurement.spl.spl_db, 2))
+                self.progress(
+                    "done",
+                    job=job.id,
+                    spl=round(measurement.spl.spl_db, 2),
+                    # The QC numbers the control API turns into a live verdict.  They are
+                    # published here rather than read back by the client because they exist
+                    # exactly once, in this object, the moment the job finishes.
+                    target_db=(
+                        None
+                        if measurement.spl.target_db is None
+                        else round(measurement.spl.target_db, 2)
+                    ),
+                    peak_dbfs=round(measurement.ir.peak_dbfs, 2),
+                    snr_db=(
+                        None if measurement.ir.snr_db is None else round(measurement.ir.snr_db, 2)
+                    ),
+                    arrival_ms=round(measurement.ir.arrival_ms, 4),
+                    noise_floor_dbfs=(
+                        None
+                        if measurement.ir.noise_floor_dbfs is None
+                        else round(measurement.ir.noise_floor_dbfs, 2)
+                    ),
+                    clipped=measurement.clipped,
+                    retries=measurement.clip_retries,
+                    level_dbfs=measurement.play_level_dbfs,
+                    warnings=list(measurement.warnings),
+                )
             except (ClippedCaptureError, CaptureError, MeasurementFailed) as exc:
                 state.status = "failed"
                 state.error = f"{type(exc).__name__}: {exc}"

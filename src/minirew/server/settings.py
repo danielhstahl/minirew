@@ -34,6 +34,7 @@ from typing import Any
 
 from ..config import AppConfig, load_config
 from ..errors import ConfigError
+from .web import UI_PATH
 
 #: Environment overrides, applied between the config file and the command line.
 ENV_API_TOKEN = "MINIREW_API_TOKEN"
@@ -61,6 +62,8 @@ class ServerSettings:
     max_events: int = 512
     #: One structured log line per request.
     log_requests: bool = True
+    #: Serve the web console at ``/ui`` (off with ``--no-ui`` / ``[api] ui = false``).
+    ui: bool = True
     #: Audio backend name handed to :func:`minirew.audio_io.get_backend`.
     backend: str = "fake"
     #: The config file the ``[api]``/``[optimizer]`` sections came from, if any.
@@ -87,6 +90,7 @@ class ServerSettings:
         max_events: int | str | None = None,
         log_requests: bool | None = None,
         allow_unauthenticated: bool | None = None,
+        ui: bool | None = None,
     ) -> ServerSettings:
         """Merge config file, environment and explicit arguments into one object."""
         if config is None:
@@ -103,6 +107,7 @@ class ServerSettings:
                 _pick(max_events, os.environ.get("MINIREW_API_MAX_EVENTS")), api.max_events
             ),
             log_requests=api.log_requests if log_requests is None else bool(log_requests),
+            ui=api.ui if ui is None else bool(ui),
             backend=str(backend or config.audio.backend),
             config_path=None if config_path is None else str(config_path),
             allow_unauthenticated=bool(allow_unauthenticated),
@@ -181,6 +186,8 @@ class ServerSettings:
             "auth": self.auth_required,
             "max_events": int(self.max_events),
             "log_requests": bool(self.log_requests),
+            "ui": bool(self.ui),
+            "ui_url": UI_PATH if self.ui else None,
         }
 
 

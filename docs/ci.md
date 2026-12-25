@@ -4,7 +4,7 @@ Every commit on this repository runs two GitHub Actions workflows:
 
 | workflow | file | what it gates |
 | --- | --- | --- |
-| CI | `.github/workflows/ci.yml` | **lint + types**, and **tests with the coverage floor** (85 %) + the simulated-rig smoke run |
+| CI | `.github/workflows/ci.yml` | **lint + types**, and **tests with the coverage floor** (85 %) + the simulated-rig smoke run + the optimiser and web-console checks |
 | Benchmark | `.github/workflows/benchmark.yml` | the DSP hot paths against the committed `benchmarks/baseline.json` (20 % gate) |
 
 Both trigger on `push` (every branch), `pull_request` and `workflow_dispatch`, so "after
@@ -183,11 +183,21 @@ make test          # scripts/ci/test.sh --no-lint: floor guard, pytest --cov at 
 make bench         # scripts/ci/bench.sh --compare against benchmarks/baseline.json
 ```
 
-The test job runs one more script after `test.sh`, and it is the only step in either workflow
-that exercises the installed console script rather than the library: `make optimize-check`
-(`scripts/ci/optimize_check.sh`) measures a synthetic room on the fake backend, writes the
-optimiser's four artefacts and finishes with `minirew report --check`. See
-[`docs/optimizer-report.md`](optimizer-report.md) §6.
+The test job runs two more scripts after `test.sh`, and they are the only steps in either
+workflow that exercise an installed console script rather than the library:
+
+* `make optimize-check` (`scripts/ci/optimize_check.sh`) measures a synthetic room on the
+  fake backend, writes the optimiser's four artefacts and finishes with
+  `minirew report --check`. See [`docs/optimizer-report.md`](optimizer-report.md) §6.
+* `make web-check` (`scripts/ci/web_check.sh`) checks the web console three ways: `node
+  --check` over the shipped scripts, `scripts/ci/web_ui_smoke.py` (a real `minirew serve`
+  on a real socket: profile PUT, a session started, the SSE stream followed to its terminal
+  event, the plot data read back), and `scripts/ci/web_render_check.js`, which runs the
+  served page in **jsdom** against the payloads the smoke recorded - the editor renders,
+  saving posts the rig, `a` starts a run, both plots get stroked. jsdom is installed by a
+  best-effort step (`scripts/ci/jsdom_install.sh`, always exit 0); with no network the render
+  check reports SKIP rather than failing the build. See
+  [`docs/web-ui.md`](web-ui.md) §6.
 
 The same `--workflow` idea reaches act itself: `act push --workflow
 .github/workflows/benchmark.yml`, or `-j benchmark` for a single job.

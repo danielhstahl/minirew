@@ -1,0 +1,292 @@
+<!doctype html>
+<!--
+  minirew rig console - the single page `minirew serve` puts on top of its own API.
+
+  No build step, no bundler, no CDN: static files shipped in the package and served from
+  `minirew.server.web`.  Vanilla DOM, one tiny SSE client, two <canvas> plots.  The API is
+  the contract (see docs/api.md); everything this page shows came from it.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#12161d">
+<meta name="color-scheme" content="dark light">
+<title>minirew rig console</title>
+<link rel="stylesheet" href="/ui/style.css">
+<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
+<script defer src="/ui/api.js"></script>
+<script defer src="/ui/rigform.js"></script>
+<script defer src="/ui/plot.js"></script>
+<script defer src="/ui/session.js"></script>
+<script defer src="/ui/ui.js"></script>
+</head>
+<body>
+
+<header class="topbar">
+  <span class="brand">minirew<span class="dim"> rig console</span></span>
+  <span id="server-chip" class="chip" title="server status">connecting&#8230;</span>
+  <form id="token-form" class="token-form" autocomplete="off">
+    <label class="visually-hidden" for="token-input">bearer token</label>
+    <input id="token-input" type="password" spellcheck="false" autocapitalize="off"
+           placeholder="bearer token" aria-describedby="token-hint">
+    <button id="token-save" type="submit" title="remember this token in this browser">use</button>
+  </form>
+  <span id="token-hint" class="dim small"></span>
+  <nav class="toplinks">
+    <a href="/docs" rel="noopener">API</a>
+    <a href="/api/health" rel="noopener">health</a>
+    <a href="#" id="help-link">keys&nbsp;?</a>
+  </nav>
+</header>
+
+<nav id="tabs" role="tablist" aria-label="console panels">
+  <button class="tab" data-tab="rig" role="tab" aria-controls="panel-rig"
+          title="Shift+1">Rig</button>
+  <button class="tab" data-tab="measure" role="tab" aria-controls="panel-measure"
+          title="Shift+2">Measure</button>
+  <button class="tab" data-tab="live" role="tab" aria-controls="panel-live"
+          title="Shift+3">Live<span id="live-badge" class="badge"></span></button>
+  <button class="tab" data-tab="results" role="tab" aria-controls="panel-results"
+          title="Shift+4">Results</button>
+</nav>
+
+<main id="main">
+
+  <!-- ================= rig / profile editor ================= -->
+  <section id="panel-rig" class="panel" role="tabpanel" aria-labelledby="tab-rig">
+    <div id="profile-editor" class="editor">
+      <div class="row wrap">
+        <label class="field grow">profile
+          <select id="profile-select" title="stored rig profiles"></select>
+        </label>
+        <button id="btn-new-profile" title="n - start a new profile from the reference rig">new</button>
+        <button id="btn-save-profile" class="primary" title="s - POST /api/profiles">save</button>
+        <button id="btn-duplicate-profile" title="make a copy of this profile">duplicate</button>
+        <button id="btn-export-profile" title="download the rig document">export</button>
+        <label class="btn file" title="load a rig file (.json) into the editor">import<input
+          id="import-file" type="file" accept=".json,application/json" hidden></label>
+        <button id="btn-delete-profile" class="danger" title="delete this stored profile">delete</button>
+      </div>
+      <p id="profile-note" class="note" role="status"></p>
+
+      <fieldset id="rig-fields">
+        <legend>rig</legend>
+        <div class="grid">
+          <label class="field">name
+            <input id="f-name" type="text" data-key="name" spellcheck="false"></label>
+          <label class="field">output device
+            <input id="f-output-device" type="text" data-key="output_device"
+                   list="device-list" spellcheck="false"></label>
+          <label class="field">input device
+            <input id="f-input-device" type="text" data-key="input_device"
+                   list="device-list" spellcheck="false"></label>
+          <datalist id="device-list"></datalist>
+          <label class="field">sample rate
+            <input data-key="samplerate" data-type="number" type="number" min="8000" max="192000"
+                   step="1"></label>
+          <label class="field">block size
+            <input data-key="blocksize" data-type="number" type="number" min="32" step="1"></label>
+          <label class="field">input channels
+            <input data-key="input_channels" data-type="number" type="number" min="1" max="8"
+                   step="1"></label>
+          <label class="field">mic capsule
+            <select data-key="mic_capsule"></select></label>
+          <label class="field">IR length (s)
+            <input data-key="ir_length_s" data-type="number" type="number" min="0.05" step="0.05"
+                   ></label>
+          <label class="field">smoothing
+            <span class="chips" data-key="smoothing" data-type="list" id="smoothing-chips"></span>
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset id="spl-fields">
+        <legend>SPL target &amp; sweep defaults</legend>
+        <div class="grid">
+          <label class="field">weighting
+            <select data-key="spl_weighting"></select></label>
+          <label class="field">time weight
+            <select data-key="spl_time_weight"></select></label>
+          <label class="field">SPL target for all
+            <input id="f-all-spl" type="number" step="0.5" placeholder="set all rows"></label>
+          <label class="field">min SNR (dB)
+            <input data-key="min_snr_db" data-type="number" type="number" step="0.5"></label>
+          <label class="field">clip retries
+            <input data-key="max_clip_retries" data-type="number" type="number" min="0" max="5"
+                   step="1"></label>
+          <label class="field">clip retry step (dB)
+            <input data-key="clip_retry_step_db" data-type="number" type="number" min="0" step="0.5"
+                   ></label>
+          <label class="field">noise floor window (s)
+            <input data-key="noise_floor_s" data-type="number" type="number" min="0" step="0.1"
+                   ></label>
+        </div>
+        <p class="note">Per-output sweep range, level and SPL target are on the output rows below:
+          a satellite sweeps 100&#8201;Hz&#8202;&#8211;&#8202;20&#8201;kHz, a subwoofer 10&#8201;Hz&#8202;&#8211;&#8202;150&#8201;Hz.</p>
+      </fieldset>
+
+      <fieldset id="channel-fields">
+        <legend>outputs &mdash; Flex HT routing</legend>
+        <div class="scroller">
+          <table id="channel-table" class="grid-table">
+            <thead>
+              <tr>
+                <th scope="col">on</th>
+                <th scope="col">name</th>
+                <th scope="col">out</th>
+                <th scope="col">kind</th>
+                <th scope="col">group</th>
+                <th scope="col">SPL&nbsp;dB</th>
+                <th scope="col">sweep&nbsp;low&nbsp;Hz</th>
+                <th scope="col">high&nbsp;Hz</th>
+                <th scope="col">dur&nbsp;s</th>
+                <th scope="col">level&nbsp;dBFS</th>
+                <th scope="col">speaker&nbsp;x,&#8201;y,&#8201;z&nbsp;m</th>
+                <th scope="col"><span class="visually-hidden">actions</span></th>
+              </tr>
+            </thead>
+            <tbody id="channel-rows"></tbody>
+          </table>
+        </div>
+        <div class="row">
+          <button id="btn-add-channel">add output</button>
+          <button id="btn-apply-sweeps" title="give every row the kind's reference sweep">
+            apply kind sweeps</button>
+          <span class="note" id="channel-note"></span>
+        </div>
+      </fieldset>
+
+      <fieldset id="position-fields">
+        <legend>mic positions (x right, y front, z up, metres from the MLP)</legend>
+        <div class="scroller">
+          <table id="position-table" class="grid-table">
+            <thead>
+              <tr>
+                <th scope="col">name</th>
+                <th scope="col">x</th>
+                <th scope="col">y</th>
+                <th scope="col">z</th>
+                <th scope="col">note</th>
+                <th scope="col"><span class="visually-hidden">actions</span></th>
+              </tr>
+            </thead>
+            <tbody id="position-rows"></tbody>
+          </table>
+        </div>
+        <div class="row"><button id="btn-add-position">add position</button></div>
+      </fieldset>
+    </div>
+  </section>
+
+  <!-- ================= measurement panel ================= -->
+  <section id="panel-measure" class="panel hidden" role="tabpanel" aria-labelledby="tab-measure">
+    <p id="measure-summary" class="note">no profile loaded</p>
+    <div class="row wrap">
+      <fieldset id="position-picker"><legend>measure at</legend><span class="chips"></span></fieldset>
+      <fieldset id="kinds-picker"><legend>what</legend><span class="chips"></span></fieldset>
+      <label class="field">play level dBFS
+        <input id="level-input" type="number" step="0.5" placeholder="profile"></label>
+      <label class="field">run id <span class="dim small">(optional)</span>
+        <input id="run-id-input" type="text" spellcheck="false" placeholder="auto"></label>
+    </div>
+    <div class="row wrap sticky-actions">
+      <button id="btn-measure-all" class="primary big" title="a - measure every enabled output">
+        measure all</button>
+      <button id="btn-measure-checked" title="measure only the ticked outputs">measure selected</button>
+      <button id="btn-cancel-session" class="danger" disabled title="x - stop the run between sweeps">
+        cancel</button>
+      <span id="session-chip" class="chip"></span>
+    </div>
+    <div class="scroller">
+      <table id="speaker-table" class="grid-table">
+        <thead>
+          <tr>
+            <th scope="col"><span class="visually-hidden">measure</span></th>
+            <th scope="col">on</th>
+            <th scope="col">output</th>
+            <th scope="col">kind</th>
+            <th scope="col">out&nbsp;#</th>
+            <th scope="col">target</th>
+            <th scope="col">last measurement</th>
+          </tr>
+        </thead>
+        <tbody id="speaker-rows"></tbody>
+      </table>
+    </div>
+    <details id="session-history">
+      <summary>runs on this server</summary>
+      <ul id="session-list" class="list"></ul>
+    </details>
+  </section>
+
+  <!-- ================= live progress ================= -->
+  <section id="panel-live" class="panel hidden" role="tabpanel" aria-labelledby="tab-live">
+    <div class="row wrap progress-head">
+      <strong id="live-title">idle</strong>
+      <progress id="live-progress" max="100" value="0"></progress>
+      <span id="live-percent">0%</span>
+      <span id="live-timer" class="dim"></span>
+      <button id="btn-cancel-live" class="danger" disabled>cancel</button>
+      <button id="btn-clear-live">clear</button>
+    </div>
+    <div class="scroller">
+      <table id="live-table" class="grid-table qc-table">
+        <thead>
+          <tr>
+            <th scope="col">job</th>
+            <th scope="col">state</th>
+            <th scope="col">SPL</th>
+            <th scope="col">&Delta;&nbsp;dB</th>
+            <th scope="col">peak</th>
+            <th scope="col">SNR</th>
+            <th scope="col">verdict</th>
+            <th scope="col">what to do</th>
+          </tr>
+        </thead>
+        <tbody id="live-rows"></tbody>
+      </table>
+    </div>
+    <details id="event-log-details">
+      <summary>event stream (<span id="event-count">0</span>)</summary>
+      <ol id="event-log" class="log"></ol>
+    </details>
+  </section>
+
+  <!-- ================= results ================= -->
+  <section id="panel-results" class="panel hidden" role="tabpanel" aria-labelledby="tab-results">
+    <div class="row wrap">
+      <span id="results-head" class="note">no run selected</span>
+      <label class="field">smoothing
+        <select id="smoothing-select"></select></label>
+      <button id="btn-refresh-results">refresh</button>
+    </div>
+    <div id="result-cards" class="cards"></div>
+  </section>
+</main>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<div id="help" class="overlay hidden" role="dialog" aria-modal="true" aria-label="keyboard shortcuts">
+  <div class="sheet">
+    <h2>keys</h2>
+    <ul class="keys">
+      <li><kbd>1</kbd>&#8230;<kbd>9</kbd><span>measure that output (from the Measure panel)</span></li>
+      <li><kbd>a</kbd><span>measure all enabled outputs</span></li>
+      <li><kbd>.</kbd><span>repeat the last measurement action</span></li>
+      <li><kbd>x</kbd><span>cancel the running session</span></li>
+      <li><kbd>s</kbd><span>save the profile (<kbd>Ctrl</kbd>+<kbd>S</kbd> anywhere)</span></li>
+      <li><kbd>n</kbd><span>new profile</span></li>
+      <li><kbd>Shift</kbd>+<kbd>1..4</kbd><span>switch panel</span></li>
+      <li><kbd>j</kbd>/<kbd>k</kbd><span>next / previous measurement (Results)</span></li>
+      <li><kbd>r</kbd><span>redo the selected measurement</span></li>
+      <li><kbd>?</kbd><span>this list, <kbd>Esc</kbd> closes it</span></li>
+    </ul>
+    <p class="note">Keys are ignored while you are typing in a field. Everything here is also a
+      button, so the console works with a thumb on a phone.</p>
+    <button id="help-close" class="primary">close</button>
+  </div>
+</div>
+
+</body>
+</html>

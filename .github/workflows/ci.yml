@@ -90,6 +90,19 @@ jobs:
       # validate the lot (`minirew report --check`).  Needs no sound card and no miniDSP.
       - name: Optimiser plan check (four artefacts, validated)
         run: bash scripts/ci/optimize_check.sh
+      # The web console (mini-pep.2): its scripts are syntax-checked, a real `minirew serve`
+      # is booted and driven - profile saved, one sweep streamed over SSE, plot data read -
+      # and, when jsdom is available, the served page is executed against a DOM to prove it
+      # renders the profile editor and paints the results. The jsdom install is best effort
+      # (it always exits 0); the checks that use it are not.
+      - name: Node toolchain for the console render check
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install jsdom (optional; the render check skips without it)
+        run: bash scripts/ci/jsdom_install.sh
+      - name: Web console check (render + SSE smoke)
+        run: bash scripts/ci/web_check.sh
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v4
