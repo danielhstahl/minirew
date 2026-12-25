@@ -8,6 +8,10 @@
 #   scripts/ci/web_check.sh --fixtures DIR  where to write the recorded payloads
 #   JSDOM_PATH=/path/to/jsdom scripts/ci/web_check.sh
 #
+# The recorded payloads go to a temporary directory unless FIXTURES/--fixtures says
+# otherwise, because a fixed path is a shared path and two runs would read each other's
+# half-written fixtures.
+#
 # Why a script next to ``test.sh`` rather than more pytest? The smoke needs a *real*
 # ``minirew serve`` on a real socket (the console is a browser client, not a library), and
 # the render half needs node. Both are one step in the CI test job, and
@@ -26,7 +30,7 @@ cd "$ROOT"
 ensure_venv auto
 resolve_tools
 
-FIXTURES="${FIXTURES:-$ROOT/.ci/web-fixtures}"
+FIXTURES="${FIXTURES:-}"
 RENDER=1
 JSON=""
 while [[ $# -gt 0 ]]; do
@@ -55,6 +59,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 status=0
+if [[ -z "${FIXTURES:-}" ]]; then
+  # A fixed path would be shared by two runs of CI (a post-commit hook fired while a manual
+  # `make web-check` is still going), and the render half reads what the smoke wrote.
+  FIXTURES="$(mktemp -d "${TMPDIR:-/tmp}/minirew-web-fixtures-XXXXXX")"
+  CLEANUP_FIXTURES=1
+  trap '[[ -n "${CLEANUP_FIXTURES:-}" ]] && rm -rf "$FIXTURES"' EXIT
+fi
 mkdir -p "$(dirname "$FIXTURES")"
 
 # 1/3 ---------------------------------------------------------- the scripts parse

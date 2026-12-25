@@ -12,8 +12,9 @@ MYPY   ?= .venv/bin/mypy
 # drops below that without a written reason in the same file.
 COV_FAIL_UNDER ?= 85
 BENCH_ARGS     ?= --compare
-# Where the console smoke leaves the payloads the jsdom render check replays.
-WEB_FIXTURES   ?= .ci/web-fixtures
+# Where the console smoke leaves the payloads the jsdom render check replays.  Empty means
+# a temporary directory, which is what two runs sharing a checkout want.
+WEB_FIXTURES   ?=
 
 # uv is the environment manager of record: `uv sync` then `uv run make <target>`.
 # The CI jobs install with `uv sync --frozen` themselves (scripts/ci/uv_env.sh), so every
