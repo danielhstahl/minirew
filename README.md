@@ -42,6 +42,7 @@ minirew measure --backend fake --run-id demo
 # What the pipeline produced
 minirew summary --run-id demo
 minirew trims --run-id demo            # SPL-matching gain trims from the run
+minirew delays --run-id demo           # REW time alignment -> per-output delays
 
 # Real hardware
 minirew devices
@@ -121,7 +122,7 @@ optimized against; `[target]` in the config file reaches the same objects throug
 
 | command | status |
 | --- | --- |
-| `devices`, `measure`, `summary`, `trims`, `merge`, `identify`, `smoke`, `rig`, `config`, `version` | implemented |
+| `devices`, `measure`, `summary`, `trims`, `delays`, `merge`, `identify`, `smoke`, `rig`, `config`, `version` | implemented |
 | `xml write` | implemented: a template preset + a TOML plan in, a complete Flex HT preset out (§ [docs/minidsp-xml.md §14](docs/minidsp-xml.md)) |
 | `xml inspect`, `xml diff`, `xml validate` | implemented: read a preset as a table, diff two of them, check one against the format and the device limits (§ [docs/minidsp-xml.md §15](docs/minidsp-xml.md)) |
 | `serve`, `optimize`, `report` | scaffolded stubs: they parse their final option set, print a `not_implemented` JSON error and exit **4** |
@@ -249,6 +250,34 @@ message is on stderr), `4` subcommand not implemented yet.  Logs go to stderr - 
 to stdout - so `--json` output always parses; `--log-level INFO` (or `-v`) turns them
 on, `--log-format json` makes them machine-readable.
 
+`delays` is the REW time-alignment panel over a run's impulse responses: where each IR
+starts (REW's threshold rule, a max-energy variant, the timing-reference arrival the
+acquisition stage measured, or the raw peak), the direct-path distance that implies, and the
+positive per-output delay a Flex HT can actually store - one mic position per plan:
+
+```console
+$ minirew delays --root /tmp/runs --run-id demo --reference L
+position mlp
+
+7 channels aligned to 'L' with auto, offset 12.000 ms (headroom), spread 3.530 ms
+
+channel   arrival/ms   rel/ms  delay/ms  how        path/m   peak  rms    +/-ms  clamp  note
+--------  ----------  -------  --------  ---------  ------  -----  -----  -----  -----  ----
+C         +18.4905    -0.8773   11.1227  reference    0.00  -12.5  -53.2  0.001
+L         +19.3678    +0.0000   12.0000  reference    0.30  -11.7  -52.5  0.001
+R         +19.3678    +0.0000   12.0000  reference    0.30  -11.7  -52.5  0.001
+SL        +19.7656    +0.3978   12.3978  reference    0.44  -12.4  -53.1  0.001
+SR        +19.7658    +0.3980   12.3980  reference    0.44  -12.3  -53.1  0.001
+SubBack   +21.6667    +2.2989   14.2989  reference    1.09  -50.2  -69.6  3.571
+SubFront  +22.0208    +2.6531   14.6531  reference    1.21  -49.9  -69.3  3.571
+```
+
+Note the `+/-ms` column: a 10-150 Hz subwoofer IR cannot be first-arrival-timed to better
+than ~3.6 ms, so the plan says so instead of printing a confident number. The delays are the
+same ones `minirew xml write` writes into the device's unsigned, whole-sample delay word, and
+the recorded rig's delays are reproduced to 0.1 ms by the tests
+([docs/delay-alignment.md](docs/delay-alignment.md)).
+
 ## Layout
 
 | path | what it holds |
@@ -257,6 +286,7 @@ on, `--log-format json` makes them machine-readable.
 | `src/minirew/audio_io.py` | ALSA/PortAudio backend, UMIK-2 capsule handling, `FakeBackend` room simulator |
 | `src/minirew/calibration.py` | UMIK calibration parsing, A/B/C/Z weightings, electrical -> acoustic calibration |
 | `src/minirew/impulse.py` | clip check, sweep alignment, deconvolution, IR windowing |
+| `src/minirew/delay.py` | time alignment: IR start (REW threshold / max-energy / timing-reference / peak), direct-path distance, relative → positive device delays with the 12 ms headroom, merged-sub pair rule, IR peak/RMS levels for the gain cross-check |
 | `src/minirew/transfer.py` | transfer function, fractional-octave smoothing, minimum phase, REW text export |
 | `src/minirew/spl.py` | SPL meter (Leq / fast / slow) and the channel gain-trim solver |
 | `src/minirew/target.py` | the target-curve library: Harman/MSO curve loading, parametric shaping (bass lift, presence bump, tilt), per-channel-class bands with LFE roles, offset-by-reference-level normalization, serializable + fingerprinted targets |
@@ -283,6 +313,7 @@ on, `--log-format json` makes them machine-readable.
 | `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only |
 | `docs/minidsp-xml.md` | the reverse-engineered Flex HT settings-XML contract: word address map, float32/delay encodings, `<bypass>` polarity, biquad conventions, and (§14) the writer that implements it |
 | `docs/target-curves.md` | the target-curve contract: the file format and its refusals, the shaping formulas, the per-class/LFE bands, the reference-level normalization and the stored-target schema |
+| `docs/delay-alignment.md` | the time-alignment contract: which IR-start rule each mode implements and how biased it is, why the reference speaker keeps 12 ms of headroom, the merged-subwoofer rule, and how the recorded rig's delays are reproduced to 0.1 ms |
 | `docs/adr/` | architecture decision records; 0001 records how the Flex HT XML was interpreted, 0002 how a plan becomes a preset (clamps, refusals, timestamps) |
 | `data/minidsp_addr_map.json` | the generated Flex HT word map: 29 name families, address formulas, units, write policies and the evidence line for each |
 | `benchmarks/baseline.json` | the committed benchmark baseline (ns/op per case) that the benchmark job gates on |
@@ -349,6 +380,14 @@ machine-readable manifest (sha256, size, derived shape and the expected outcomes
 `tests/test_fixtures.py` re-derives on every run, so a fixture cannot drift and a
 transcription typo cannot survive.  `make help` lists the three `fixtures` targets.
 
+Two tickets assert against that rig's numbers rather than inventing their own:
+`tests/test_fixtures.py` checks the manifest against the Flex HT presets themselves, and
+`tests/test_delay.py::TestRecordedTimeAlignment` rebuilds the rig as impulse responses from
+the recorded time-alignment offsets and reproduces all seven device delays - L 12.0,
+R 12.3, C 11.3525, SL 9.6032, SR 10.0665, SubFront 1.3387, SubBack 13.1187 ms - to 0.1 ms,
+including the 12 ms headroom and MSO's 11.78 ms sub-to-sub delay
+([docs/delay-alignment.md](docs/delay-alignment.md)).
+
 ### Running the workflows locally (act-mcp)
 
 Because there is an MCP action runner configured (`.pi/mcp.json` -> `act-mcp`), the coverage
@@ -408,6 +447,7 @@ plan's stamp pinned so nothing in the run depends on the clock.
 | `sweep_generate_48k_256k` | render the 5 s log sweep (256,800 samples) |
 | `fft_deconvolve_48k_256k` | the rfft-domain deconvolution of a 262,144-sample capture |
 | `ir_measure_48k_256k` | clip check + alignment + deconvolution + window |
+| `delay_align_7_channels` | one REW time-alignment pass over a 7-channel run: IR starts, distances, levels, merged-sub rule |
 | `transfer_function_48k_256k` | IR -> magnitude/phase grid |
 | `smooth_sixth_octave`, `smooth_third_octave` | one 1/6- and 1/3-octave smoothing pass |
 | `spl_c_weighting_48k_256k`, `spl_reading_48k_256k` | the C-weighting FIR, one full SPL reading |

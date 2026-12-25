@@ -1,5 +1,19 @@
 {
   "cases": {
+    "delay_align_7_channels": {
+      "bytes_per_op": 2150400,
+      "detail": "7 channels, spread 0.000 ms",
+      "id": "delay_align_7_channels",
+      "label": "time alignment, 7 channels",
+      "mb_per_s": 465.4,
+      "ns_max": 4940500,
+      "ns_min": 4535917,
+      "ns_per_op": 4621000,
+      "ns_stdev": 96077,
+      "op": "IR starts + distances + levels + merged-sub rule for one run",
+      "reps": 15,
+      "status": "ok"
+    },
     "fft_deconvolve_48k_256k": {
       "bytes_per_op": 6236672,
       "detail": "262144 in -> 517440 out",

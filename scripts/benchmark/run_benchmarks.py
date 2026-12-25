@@ -54,6 +54,7 @@ if str(_SRC) not in sys.path:
 import numpy as np  # noqa: E402
 
 from minirew.calibration import SPLCalibration, apply_weighting  # noqa: E402
+from minirew.delay import MeasuredIR, SubMerge, extract_delays  # noqa: E402
 from minirew.fake import fake_backend_for  # noqa: E402
 from minirew.impulse import (  # noqa: E402
     ImpulseOptions,
@@ -255,6 +256,24 @@ def _c_ir(work: Work) -> tuple[str, int]:
     return f"{capture.size} in -> {ir.h.size} out", capture.nbytes + ir.h.nbytes
 
 
+def _c_delays(work: Work) -> tuple[str, int]:
+    """One REW time-alignment pass over a whole 7-channel run."""
+    ir = work.ir
+    band = work.ir_options.band_hz
+    channels = {
+        name: MeasuredIR.from_impulse(name, ir, band_hz=band)
+        for name in ("L", "R", "C", "SL", "SR", "SubFront", "SubBack")
+    }
+    plan = extract_delays(
+        channels,
+        reference="L",
+        mode="threshold",  # force the envelope pickers; auto would trust the anchor
+        sub_merge=SubMerge(merged_offset_ms=-10.6613, relative_delay_ms=11.78),
+    )
+    touched = sum(len(channels) * ir.h.nbytes for _ in (0, 1))
+    return f"{len(plan.channels)} channels, spread {plan.spread_ms:.3f} ms", touched
+
+
 def _c_transfer(work: Work) -> tuple[str, int]:
     tf = ir_to_transfer(work.ir.h, SR)
     return f"{len(tf)} bins", work.ir.h.nbytes + tf.magnitude_db.nbytes
@@ -390,6 +409,12 @@ CASES: tuple[Case, ...] = (
         label="impulse response (48k, 256k)",
         op="clip check + alignment + deconvolution + window",
         run=_c_ir,
+    ),
+    Case(
+        id="delay_align_7_channels",
+        label="time alignment, 7 channels",
+        op="IR starts + distances + levels + merged-sub rule for one run",
+        run=_c_delays,
     ),
     Case(
         id="transfer_function_48k_256k",

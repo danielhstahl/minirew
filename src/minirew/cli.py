@@ -8,7 +8,8 @@ which is exactly what CI needs.
 Three families of subcommands live here:
 
 * the implemented measurement commands - ``devices``, ``measure``, ``summary``,
-  ``trims``, ``merge``, ``identify``, ``smoke``, ``rig``, ``config``, ``version``;
+  ``trims``, ``delays``, ``merge``, ``identify``, ``smoke``, ``rig``, ``config``,
+  ``version``;
 * ``xml``, the Flex HT settings XML, four subcommands over the codec in
   :mod:`minirew.minidsp`: ``write`` turns a template preset plus an optimiser plan into a file
   the desktop app loads (``minirew.minidsp.config_write``), ``inspect`` prints one preset as a
@@ -35,6 +36,7 @@ from typing import Any
 from . import __version__
 from .audio_io import get_backend
 from .config import AppConfig, load_config
+from .delay import ARRIVAL_MODES, MeasuredIR, SubMerge, distance_from_positions, extract_delays
 from .errors import ConfigError, MinirewError
 from .fake import fake_backend_for
 from .hardware_smoke import run_smoke
@@ -210,6 +212,25 @@ def _stored_measurements(store: MeasurementStore, rig: Rig) -> list[Any]:
     return out
 
 
+def _pick_delay_position(measurements: list[Any], requested: str | None) -> str:
+    """Which microphone position a delay plan is built from (one position per plan).
+
+    Time alignment is a per-position job: the delays that make the speakers arrive together
+    at the MLP are not the ones that do it 60 cm to the left.  With no ``--position`` the
+    best-covered position wins, ties broken by the order the run measured them in.
+    """
+    counts: dict[str, int] = {}
+    for measurement in measurements:
+        counts[measurement.position] = counts.get(measurement.position, 0) + 1
+    if requested:
+        if requested not in counts:
+            raise SystemExit(
+                f"no measurements for position {requested!r}; this run has: {', '.join(counts)}"
+            )
+        return requested
+    return max(counts, key=lambda name: (counts[name], -list(counts).index(name)))
+
+
 def cmd_summary(args: argparse.Namespace) -> int:
     store, _ = _require_run(args)
     states = store.load_state()
@@ -274,6 +295,70 @@ def cmd_trims(args: argparse.Namespace) -> int:
     if plan.warnings:
         text += "\n\nwarnings:\n" + "\n".join(f"  - {w}" for w in plan.warnings)
     return _emit(plan.to_json_dict(), args.json, text)
+
+
+def cmd_delays(args: argparse.Namespace) -> int:
+    """``minirew delays``: the REW time-alignment panel over a run's impulse responses."""
+    store, rig = _require_run(args)
+    measurements = _stored_measurements(store, rig)
+    if not measurements:
+        print("no completed measurements in that run", file=sys.stderr)
+        return 1
+    position = _pick_delay_position(measurements, args.position)
+    specs = {channel.name: channel for channel in rig.enabled_channels}
+    responses: list[MeasuredIR] = []
+    expected_distances: dict[str, float] = {}
+    mic = None
+    with contextlib.suppress(MinirewError):
+        mic = rig.position(position)
+    for measurement in measurements:
+        if measurement.position != position:
+            continue
+        spec = specs.get(measurement.channel)
+        responses.append(
+            MeasuredIR.from_impulse(
+                measurement.channel,
+                measurement.ir,
+                band_hz=None if spec is None else spec.band_hz,
+                output=None if spec is None else spec.output,
+                role="satellite" if spec is None else spec.kind,
+                group="" if spec is None else spec.group,
+            )
+        )
+        if spec is not None and spec.position_m is not None and mic is not None:
+            expected_distances[measurement.channel] = distance_from_positions(
+                spec.position_m, mic.xyz_m
+            )[0]
+    if not responses:
+        print(f"no measurements for position {position!r} in that run", file=sys.stderr)
+        return 1
+    sub_merge = None
+    if args.sub_merged_offset is not None or args.sub_relative_delay:
+        sub_merge = SubMerge(
+            front=args.sub_front,
+            rear=args.sub_rear,
+            relative_delay_ms=args.sub_relative_delay,
+            merged_offset_ms=args.sub_merged_offset,
+        )
+    plan = extract_delays(
+        responses,
+        reference=args.reference,
+        mode=args.mode,
+        threshold_db=args.threshold_db,
+        energy_window_ms=args.energy_window_ms,
+        offset_mode=args.offset_mode,
+        headroom_ms=args.headroom_ms,
+        sub_merge=sub_merge,
+        expected_distances_m=expected_distances or None,
+    )
+    text = f"position {position}\n\n{plan.summary()}\n\n{plan.table()}"
+    if plan.warnings:
+        text += "\n\nwarnings:\n" + "\n".join(f"  - {w}" for w in plan.warnings)
+    payload = plan.to_json_dict()
+    payload["position"] = position
+    payload["run_id"] = args.run_id
+    payload["output_samples"] = plan.output_samples(rig.samplerate)
+    return _emit(payload, args.json, text)
 
 
 def cmd_merge(args: argparse.Namespace) -> int:
@@ -625,6 +710,45 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--align", default="arrival", choices=["arrival", "none"])
     p.add_argument("--smoothing", default=None, help="also smooth the merged curve, e.g. 1/6")
     p.set_defaults(func=cmd_merge)
+
+    p = sub.add_parser(
+        "delays",
+        help="time-align a run's impulse responses into per-output delays (REW parity)",
+    )
+    p.add_argument("--root", default="runs")
+    p.add_argument("--run-id", dest="run_id", required=True)
+    p.add_argument("--position", help="microphone position to align for (default: best covered)")
+    p.add_argument("--reference", help="reference speaker (default: the earliest arrival)")
+    p.add_argument("--mode", default="auto", choices=list(ARRIVAL_MODES))
+    p.add_argument("--threshold-db", type=float, default=20.0)
+    p.add_argument("--energy-window-ms", type=float, default=2.0)
+    p.add_argument(
+        "--offset-mode",
+        default="headroom",
+        choices=["headroom", "tight"],
+        help="how relative delays become positive device delays",
+    )
+    p.add_argument(
+        "--headroom-ms",
+        type=float,
+        default=12.0,
+        help="delay reserved for the reference speaker (default 12, the reference rig's)",
+    )
+    p.add_argument("--sub-front", default="SubFront", help="front sub output name")
+    p.add_argument("--sub-rear", default="SubBack", help="rear sub output name")
+    p.add_argument(
+        "--sub-merged-offset",
+        type=float,
+        default=None,
+        help="offset (ms) of the merged sub pair vs the reference, after the subs were merged",
+    )
+    p.add_argument(
+        "--sub-relative-delay",
+        type=float,
+        default=0.0,
+        help="sub-to-sub delay (ms, rear minus front) e.g. the one MSO solved for",
+    )
+    p.set_defaults(func=cmd_delays)
 
     p = sub.add_parser("identify", help="work out which output drives which speaker")
     p.add_argument("--rig")

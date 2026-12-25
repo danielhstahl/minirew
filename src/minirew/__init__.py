@@ -12,6 +12,7 @@ Module map (see ``docs/architecture.md``):
 ``minirew.audio_io``     ALSA (sounddevice) and fake audio backends
 ``minirew.calibration``  UMIK calibration files and SPL weightings
 ``minirew.impulse``      alignment, deconvolution, clipping checks
+``minirew.delay``        IR arrival/delay extraction, device delay plan, IR levels
 ``minirew.transfer``     transfer functions, octave smoothing, export
 ``minirew.spl``          SPL metering and the gain-trim solver
 ``minirew.target``       target curves: Harman load, shaping, per-channel-class aims
@@ -35,11 +36,13 @@ from .audio_io import (
     get_backend,
 )
 from .calibration import CalibrationFile, SPLCalibration, load_calibration, weighting_curve_db
+from .delay import DelayPlan, MeasuredIR, SubMerge, extract_delays
 from .errors import (
     BackendError,
     CaptureError,
     ClippedCaptureError,
     ConfigError,
+    DelayExtractionError,
     DeviceNotFoundError,
     MeasurementFailed,
     MinirewError,
@@ -72,6 +75,8 @@ __all__ = [
     "ClippingReport",
     "ConfigError",
     "DeviceInfo",
+    "DelayExtractionError",
+    "DelayPlan",
     "DeviceNotFoundError",
     "FakeBackend",
     "ImpulseOptions",
@@ -81,6 +86,7 @@ __all__ = [
     "MeasurementFailed",
     "MeasurementSession",
     "MeasurementStore",
+    "MeasuredIR",
     "MicConfig",
     "MicPosition",
     "MinirewError",
@@ -94,11 +100,13 @@ __all__ = [
     "SimulatedRoom",
     "SoundDeviceBackend",
     "Speaker",
+    "SubMerge",
     "SweepSpec",
     "TargetCurve",
     "TransferFunction",
     "__version__",
     "check_clipping",
+    "extract_delays",
     "get_backend",
     "get_logger",
     "ir_to_transfer",

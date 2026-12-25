@@ -375,6 +375,11 @@ class MeasurementStore:
         with np.load(directory / "ir.npz") as blob:
             h = np.asarray(blob["h"], dtype=float)
         impulse_meta = meta.get("impulse") or {}
+        # flight_samples is what makes a stored IR re-timable: the analysis window was cut
+        # *around* the arrival, so the arrival's real time lives only in the metadata - and
+        # ``minirew delays`` has to read it back (MeasuredIR.from_impulse) to align
+        # channels against each other instead of against their own windows.
+        flight = impulse_meta.get("flight_samples")
         ir = ImpulseResponse(
             h=h,
             samplerate=int(meta["samplerate"]),
@@ -382,6 +387,7 @@ class MeasurementStore:
             onset_sample=float(impulse_meta.get("onset_ms", 0.0)) * meta["samplerate"] / 1000.0,
             peak_sample=int(impulse_meta.get("peak_sample", 0)),
             lag_samples=float(impulse_meta.get("lag_samples", 0.0)),
+            flight_samples=None if flight is None else float(flight),
             alignment=str(impulse_meta.get("alignment", "self")),
             noise_floor_dbfs=impulse_meta.get("noise_floor_dbfs"),
             snr_db=impulse_meta.get("snr_db"),

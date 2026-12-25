@@ -43,6 +43,17 @@ class MeasurementFailed(MinirewError):
     """A measurement job failed after all retries."""
 
 
+class DelayExtractionError(MeasurementFailed):
+    """A channel's impulse response cannot be timed (``mini-lu3.2``).
+
+    Raised by :mod:`minirew.delay` for an IR that is empty or silent, for a level window
+    that fell outside the samples, and for a ``reference``-mode channel that carries no
+    timing-reference arrival.  A *policy* problem - an unknown mode, a reference channel
+    that is not in the set, a plan that cannot fit the device - is
+    :class:`PlanningError` instead, because the fix is in the options, not the measurement.
+    """
+
+
 class CalibrationError(MinirewError):
     """A calibration file could not be parsed or does not cover the band."""
 
