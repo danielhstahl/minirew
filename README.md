@@ -72,12 +72,50 @@ fails if it drifts from the code.  Sections:
 | `[audio]` | backend, input/output device names, sample rate, block size, loopback reference |
 | `[mic]` | UMIK calibration file path, capsule, SPL weighting and time weight |
 | `[layout]` | the speakers - the shipped default is **5 satellites + 2 subs**, and the layout name is checked against the entries |
-| `[target]` | target curve source (`flat`, `harman`, inline `points`, or a `file`) plus shelf/tilt shaping |
+| `[target]` | target curve source (`flat`, `harman`, inline `points`, or a `file`) plus shelf/tilt shaping - see [Target curves](#target-curves) |
 | `[optimizer]` | biquad limits: frequency, gain, Q, filters per output, target tolerance |
 | `[logging]` | log level, `text` or `json` format, optional log file |
 
 A bad key or value is one line on stderr naming the config path that broke
 (`audio.backend: audio.backend must be one of (...)`), never a traceback.
+
+### Target curves
+
+The curve the optimiser aims at is a library of its own -
+[`src/minirew/target.py`](src/minirew/target.py), documented in
+[`docs/target-curves.md`](docs/target-curves.md) - because "hit the target" means four
+different things depending on who is asking:
+
+```python
+from minirew.target import TargetSet, load_target_curve
+
+curve = load_target_curve("tests/fixtures/target/harman_target_curve.txt")   # +5.99 dB @ 20 Hz
+curve = curve.extended_to(20.0, 20_000.0)          # the file stops at 400 Hz: hold it flat
+curve = curve.smoothed("1/6")
+targets = TargetSet(curve=curve)                   # crossover 100 Hz, the vendored rig's
+
+sat = targets.assignment("L", "satellite")         # aims above the crossover: no bass lift
+sub = targets.assignment("SubFront", "sub")        # aims below it: the bass lift is its job
+sub.error_db(measured_db, freqs)                   # measured minus target, zero off-band
+trim = sub.offset_by_reference_level(measured_spl_db, freqs)   # measured dB SPL - target dB SPL
+sub.write_json("runs/.../target-SubFront.json")    # what the run was optimized against
+```
+
+* **Load** the REW/MSO format (`Freq(Hz) Magnitude(dB) [Phase(degrees)]`), refusing a file
+  whose columns are not those and naming them in the error.  The phase column is dropped:
+  the optimiser is magnitude-only.
+* **Shape** it parametrically - bass shelf level/corner/skirt, presence bump, wideband tilt -
+  with the shipped default being the user's own note: a Harman house curve with **+6 dB of
+  bass lift**, fitted so `harman_target()` tracks the vendored MSO file within 0.05 dB.
+* **Split per channel class**: a satellite is aimed above the crossover (its bass is the
+  sub's), a sub below it, and an LFE-carrying channel records the +10 dB LFE level
+  separately instead of handing it to the PEQ fitter as a slope.
+* **Normalize** a measurement to the target before fitting: `measured dB SPL - target dB SPL`
+  averaged over the band is the trim, and the residual is what the filters get.
+
+Everything is serializable and fingerprinted, so a run directory records the exact target it
+optimized against; `[target]` in the config file reaches the same objects through
+`AppConfig().target.resolve()` and `AppConfig().target.target_set(layout)`.
 
 ### Command surface and exit codes
 
@@ -221,6 +259,7 @@ on, `--log-format json` makes them machine-readable.
 | `src/minirew/impulse.py` | clip check, sweep alignment, deconvolution, IR windowing |
 | `src/minirew/transfer.py` | transfer function, fractional-octave smoothing, minimum phase, REW text export |
 | `src/minirew/spl.py` | SPL meter (Leq / fast / slow) and the channel gain-trim solver |
+| `src/minirew/target.py` | the target-curve library: Harman/MSO curve loading, parametric shaping (bass lift, presence bump, tilt), per-channel-class bands with LFE roles, offset-by-reference-level normalization, serializable + fingerprinted targets |
 | `src/minirew/session.py` | measurement session: scheduling, clip retries, resume, run store |
 | `src/minirew/merge.py` | multi-position merging, averaging and coherence |
 | `src/minirew/identify.py` | which output drives which speaker |
@@ -243,6 +282,7 @@ on, `--log-format json` makes them machine-readable.
 | `tests/golden/` | this repo's own expected output - a write plan and the preset it generates - byte-compared by the tests, and deliberately outside `tests/fixtures/` so the manifest keeps claiming only upstream data |
 | `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only |
 | `docs/minidsp-xml.md` | the reverse-engineered Flex HT settings-XML contract: word address map, float32/delay encodings, `<bypass>` polarity, biquad conventions, and (§14) the writer that implements it |
+| `docs/target-curves.md` | the target-curve contract: the file format and its refusals, the shaping formulas, the per-class/LFE bands, the reference-level normalization and the stored-target schema |
 | `docs/adr/` | architecture decision records; 0001 records how the Flex HT XML was interpreted, 0002 how a plan becomes a preset (clamps, refusals, timestamps) |
 | `data/minidsp_addr_map.json` | the generated Flex HT word map: 29 name families, address formulas, units, write policies and the evidence line for each |
 | `benchmarks/baseline.json` | the committed benchmark baseline (ns/op per case) that the benchmark job gates on |

@@ -51,6 +51,16 @@ class PlanningError(MinirewError):
     """A measurement/identification plan cannot be built (bad rig, ...)."""
 
 
+class TargetCurveError(MinirewError):
+    """A target curve could not be read, built, shaped or round-tripped.
+
+    Raised by :mod:`minirew.target` (``mini-lu3.1``): a curve file whose columns are not
+    the documented ``Freq(Hz) Magnitude(dB) [Phase(degrees)]``, a curve with duplicate or
+    non-positive frequencies, a shaping parameter outside the range the shelf/bell
+    formulas can evaluate, or stored curve JSON that does not describe a curve.
+    """
+
+
 class SettingsXmlError(MinirewError):
     """Base class for failures while reading or writing a Flex HT settings XML.
 
@@ -153,5 +163,6 @@ __all__ = [
     "PlanningError",
     "SettingsPlanError",
     "SettingsXmlError",
+    "TargetCurveError",
     "UnknownFilterTypeError",
 ]

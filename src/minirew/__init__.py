@@ -14,6 +14,7 @@ Module map (see ``docs/architecture.md``):
 ``minirew.impulse``      alignment, deconvolution, clipping checks
 ``minirew.transfer``     transfer functions, octave smoothing, export
 ``minirew.spl``          SPL metering and the gain-trim solver
+``minirew.target``       target curves: Harman load, shaping, per-channel-class aims
 ``minirew.rig``          the rig model (outputs, speakers, mic positions)
 ``minirew.session``      the measurement session / run store / resume
 ``minirew.merge``        multi-position merging and averaging

@@ -134,9 +134,15 @@ band_hz = [20.0, 150.0]
 # --------------------------------------------------------------------------
 # [target] what the optimiser aims at.
 # kind = "flat" | "harman" (the shipped house curve) | "points" (the table below)
-#        | "file" (a two-column "freq<TAB>dB" curve, REW/miniDSP format).
+#        | "file" (a "freq  dB  [phase]" curve, REW/MSO format; the phase column
+#        is read and ignored, because the optimiser is magnitude-only).
 # `shelf_db`/`shelf_hz` and `tilt_db_per_octave` are applied on top of whichever
-# source you pick.  The full curve library is a later ticket (mini-lu3.1).
+# source you pick.  `AppConfig().target.resolve()` hands this section to the curve
+# library in minirew/target.py (docs/target-curves.md), which is also where the
+# parametric variants live: bass shelf slope, presence bump, tilt.  Point this at
+# the user's MSO curve with:
+#     kind = "file"
+#     path = "tests/fixtures/target/harman_target_curve.txt"   # +6 dB bass lift
 # --------------------------------------------------------------------------
 [target]
 kind = "harman"

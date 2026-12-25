@@ -30,13 +30,17 @@ import os
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, Self, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .errors import ConfigError
 from .util import dumps
+
+if TYPE_CHECKING:
+    from .target import TargetCurve as LibraryTargetCurve
+    from .target import TargetSet
 
 __all__ = [
     "AUDIO_BACKENDS",
@@ -384,9 +388,9 @@ class TargetCurve(_Model):
     ``kind`` picks the source: ``flat`` (no tilt), ``harman`` (the shipped
     house-curve), ``points`` (the ones in this file) or ``file`` (a two-column
     ``freq<TAB>dB`` curve, REW/miniDSP style).  ``shelf`` and ``tilt`` are applied on
-    top of whichever source is chosen.  The full curve library - real Harman files and
-    the shaping that goes with them - is a later ticket; this is the configuration
-    surface it will read.
+    top of whichever source is chosen.  :meth:`resolve` hands the whole section to the
+    curve library in :mod:`minirew.target` and :meth:`target_set` cuts it per channel
+    class, which is what the optimiser reads.
     """
 
     kind: TargetKind = "harman"
@@ -401,7 +405,7 @@ class TargetCurve(_Model):
     tilt_db_per_octave: float = Field(default=0.0, ge=-6.0, le=6.0)
     #: Smooth the curve to this fraction of an octave before handing it to the
     #: optimiser (``None`` = raw).  The curve itself is stored unsmoothed; the report
-    #: and the target-curve library (mini-lu3.1) apply it.
+    #: and :meth:`resolve` apply it.
     smoothing: str | None = "1/6"
     #: Highest frequency the curve is defined for.
     max_frequency_hz: float = Field(default=20_000.0, gt=0.0)
@@ -488,6 +492,80 @@ class TargetCurve(_Model):
         grid, values = self._base_arrays(self.base_points())
         curve = interpolate_log(query, grid, values, extrapolate="edge")
         return curve + self.shaping(query)
+
+    def resolve(self) -> LibraryTargetCurve:
+        """This section as a :class:`minirew.target.TargetCurve` (the library object).
+
+        :meth:`curve_points` samples the shelf and tilt the same way, so the library curve
+        and :meth:`evaluate` cannot disagree - the config file says one thing and this
+        returns that thing, widened to :attr:`max_frequency_hz` and smoothed to
+        :attr:`smoothing` because that is what an optimiser wants to aim at.  The
+        parametric variants (bass shelf slope, presence bump, tilt as a library knob) live
+        in :mod:`minirew.target`; a file-based ``[target]`` section reaches them through
+        :func:`minirew.target.load_target_curve`.
+        """
+        from . import target as target_lib
+        from .calibration import interpolate_log
+        from .util import logspace_freqs
+
+        base_freqs, base_values = self._base_arrays(self.base_points())
+        # Sample where the answer changes shape: the table's own breakpoints, the shelf's
+        # two corners, and 24 points/octave between.  Between nodes both the interpolated
+        # table and the shelf ramp are straight lines in log-frequency, so this reproduces
+        # evaluate() rather than approximating it.
+        knots = [self.shelf_hz / 2.0, self.shelf_hz] if self.shelf_db else []
+        knots = [k for k in knots if base_freqs[0] <= k <= base_freqs[-1]]
+        grid = np.unique(
+            np.concatenate(
+                [
+                    base_freqs,
+                    logspace_freqs(base_freqs[0], base_freqs[-1], 24.0),
+                    np.asarray(knots, dtype=float),
+                ]
+            )
+        )
+        levels = interpolate_log(grid, base_freqs, base_values, extrapolate="edge") + self.shaping(
+            grid
+        )
+        curve = target_lib.TargetCurve(
+            freqs=grid,
+            magnitude_db=levels,
+            name=f"config:{self.kind}",
+            source=self.path or f'[target] kind = "{self.kind}"',
+            meta={
+                "kind": self.kind,
+                "shelf_db": self.shelf_db,
+                "shelf_hz": self.shelf_hz,
+                "tilt_db_per_octave": self.tilt_db_per_octave,
+            },
+        )
+        return curve.extended_to(curve.band_hz[0], self.max_frequency_hz).smoothed(self.smoothing)
+
+    def target_set(
+        self,
+        layout: Layout | None = None,
+        *,
+        crossover_hz: float | None = None,
+    ) -> TargetSet:
+        """This section cut per channel class (:class:`minirew.target.TargetSet`).
+
+        ``crossover_hz`` defaults to the widest satellite band in ``layout`` (a satellite's
+        ``band_hz`` low edge *is* where its bass management hands over), so a config file
+        that says ``band_hz = [100, 20000]`` aims the satellites above 100 Hz without being
+        told twice.
+        """
+        from . import target as target_lib
+
+        if crossover_hz is None:
+            edges = [s.band_hz[0] for s in layout.satellites] if layout is not None else []
+            crossover_hz = max(edges) if edges else target_lib.DEFAULT_CROSSOVER_HZ
+        subs = () if layout is None else tuple(s.name for s in layout.subs if s.is_sub)
+        return target_lib.TargetSet(
+            curve=self.resolve(),
+            crossover_hz=float(crossover_hz),
+            name=f"config:{self.kind}",
+            lfe_channels=None if layout is None else subs,
+        )
 
 
 #: House curve shipped with minirew: a REW/miniDSP-style home-theatre target, relative
