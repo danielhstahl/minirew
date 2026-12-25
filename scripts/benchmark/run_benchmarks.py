@@ -54,6 +54,7 @@ if str(_SRC) not in sys.path:
 import numpy as np  # noqa: E402
 
 from minirew.calibration import SPLCalibration, apply_weighting  # noqa: E402
+from minirew.config import AppConfig  # noqa: E402
 from minirew.delay import MeasuredIR, SubMerge, extract_delays  # noqa: E402
 from minirew.fake import fake_backend_for  # noqa: E402
 from minirew.impulse import (  # noqa: E402
@@ -209,6 +210,11 @@ class Work:
     def spl_calibration(self) -> SPLCalibration:
         return self._once("cal", lambda: SPLCalibration.for_backend("fake"))
 
+    @property
+    def target_curve(self) -> Any:
+        """The shipped house target curve, i.e. what ``minirew eq fit`` aims at by default."""
+        return self._once("target", lambda: AppConfig().target.resolve())
+
 
 # ---------------------------------------------------------------------------------
 # Cases.  A case returns ``(detail, bytes_touched)``: the detail string goes in the
@@ -339,14 +345,26 @@ def _require(module_names: Sequence[str], *, what: str, ticket: str) -> Any:
 
 
 def _c_peq(work: Work) -> tuple[str, int]:
-    """PEQ optimiser iterations/sec.
+    """One constrained PEQ fit of the synthetic room against the house target curve.
 
-    Reserved: the constrained PEQ fitter (mini-lu3.3) is not implemented, so there is
-    nothing honest to time.  When it lands, import it here, run one fit on
-    ``work.transfer`` against the rig target curve and return the iteration count.
+    The whole mini-lu3.3 hot path: 1/6-octave smoothing, candidate detection, the greedy
+    selection loop and the joint refinement, timed as one fit of one channel. The detail
+    carries what the fit *spent* - filters, refinement iterations, cost evaluations and the
+    RMS it bought - so a change that gets faster by fitting less is visible as what it is
+    instead of hiding inside a smaller ns/op.
     """
-    _require(("minirew.optimizer", "minirew.peq"), what="the PEQ optimiser", ticket="mini-lu3.3")
-    raise CaseUnavailable("the PEQ optimiser case body is still empty")  # pragma: no cover
+    optimizer = _require(
+        ("minirew.optimizer", "minirew.peq"), what="the PEQ optimiser", ticket="mini-lu3.3"
+    )
+    tf = work.transfer
+    plan = optimizer.fit_peq("L", tf, work.target_curve)
+    metrics = plan.metrics
+    return (
+        f"{metrics.n_filters} filters, {metrics.iterations} iterations, "
+        f"{metrics.evaluations} cost evals, "
+        f"{metrics.rms_before_db:.2f}->{metrics.rms_after_db:.2f} dB RMS",
+        tf.magnitude_db.nbytes + tf.freqs.nbytes,
+    )
 
 
 def _c_flex_xml(work: Work) -> tuple[str, int]:
@@ -461,9 +479,8 @@ CASES: tuple[Case, ...] = (
     Case(
         id="peq_optimiser_iteration",
         label="PEQ optimiser iteration",
-        op="one optimiser iteration (fit + cost) against the target curve",
+        op="one constrained PEQ fit of one measured channel (greedy selection + refinement)",
         run=_c_peq,
-        lands_with="mini-lu3.3",
     ),
     Case(
         id="flex_xml_parse_write_per_config",

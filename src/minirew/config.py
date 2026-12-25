@@ -39,8 +39,8 @@ from .errors import ConfigError
 from .util import dumps
 
 if TYPE_CHECKING:
+    from .target import ChannelClass, TargetSet
     from .target import TargetCurve as LibraryTargetCurve
-    from .target import TargetSet
 
 __all__ = [
     "AUDIO_BACKENDS",
@@ -645,6 +645,25 @@ class OptimizerLimits(_Model):
     )
     #: Total gain the optimiser may add to one output, summed over its filters.
     max_total_gain_db: float = Field(default=18.0, gt=0.0)
+    #: Never design a positive-gain filter: the EQ may only take level away.
+    #
+    # Boost is what costs headroom - a +6 dB bell is 6 dB less before the amplifier clips,
+    # and the PEQ's own curve is the first thing a limiter flattens - so the shipped policy
+    # is cut-only and a channel that needs level gets a trim instead.  ``minirew``'s owner
+    # made that call for satellites; turning this off is a per-room decision, not a default.
+    cut_only: bool = True
+    #: Band the satellites are equalised over (their crossover decides the bottom).
+    satellite_band_hz: tuple[float, float] = (20.0, 20_000.0)
+    #: Band the subwoofers are equalised over; the crossover's top end normally sets the rest.
+    subwoofer_band_hz: tuple[float, float] = (10.0, 200.0)
+    #: Total cut one output may sum to, mirrored from :attr:`max_total_gain_db`.
+    max_total_cut_db: float = Field(default=36.0, gt=0.0)
+    #: A dip above this frequency is a room null, not an EQ problem (see ``docs/optimizer-peq.md``).
+    null_max_hz: float = Field(default=300.0, gt=0.0)
+    #: A dip deeper than this is a null wherever it is: cutting around it does not help.
+    null_max_depth_db: float = Field(default=12.0, gt=0.0)
+    #: Wall-clock budget for fitting one channel; the fitter degrades instead of overrunning.
+    time_budget_s: float = Field(default=1.5, gt=0.0, le=60.0)
 
     @field_validator("filter_kinds", mode="before")
     @classmethod
@@ -661,7 +680,22 @@ class OptimizerLimits(_Model):
             raise ValueError("optimizer.min_q must be below max_q")
         if self.min_useful_q > self.max_q:
             raise ValueError("optimizer.min_useful_q must not exceed max_q")
+        for name in ("satellite_band_hz", "subwoofer_band_hz"):
+            low, high = getattr(self, name)
+            if not 0.0 < low < high:
+                raise ValueError(f"optimizer.{name} must satisfy 0 < low < high")
         return self
+
+    def band_for(self, channel_class: str | ChannelClass) -> tuple[float, float]:
+        """The band a channel class is equalised over (:attr:`satellite_band_hz` or the sub one).
+
+        Accepts the words the rest of the repo uses for a class - ``satellite``/``main``/
+        ``full`` and ``sub``/``subwoofer`` - because the caller is holding a rig or layout
+        channel, not an enum.
+        """
+        from .target import ChannelClass  # local: config imports target only for typing
+
+        return getattr(self, f"{ChannelClass.parse(channel_class).value}_band_hz")
 
     def clamp_gain(self, gain_db: float) -> float:
         """``gain_db`` snapped to :attr:`gain_step_db` and clamped to the gain range."""

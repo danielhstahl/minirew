@@ -121,16 +121,18 @@ def test_two_runs_of_the_same_cases_agree(report: dict[str, Any]) -> None:
         assert report["cases"][case_id]["bytes_per_op"] == second["cases"][case_id]["bytes_per_op"]
 
 
-def test_reserved_cases_are_skipped_and_named_after_their_ticket() -> None:
-    """The PEQ optimiser is not in the tree; the id is reserved and says who fills it."""
+def test_the_peq_case_measures_the_shipped_fitter() -> None:
+    """mini-lu3.3 landed, so the reserved PEQ id measures a real fit instead of skipping.
+
+    The detail is part of the contract: it names what the fit spent, so a change that gets
+    faster by fitting *less* cannot pass unnoticed as a speed-up.
+    """
     work = bench.Work()
-    reserved = (("peq_optimiser_iteration", "mini-lu3.3"),)
-    for case_id, ticket in reserved:
-        case = bench.case_by_id(case_id)
-        row = bench.run_case(case, work, reps=1)
-        assert row["status"] == "skipped", row
-        assert ticket in row["reason"], row["reason"]
-        assert row["ns_per_op"] is None
+    row = bench.run_case(bench.case_by_id("peq_optimiser_iteration"), work, reps=1)
+    assert row["status"] == "ok", row
+    assert row["ns_per_op"] > 0 and row["bytes_per_op"] > 0
+    assert "filters" in row["detail"] and "cost evals" in row["detail"], row["detail"]
+    assert re.search(r"\d+\.\d+->\d+\.\d+ dB RMS", row["detail"]), row["detail"]
 
 
 def test_the_flex_ht_xml_cases_measure_the_shipped_codec() -> None:
@@ -262,11 +264,25 @@ def test_a_case_the_baseline_does_not_know_is_drift() -> None:
 
 
 def test_skipped_cases_never_fail_the_gate() -> None:
+    """Every case is measured now, so the skip path is exercised with a report, not a hope."""
     baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
     rows = compare_mod.compare(baseline, baseline, 0.20)
-    skipped = [r for r in rows if r.verdict == "skipped"]
-    assert {r.case_id for r in skipped} == {"peq_optimiser_iteration"}
-    assert compare_mod.verdict_exit(skipped) == compare_mod.EXIT_OK
+    assert not [r for r in rows if r.verdict == "skipped"], [
+        r.case_id for r in rows if r.verdict == "skipped"
+    ]
+    for case_id in ("flex_xml_parse_write_per_config", "peq_optimiser_iteration"):
+        assert baseline["cases"][case_id]["status"] == "ok"
+        # a case that reports itself unavailable is reported, never compared
+        report = copy.deepcopy(baseline)
+        report["cases"][case_id] = {
+            "id": case_id,
+            "label": case_id,
+            "status": "skipped",
+            "reason": "the subject is not in the tree",
+            "ns_per_op": None,
+        }
+        rows = compare_mod.compare(report, baseline, 0.20)
+        assert compare_mod.verdict_exit(rows) == compare_mod.EXIT_OK, rows
 
 
 def test_compare_main_exit_codes(tmp_path: Path) -> None:

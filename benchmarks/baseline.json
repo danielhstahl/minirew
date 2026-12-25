@@ -100,14 +100,18 @@
       "status": "ok"
     },
     "peq_optimiser_iteration": {
+      "bytes_per_op": 307200,
+      "detail": "6 filters, 24 iterations, 3484 cost evals, 3.41->2.71 dB RMS",
       "id": "peq_optimiser_iteration",
       "label": "PEQ optimiser iteration",
-      "lands_with": "mini-lu3.3",
-      "ns_per_op": null,
-      "op": "one optimiser iteration (fit + cost) against the target curve",
-      "reason": "the PEQ optimiser is not in the tree yet (candidates: minirew.optimizer, minirew.peq); this case fills in with mini-lu3.3",
+      "mb_per_s": 1.2,
+      "ns_max": 250074916,
+      "ns_min": 249149708,
+      "ns_per_op": 249807166,
+      "ns_stdev": 352414,
+      "op": "one constrained PEQ fit of one measured channel (greedy selection + refinement)",
       "reps": 5,
-      "status": "skipped"
+      "status": "ok"
     },
     "smooth_sixth_octave": {
       "bytes_per_op": 307200,
