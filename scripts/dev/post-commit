@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# post-commit hook: run the coverage and the benchmark workflows after every commit.
+#
+# Installed by scripts/dev/install-hooks.sh, which is what puts its own block into
+# .git/hooks/post-commit; the file you are reading is the source of that block.
+#
+# It does nothing but call scripts/ci/run_all.sh, so the hook, `make ci` and the act-mcp
+# runner are the same code path - see docs/ci.md.
+#
+# Knobs (all optional, environment wins over git config):
+#   MACT_HOOK=0       skip the hook for this commit          (also: git config mact.skip-hooks true)
+#   MACT_HOOK_ASYNC=1 run the workflows in the background, output -> .ci/post-commit.log
+#   MACT_WORKFLOW=ci  only one workflow (benchmark, ci, ...)
+#   git config mact.runner local|act|act-mcp   force a runner instead of auto-detecting
+#   git config mact.require-mcp true           never fall back to the local runner
+#
+# `git commit --no-verify` does NOT skip this hook (that is a git fact, not a bug here): use
+# MACT_HOOK=0 to skip.
+set -uo pipefail # deliberately not -e: a red workflow run must be reported, not truncated
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+cd "$ROOT" || exit 0
+
+say() { printf 'post-commit: %s\n' "$*"; }
+
+if [[ "${MACT_HOOK:-1}" == "0" ]] || [[ "$(git config --bool mact.skip-hooks 2>/dev/null)" == "true" ]]; then
+  say "skipped (MACT_HOOK=0 or git config mact.skip-hooks true)"
+  exit 0
+fi
+
+if [[ ! -f scripts/ci/run_all.sh ]]; then
+  say "scripts/ci/run_all.sh is missing - nothing to run"
+  exit 0
+fi
+
+ARGS=()
+RUNNER="$(git config mact.runner 2>/dev/null || true)"
+[[ -n "$RUNNER" ]] && ARGS+=(--runner "$RUNNER")
+[[ "$(git config --bool mact.require-mcp 2>/dev/null)" == "true" ]] && ARGS+=(--require-mcp)
+[[ -n "${MACT_WORKFLOW:-}" ]] && ARGS+=(--workflow "$MACT_WORKFLOW")
+
+mkdir -p .ci
+LOG=".ci/post-commit.log"
+
+if [[ "${MACT_HOOK_ASYNC:-0}" == "1" ]]; then
+  {
+    if bash scripts/ci/run_all.sh "${ARGS[@]}" >"$LOG" 2>&1; then
+      echo "post-commit: workflows OK" >>"$LOG"
+    else
+      echo "post-commit: WORKFLOWS FAILED (exit $?)" >>"$LOG"
+    fi
+  } &
+  say "workflows running in the background (pid $!) -> $LOG"
+  exit 0
+fi
+
+say "running the CI and benchmark workflows (scripts/ci/run_all.sh${ARGS[*]+ ${ARGS[*]}})"
+say "one commit's worth of docker + pytest + benchmarks; MACT_HOOK_ASYNC=1 to not wait"
+if [[ ${#ARGS[@]} -gt 0 ]]; then
+  bash scripts/ci/run_all.sh "${ARGS[@]}" 2>&1 | tee -a "$LOG"
+else
+  bash scripts/ci/run_all.sh 2>&1 | tee -a "$LOG"
+fi
+status=${PIPESTATUS[0]}
+
+case "$status" in
+  0) say "workflows OK" ;;
+  1) say "WORKFLOWS FAILED - see the table above and .ci/logs/ before you push" ;;
+  2) say "no workflows to run here (missing .github/workflows/*.yml): see docs/ci.md" ;;
+  3) say "act-mcp runner not usable and --require-mcp is set: see docs/ci.md" ;;
+  *) say "run_all.sh exited $status" ;;
+esac
+exit "$status"

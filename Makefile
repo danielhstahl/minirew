@@ -20,7 +20,7 @@ UV ?= uv
 
 .DEFAULT_GOAL := help
 .PHONY: help install sync lint lint-fix format type test quick cov floor bench bench-update \
-        smoke clean help-ci
+        smoke ci hooks clean help-ci
 
 help: ## show these targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -66,6 +66,12 @@ smoke: ## hardware smoke self-test against the fake backend
 	$(PYTHON) scripts/hw_smoke.py --self-test --json >smoke-report.json
 	@echo "wrote smoke-report.json"
 
+ci: ## run BOTH workflows (coverage + benchmarks) locally, via act-mcp -> act -> local
+	bash scripts/ci/run_all.sh
+
+hooks: ## install the post-commit hook that runs `make ci` after every commit
+	bash scripts/dev/install-hooks.sh
+
 clean: ## remove caches, coverage output and run directories
 	rm -rf .pytest_cache .ruff_cache .coverage coverage.xml coverage.cobertura.xml \
 		smoke-report.json smoke.json runs dist build src/*.egg-info
@@ -76,3 +82,5 @@ help-ci: ## show which CI job runs which target
 	@echo "test      -> make test          (uv sync, floor guard, pytest --cov at $(COV_FAIL_UNDER)% + smoke)"
 	@echo "benchmark -> make bench         (scripts/benchmark/run_benchmarks.py + compare.py, .github/workflows/benchmark.yml)"
 	@echo "(guard)   -> make floor         (scripts/ci/check_coverage_floor.py)"
+	@echo "ci        -> make ci            (scripts/ci/run_all.sh: ci.yml + benchmark.yml, through act-mcp)"
+	@echo "hooks     -> make hooks         (post-commit hook that runs make ci; docs/ci.md)"

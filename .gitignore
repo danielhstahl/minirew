@@ -9,6 +9,7 @@
 mact.log
 
 # test / CI artefacts
+.ci/
 .coverage
 coverage.xml
 coverage.cobertura.xml

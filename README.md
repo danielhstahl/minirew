@@ -124,8 +124,11 @@ on, `--log-format json` makes them machine-readable.
 | `scripts/hw_smoke.py` | hardware smoke test for the UMIK-2 + Flex HT path (thin wrapper) |
 | `src/minirew/hardware_smoke.py` | the smoke checks themselves, so they are unit-tested |
 | `scripts/ci/`, `scripts/benchmark/` | CI entry points (lint, coverage + its floor guard, benchmarks + its gate) |
+| `scripts/ci/run_all.sh` | runs both workflows after a commit through act-mcp (`act`/local fallbacks) |
+| `scripts/dev/` | the post-commit hook source + its installer (`make hooks`) |
+| `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only |
 | `benchmarks/baseline.json` | the committed benchmark baseline (ns/op per case) that the benchmark job gates on |
-| `Makefile` | `lint` / `test` / `cov` / `bench` / `floor`, one line each around `scripts/ci/` |
+| `Makefile` | `lint` / `test` / `cov` / `bench` / `floor` / `ci` / `hooks`, one line each around `scripts/ci/` |
 
 Each module's docstrings carry the measurement math and its REW-parity notes (see
 `impulse.py` for arrival/deconvolution conventions and `calibration.py` for the
@@ -145,6 +148,8 @@ make quick                # pytest without coverage and without the slow-marked 
 make floor                # print every declared coverage floor and whether the guard accepts it
 make bench                # benchmarks, failing on a >20% regression vs benchmarks/baseline.json
 make bench-update         # re-record the baseline on this machine, then commit the diff
+make ci                   # both workflows, locally, via act-mcp (act -> local fallback)
+make hooks                # post-commit hook that runs `make ci` after every commit
 make install / make sync  # pip -e '.[dev]' / uv sync
 ```
 
@@ -158,8 +163,21 @@ scripts/ci/lint.sh              # ruff check + format check + mypy
 scripts/ci/check_coverage_floor.py    # the coverage floor guard, one verdict line
 scripts/ci/bench.sh --compare    # benchmarks against the committed benchmarks/baseline.json
 scripts/ci/bench.sh --update     # re-record the baseline on this machine
+scripts/ci/run_all.sh            # both workflows, after a commit, through act-mcp (--list, --dryrun)
+scripts/dev/install-hooks.sh     # install the post-commit hook that runs the line above
 scripts/benchmark/run_benchmarks.py --list    # the case ids and what each one measures
 ```
+
+### Running the workflows locally (act-mcp)
+
+Because there is an MCP action runner configured (`.pi/mcp.json` -> `act-mcp`), the coverage
+and benchmark workflows are meant to run after **every** commit, not only on the hosted
+runners: `make ci` runs both locally (`scripts/ci/run_all.sh`, per-job pass/fail, logs and
+`summary.json` under the gitignored `.ci/`), and `make hooks` installs a post-commit hook
+that runs it for you. Runner precedence is act-mcp (CLI, then the MCP endpoint) -> `act` ->
+plain local steps, and each fallback is announced rather than silent. **[docs/ci.md](docs/ci.md)
+cover the details** - what act needs (docker, an image, `--dryrun`, why the udev/USB-labelled
+jobs are skipped), how to run one workflow only (`--workflow benchmark`), and the exit codes.
 
 `scripts/ci/test.sh` is the whole test job in one file and always ends with exactly one
 machine-readable line, `COVERAGE: <pct>%` (it also exports `coverage`, `coverage_floor`

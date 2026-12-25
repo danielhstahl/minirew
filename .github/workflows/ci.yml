@@ -50,6 +50,13 @@ jobs:
       # ruff check + ruff format --check + mypy src.
       - name: ruff + mypy
         run: bash scripts/ci/lint.sh
+      # The after-commit wiring, checked rather than assumed: scripts/ci/run_all.sh is what runs
+      # both workflows locally through act-mcp after every commit (docs/ci.md), and --list makes
+      # it print the workflows, the jobs and the runner it found without running anything. So a
+      # workflow that run_all.sh cannot parse, or a runner that vanished, shows up here as a red X
+      # instead of a hook that quietly stopped working.
+      - name: act-mcp wiring (--list, runs nothing)
+        run: bash scripts/ci/run_all.sh --list
 
   test:
     name: Tests and coverage
