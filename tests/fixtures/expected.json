@@ -92,6 +92,29 @@
       "source": "REW/peq_by_speaker/doingpeq.txt + REW/README.md",
       "sub_active_sections": 3
     },
+    "rew_exports": {
+      "channels": [
+        "SubFront",
+        "SubBack"
+      ],
+      "note": "the recorded SubBack-minus-SubFront delay is 11.78 ms (REW/MSO/README.md); the pair solve run on these exports lands within a few ms of it, which is the check that an import can replace a re-measurement for a first answer.",
+      "positions": [
+        "mlp",
+        "left",
+        "right"
+      ],
+      "recorded_sub_delay_ms": 11.78,
+      "rew_version": "V5.31.1",
+      "rows_per_file": 384,
+      "rule": "the six REW text exports under rew/ are MSO's own inputs for this rig: two subwoofers (SubFront driven from the SL output, SubBack from SR) measured at three listening seats. minirew.parsers.importers reads them as a session, so the optimizer runs on a real room instead of a synthetic one.",
+      "samplerate_note": "REW exports a uniform frequency grid, not a sample rate: step 0.36621094 Hz from 9.887695 Hz (256k sweep), i.e. 384 rows per file",
+      "seat_weights": {
+        "left": 0.5,
+        "mlp": 1.0,
+        "right": 0.5
+      },
+      "source": "REW/MSO/*.txt + REW/MSO/README.md"
+    },
     "spl": {
       "dsp_volume_db": -34.0,
       "gains_db": {
@@ -931,6 +954,294 @@
         "sections": 3
       },
       "upstream_path": "REW/MSO/exported_biquads/Sub Channel 2.txt"
+    },
+    {
+      "bytes": 10749,
+      "expect": {
+        "channel": "SubFront",
+        "driven_from_output_label": "SL",
+        "mso_input": true,
+        "mso_seat_weight": 1.0,
+        "position": "mlp",
+        "round_trip": "byte-exact"
+      },
+      "kind": "rew_measurement",
+      "note": "REW's own export of the SubFront sub, measured at the mlp seat and driven from the SL output - one of the six measurements MSO was fed for this rig (REW/MSO/README.md: 'MLP weight of 1, Left and Right of .5'). minirew imports it as a TransferFunction and can plan PEQ from it without a new measurement.",
+      "path": "rew/SL MLP-SubFront Jun 13.txt",
+      "sha256": "caf131e07f71bf1b0f6bfb8a2d153b18c5f03f77b4287f3a24adcc6e82983e24",
+      "shape": {
+        "band_hz": [
+          9.888,
+          150.146
+        ],
+        "columns": 3,
+        "dated": "Jun 13, 2024 7:06:50 AM",
+        "delay_ms": -1.9966,
+        "measurement": "SL MLP-SubFront Jun 13",
+        "phase_range_deg": [
+          -178.8951,
+          179.6223
+        ],
+        "rows": 384,
+        "smoothing": "None",
+        "sorted": true,
+        "spl_mean_db": 75.424,
+        "spl_range_db": [
+          65.575,
+          83.792
+        ],
+        "start_hz": 9.887695,
+        "step_hz": 0.36621094,
+        "sweep_format": "256k Log Swept Sine, 1 sweep at -10.0 dBFS using an acoustic timing reference",
+        "target_level_db": 75.0,
+        "uniform_decimals": [
+          6,
+          3,
+          4
+        ],
+        "version": "V5.31.1"
+      },
+      "upstream_path": "REW/MSO/SL MLP-SubFront Jun 13.txt"
+    },
+    {
+      "bytes": 10831,
+      "expect": {
+        "channel": "SubFront",
+        "driven_from_output_label": "SL",
+        "mso_input": true,
+        "mso_seat_weight": 0.5,
+        "position": "left",
+        "round_trip": "byte-exact"
+      },
+      "kind": "rew_measurement",
+      "note": "REW's own export of the SubFront sub, measured at the left seat and driven from the SL output - one of the six measurements MSO was fed for this rig (REW/MSO/README.md: 'MLP weight of 1, Left and Right of .5'). minirew imports it as a TransferFunction and can plan PEQ from it without a new measurement.",
+      "path": "rew/SL PosLeft-SubFront Jun 13.txt",
+      "sha256": "16b507386faaf8dbc830cbbbc5262889991c2427abc0a989e223649c2b82f419",
+      "shape": {
+        "band_hz": [
+          9.888,
+          150.146
+        ],
+        "columns": 3,
+        "dated": "Jun 13, 2024 7:09:28 AM",
+        "delay_ms": -1.3449,
+        "measurement": "SL PosLeft-SubFront Jun 13",
+        "phase_range_deg": [
+          -177.4798,
+          178.801
+        ],
+        "rows": 384,
+        "smoothing": "None",
+        "sorted": true,
+        "spl_mean_db": 72.437,
+        "spl_range_db": [
+          55.239,
+          83.315
+        ],
+        "start_hz": 9.887695,
+        "step_hz": 0.36621094,
+        "sweep_format": "256k Log Swept Sine, 1 sweep at -10.0 dBFS using an acoustic timing reference",
+        "target_level_db": 75.0,
+        "uniform_decimals": [
+          6,
+          3,
+          4
+        ],
+        "version": "V5.31.1"
+      },
+      "upstream_path": "REW/MSO/SL PosLeft-SubFront Jun 13.txt"
+    },
+    {
+      "bytes": 10715,
+      "expect": {
+        "channel": "SubFront",
+        "driven_from_output_label": "SL",
+        "mso_input": true,
+        "mso_seat_weight": 0.5,
+        "position": "right",
+        "round_trip": "byte-exact"
+      },
+      "kind": "rew_measurement",
+      "note": "REW's own export of the SubFront sub, measured at the right seat and driven from the SL output - one of the six measurements MSO was fed for this rig (REW/MSO/README.md: 'MLP weight of 1, Left and Right of .5'). minirew imports it as a TransferFunction and can plan PEQ from it without a new measurement.",
+      "path": "rew/SL PosRight-SubFront Jun 13.txt",
+      "sha256": "588cd43662a88cc25b9ce28e968bd6cbdc4ca7d68dab802f97843cdca5684acc",
+      "shape": {
+        "band_hz": [
+          9.888,
+          150.146
+        ],
+        "columns": 3,
+        "dated": "Jun 13, 2024 7:10:44 AM",
+        "delay_ms": -3.3482,
+        "measurement": "SL PosRight-SubFront Jun 13",
+        "phase_range_deg": [
+          -178.8245,
+          178.5669
+        ],
+        "rows": 384,
+        "smoothing": "None",
+        "sorted": true,
+        "spl_mean_db": 73.755,
+        "spl_range_db": [
+          61.037,
+          83.986
+        ],
+        "start_hz": 9.887695,
+        "step_hz": 0.36621094,
+        "sweep_format": "256k Log Swept Sine, 1 sweep at -10.0 dBFS using an acoustic timing reference",
+        "target_level_db": 75.0,
+        "uniform_decimals": [
+          6,
+          3,
+          4
+        ],
+        "version": "V5.31.1"
+      },
+      "upstream_path": "REW/MSO/SL PosRight-SubFront Jun 13.txt"
+    },
+    {
+      "bytes": 10892,
+      "expect": {
+        "channel": "SubBack",
+        "driven_from_output_label": "SR",
+        "mso_input": true,
+        "mso_seat_weight": 1.0,
+        "position": "mlp",
+        "round_trip": "byte-exact"
+      },
+      "kind": "rew_measurement",
+      "note": "REW's own export of the SubBack sub, measured at the mlp seat and driven from the SR output - one of the six measurements MSO was fed for this rig (REW/MSO/README.md: 'MLP weight of 1, Left and Right of .5'). minirew imports it as a TransferFunction and can plan PEQ from it without a new measurement.",
+      "path": "rew/SR MLP-SubBack Jun 13.txt",
+      "sha256": "748a6f7c609bf944b3afea9eacd04aa20a614eaed6fce9c892fdd69474a5d0b8",
+      "shape": {
+        "band_hz": [
+          9.888,
+          150.146
+        ],
+        "columns": 3,
+        "dated": "Jun 13, 2024 7:07:51 AM",
+        "delay_ms": -7.332,
+        "measurement": "SR MLP-SubBack Jun 13",
+        "phase_range_deg": [
+          -179.2014,
+          179.7225
+        ],
+        "rows": 384,
+        "smoothing": "None",
+        "sorted": true,
+        "spl_mean_db": 74.407,
+        "spl_range_db": [
+          51.231,
+          83.949
+        ],
+        "start_hz": 9.887695,
+        "step_hz": 0.36621094,
+        "sweep_format": "256k Log Swept Sine, 1 sweep at -10.0 dBFS using an acoustic timing reference",
+        "target_level_db": 75.0,
+        "uniform_decimals": [
+          6,
+          3,
+          4
+        ],
+        "version": "V5.31.1"
+      },
+      "upstream_path": "REW/MSO/SR MLP-SubBack Jun 13.txt"
+    },
+    {
+      "bytes": 10803,
+      "expect": {
+        "channel": "SubBack",
+        "driven_from_output_label": "SR",
+        "mso_input": true,
+        "mso_seat_weight": 0.5,
+        "position": "left",
+        "round_trip": "byte-exact"
+      },
+      "kind": "rew_measurement",
+      "note": "REW's own export of the SubBack sub, measured at the left seat and driven from the SR output - one of the six measurements MSO was fed for this rig (REW/MSO/README.md: 'MLP weight of 1, Left and Right of .5'). minirew imports it as a TransferFunction and can plan PEQ from it without a new measurement.",
+      "path": "rew/SR PosLeft-SubBack Jun 13.txt",
+      "sha256": "ceb53d1214afb34b00f08cb48f114a4d799eace7c8cb66ed13bbb4caabee6b07",
+      "shape": {
+        "band_hz": [
+          9.888,
+          150.146
+        ],
+        "columns": 3,
+        "dated": "Jun 13, 2024 7:09:04 AM",
+        "delay_ms": -5.9961,
+        "measurement": "SR PosLeft-SubBack Jun 13",
+        "phase_range_deg": [
+          -178.7739,
+          179.9305
+        ],
+        "rows": 384,
+        "smoothing": "None",
+        "sorted": true,
+        "spl_mean_db": 73.554,
+        "spl_range_db": [
+          45.189,
+          83.407
+        ],
+        "start_hz": 9.887695,
+        "step_hz": 0.36621094,
+        "sweep_format": "256k Log Swept Sine, 1 sweep at -10.0 dBFS using an acoustic timing reference",
+        "target_level_db": 75.0,
+        "uniform_decimals": [
+          6,
+          3,
+          4
+        ],
+        "version": "V5.31.1"
+      },
+      "upstream_path": "REW/MSO/SR PosLeft-SubBack Jun 13.txt"
+    },
+    {
+      "bytes": 10945,
+      "expect": {
+        "channel": "SubBack",
+        "driven_from_output_label": "SR",
+        "mso_input": true,
+        "mso_seat_weight": 0.5,
+        "position": "right",
+        "round_trip": "byte-exact"
+      },
+      "kind": "rew_measurement",
+      "note": "REW's own export of the SubBack sub, measured at the right seat and driven from the SR output - one of the six measurements MSO was fed for this rig (REW/MSO/README.md: 'MLP weight of 1, Left and Right of .5'). minirew imports it as a TransferFunction and can plan PEQ from it without a new measurement.",
+      "path": "rew/SR PosRight-SubBack Jun 13.txt",
+      "sha256": "1ed2669558c21b2fbf28c422dee005cae0f6493f3d19d56b25466ef32b5e28a9",
+      "shape": {
+        "band_hz": [
+          9.888,
+          150.146
+        ],
+        "columns": 3,
+        "dated": "Jun 13, 2024 7:11:54 AM",
+        "delay_ms": -7.3183,
+        "measurement": "SR PosRight-SubBack Jun 13",
+        "phase_range_deg": [
+          -179.6665,
+          179.7319
+        ],
+        "rows": 384,
+        "smoothing": "None",
+        "sorted": true,
+        "spl_mean_db": 74.176,
+        "spl_range_db": [
+          50.92,
+          84.849
+        ],
+        "start_hz": 9.887695,
+        "step_hz": 0.36621094,
+        "sweep_format": "256k Log Swept Sine, 1 sweep at -10.0 dBFS using an acoustic timing reference",
+        "target_level_db": 75.0,
+        "uniform_decimals": [
+          6,
+          3,
+          4
+        ],
+        "version": "V5.31.1"
+      },
+      "upstream_path": "REW/MSO/SR PosRight-SubBack Jun 13.txt"
     }
   ],
   "schema": 1,

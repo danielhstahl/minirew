@@ -96,7 +96,7 @@ carry it (better default → rig key → config key → flag → API field → U
 
 [`docs/adr/0003-scope-and-settings-budget.md`](docs/adr/0003-scope-and-settings-budget.md) is the
 full decision: the one-sentence scope, the non-goals table, the settings rule with its current
-budget (**77 config keys, 29 rig keys, 22 commands, 245 flags, 10 environment variables,
+budget (**77 config keys, 29 rig keys, 22 commands, 249 flags, 10 environment variables,
 35 web-console controls**), **the defaults table** with where each number comes from in the recorded
 reference rig, the four places our default deliberately differs from that rig, and the power-user
 escape hatch (profile JSON, plan TOML, config file, API - no new knobs). The numbers and the
@@ -179,7 +179,7 @@ The reference for every command, its flags, its `--json` shape and its exit code
 | `devices`, `measure`, `summary`, `trims`, `delays`, `merge`, `identify`, `smoke`, `rig`, `config`, `version` | implemented |
 | `xml write` | implemented: a template preset + a TOML plan in, a complete Flex HT preset out (§ [docs/minidsp-xml.md §14](docs/minidsp-xml.md)) |
 | `xml inspect`, `xml diff`, `xml validate` | implemented: read a preset as a table, diff two of them, check one against the format and the device limits (§ [docs/minidsp-xml.md §15](docs/minidsp-xml.md)) |
-| `optimize` | implemented: a measurement session in, `plan.json` + `report.md`/`report.html` + REW PEQ text + (with `--template`) the Flex HT preset out, headless; `make optimize-check` runs it end to end (§ [docs/optimizer-report.md](docs/optimizer-report.md)) |
+| `optimize` | implemented: a measurement session in, `plan.json` + `report.md`/`report.html` + REW PEQ text + (with `--template`) the Flex HT preset out, headless; `--from-rew DIR` plans a folder of **REW-exported measurements** instead (PEQ only - an export has no SPL reading and no impulse response); `make optimize-check` runs it end to end (§ [docs/optimizer-report.md](docs/optimizer-report.md), [docs/cli.md § importing a REW measurement](docs/cli.md#importing-a-rew-measurement)) |
 | `report` | implemented: re-render a stored plan's report (`--plan`), or validate a directory of artefacts with `--check DIR` and a non-zero exit (§ [docs/optimizer-report.md](docs/optimizer-report.md) §6) |
 | `serve` | implemented: the REST + SSE control API over the run store - start a session, watch it, download it, plan it (§ [docs/api.md](docs/api.md)) |
 | `measure`, `summary`, `quality-checks`, `sessions`, `devices`, `audio list|probe`, `profiles list|save|show|delete`, `fetch`, `optimize`, `report`, `verify`, `ping`, `version` | implemented **twice over**: against the rig plugged into this machine, and against a machine that has the rig with `--remote URL --token` - same flags, same `--json`, same exit codes (§ [docs/cli.md](docs/cli.md)) |
@@ -507,14 +507,22 @@ scripts/benchmark/run_benchmarks.py --list    # the case ids and what each one m
 ### Reference fixtures (`tests/fixtures/`)
 
 The assertions that need real data - a Flex HT settings file, an UMIK calibration, MSO's
-exported biquads, a Harman target curve - use **vendored user measurements**, not invented
-numbers: the presets and calibration of one real 5.2 rig, from
-`danielhstahl/minidsp_configurations` pinned to one commit.  `tests/fixtures/README.md`
+exported biquads, a Harman target curve, REW's own measurement exports - use **vendored user
+measurements**, not invented numbers: the presets, calibration and subwoofer measurements of
+one real 5.2 rig, from `danielhstahl/minidsp_configurations` pinned to one commit.
+`tests/fixtures/README.md`
 carries the provenance, the attribution/licence note and the channel-by-channel table of
 delays, level trims, MSO sub trims and crossover; `tests/fixtures/expected.json` is the
 machine-readable manifest (sha256, size, derived shape and the expected outcomes) that
 `tests/test_fixtures.py` re-derives on every run, so a fixture cannot drift and a
 transcription typo cannot survive.  `make help` lists the three `fixtures` targets.
+
+The six files under `tests/fixtures/rew/` are the exports MSO itself was fed - the two
+subwoofers at three listening seats - so the optimizer is graded on a room somebody sits in:
+`minirew optimize --from-rew tests/fixtures/rew` fits PEQ from them, the round trip of each
+file through the importer and back is byte-exact, and the sub-pair solve lands near the
+11.78 ms delay MSO recorded for the same pair
+(§ [docs/cli.md § importing a REW measurement](docs/cli.md#importing-a-rew-measurement)).
 
 Two tickets assert against that rig's numbers rather than inventing their own:
 `tests/test_fixtures.py` checks the manifest against the Flex HT presets themselves, and

@@ -56,7 +56,7 @@ UI_INDEX = REPO / "src" / "minirew" / "server" / "static" / "index.html"
 MAX_CONFIG_KEYS = 77
 MAX_RIG_KEYS = 29
 MAX_CLI_COMMANDS = 22
-MAX_CLI_FLAGS = 245
+MAX_CLI_FLAGS = 249
 MAX_ENV_VARS = 10
 MAX_UI_CONTROLS = 35
 
@@ -508,11 +508,16 @@ class TestTheAdrIsWiredIn:
         assert not thin, f"non-goal rows without a 'reopen when' cell: {sorted(thin)}"
 
     def test_open_work_is_not_claimed_as_out_of_scope(self) -> None:
-        """A ticket is `open`, not a non-goal; the ADR separates the two and must keep doing it."""
-        open_tickets = ("mini-lu3.9", "mini-lu3.10", "mini-pep.4", "mini-pep.7")
+        """A ticket is `open`, not a non-goal; the ADR separates the two and must keep doing it.
+
+        `mini-lu3.9` (REW-measurement import) is not in the list any more: it landed as
+        `minirew optimize --from-rew`, and the ADR now names it as landed work rather than as
+        open work.  A landed ticket must still not turn up in Decision 2's non-goal rows.
+        """
+        open_tickets = ("mini-lu3.10", "mini-pep.4", "mini-pep.7")
         listed = " ".join(keyed_rows("Decision 2"))
-        for ticket in open_tickets:
-            assert ticket in ADR_TEXT, f"{ticket} is open work and should be named as such"
+        for ticket in open_tickets + ("mini-lu3.9",):
+            assert ticket in ADR_TEXT, f"{ticket} should be named in the ADR"
             assert ticket not in listed, f"{ticket} has a ticket - it is not a non-goal"
 
     def test_the_escape_hatch_surfaces_are_named(self) -> None:

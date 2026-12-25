@@ -99,6 +99,27 @@ Two consequences worth stating, because they are the questions a reviewer asks f
   its own channel does not reproduce, and each channel's `[target]` assignment - band,
   fingerprint, whether it carries LFE - is published next to the filters it produced.
 
+### The other source: a folder of REW exports (`mini-lu3.9`)
+
+`plan_from_rew_dir` is the same assembly with step 1 replaced: the inputs are REW's own text
+exports, read by [`parsers.importers`](../src/minirew/parsers/importers.py) and grouped into
+channels and seats by their `Measurement:` names instead of by the run journal. Steps 3, 4, 5
+and 7 run unchanged - the seats are merged with the same
+[`merge.merge_measurements`](../src/minirew/merge.py), aligned on REW's timing note - and two
+steps cannot run at all, because an exported response is a curve and nothing else:
+
+| step | with a session | with a REW import |
+| --- | --- | --- |
+| 2 - trims | solved from SPL readings | skipped: `gain_db` is `null`; `metrics.trim_hint_db` carries the level offset instead |
+| 6 - delays | arrivals from the impulse responses | skipped: `delay_ms` is `null`; each file's `Note: ; Delay` is published in the channel's `measurements` rows |
+
+The plan says so itself, in `session.kind = "rew-import"`, in `session.backend`, and in a note
+on every channel, so a plan built offline from somebody's REW files cannot be mistaken for one
+built from a minirew run. What it is good for is the thing the ticket asked for: retuning PEQ
+on measurements you already have - including CI grading the optimizer against the six real
+exports in [`../tests/fixtures/rew/`](../tests/fixtures/README.md) instead of only against
+simulated rooms.
+
 ---
 
 ## 2. `plan.json`, block by block

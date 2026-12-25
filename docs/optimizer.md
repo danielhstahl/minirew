@@ -9,6 +9,7 @@ tests each number is pinned by - is in the engine's own file.
 | `peq.py` (`mini-lu3.3`) | the peaking biquads that turn one measured curve into a target, inside the device's and this project's limits | [`docs/optimizer-peq.md`](optimizer-peq.md) |
 | `multisub.py` (`mini-lu3.5`) | a sub pair's relative gain and relative delay, then the PEQ of the merged pair | [`docs/optimizer-multisub.md`](optimizer-multisub.md) |
 | `report.py` (`mini-lu3.6`) | nothing - it assembles: the session's plan as `plan.json`, the markdown/HTML report, the REW text, the plots and the Flex HT preset, plus the check CI runs | [`docs/optimizer-report.md`](optimizer-report.md) |
+| `parsers/importers.py` (`mini-lu3.9`) | nothing - it reads: REW's exported measurement text as a `TransferFunction`, and a folder of them as a session the two engines above can plan | [`docs/cli.md § importing a REW measurement`](cli.md#importing-a-rew-measurement) |
 
 They meet in the middle: `consolidate_subs` decides the sub pair's timing and balance, then
 hands the merged curve to `fit_peq` under a `HeadroomRule`. What comes out of all of them is
@@ -20,6 +21,15 @@ the validation corpus in [`../tests/validation/`](../tests/validation/README.md)
 (`mini-lu3.7`) - improvement floors, prediction honesty, wall-clock budgets and the written
 Flex preset, all pinned per room, with the same corpus feeding the
 `optimiser_validation_corpus` benchmark case.
+
+Those rooms are modelled. Since `mini-lu3.9` the optimizer can also be run on a room that
+exists: `minirew optimize --from-rew DIR` reads a folder of REW measurement exports
+([`../src/minirew/parsers/importers.py`](../src/minirew/parsers/importers.py)) and plans the
+same plan, PEQ only - an exported response carries no SPL reading and no impulse response, so
+trims and delays stay with the measurement. The six exports in
+[`../tests/fixtures/rew/`](../tests/fixtures/README.md) are MSO's own inputs for the vendored
+reference rig, so `make optimize-check` grades the pair solve against a real pair of real
+subwoofers rather than a simulated one.
 
 ---
 

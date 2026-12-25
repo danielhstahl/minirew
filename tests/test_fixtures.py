@@ -31,6 +31,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import numpy as np
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
@@ -700,6 +701,91 @@ class TestTargetCurve:
         assert max(steps) <= 1e-9
         assert all(step > -0.5 for step in steps), "a 0.5 dB step on a 1/93 octave grid is a spike"
         assert curve.gain_at(100.0) > curve.gain_at(200.0) > curve.gain_at(350.0)
+
+
+# =================================================================================
+# 6b. the REW measurement exports (``mini-lu3.9``)
+# =================================================================================
+
+
+class TestRewMeasurements:
+    """The six REW exports MSO was fed, against the manifest and against the real codec.
+
+    ``scripts/dev/fixtures.py`` carries its own small reader on purpose (it has to run on a
+    bare checkout, with no numpy and no installed package).  A probe that shares a codec with
+    the code it checks would agree with a broken codec, so this is where the two
+    implementations are pinned to each other.
+    """
+
+    @pytest.fixture
+    def entries(self, manifest: Any) -> list[Any]:
+        return [item for item in manifest.fixtures if item.kind == "rew_measurement"]
+
+    def test_the_set_is_two_subs_at_three_seats(self, manifest: Any) -> None:
+        entries = [item for item in manifest.fixtures if item.kind == "rew_measurement"]
+        assert len(entries) == 6
+        assert {Path(item.posix).name.split(" ")[0] for item in entries} == {"SL", "SR"}
+        assert {item.expect["channel"] for item in entries} == {"SubFront", "SubBack"}
+        assert {item.expect["position"] for item in entries} == {"mlp", "left", "right"}
+
+    def test_the_manifest_records_the_mso_seat_weights_the_readme_states(
+        self, raw_manifest: dict
+    ) -> None:
+        """'MLP weight of 1, Left and Right of .5' (REW/MSO/README.md), as data."""
+        assert raw_manifest["expected"]["rew_exports"]["seat_weights"] == {
+            "mlp": 1.0,
+            "left": 0.5,
+            "right": 0.5,
+        }
+        weights = {
+            item["expect"]["position"]: item["expect"]["mso_seat_weight"]
+            for item in raw_manifest["fixtures"]
+            if item["kind"] == "rew_measurement"
+        }
+        assert weights == {"mlp": 1.0, "left": 0.5, "right": 0.5}
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "SL MLP-SubFront Jun 13.txt",
+            "SL PosLeft-SubFront Jun 13.txt",
+            "SL PosRight-SubFront Jun 13.txt",
+            "SR MLP-SubBack Jun 13.txt",
+            "SR PosLeft-SubBack Jun 13.txt",
+            "SR PosRight-SubBack Jun 13.txt",
+        ],
+    )
+    def test_the_manifest_probe_and_the_real_codec_agree(self, manifest: Any, name: str) -> None:
+        from minirew.parsers.importers import read_rew_export
+
+        fixture = manifest.fixture(f"rew/{name}")
+        shape = fx.probe(FIXTURES / fixture.posix, "rew_measurement")
+        assert shape == fixture.shape, "the recorded shape must recompute exactly"
+
+        export = read_rew_export(FIXTURES / fixture.posix)
+        assert export.header.version == shape["version"]
+        assert export.name == shape["measurement"]
+        assert export.header.smoothing == shape["smoothing"]
+        assert export.header.delay_ms == pytest.approx(shape["delay_ms"])
+        assert export.header.frequency_step_hz == pytest.approx(shape["step_hz"])
+        assert export.header.start_frequency_hz == pytest.approx(shape["start_hz"])
+        assert export.header.target_level_db == pytest.approx(shape["target_level_db"])
+        assert len(export.transfer) == shape["rows"]
+        assert tuple(export.decimals or ()) == tuple(shape["uniform_decimals"])
+        assert float(np.mean(export.transfer.magnitude_db)) == pytest.approx(
+            shape["spl_mean_db"], abs=0.01
+        )
+
+    def test_the_files_are_untouched_upstream_bytes(self, manifest: Any) -> None:
+        """Not re-exported, not re-encoded: the bytes are the ones upstream published."""
+        for item in manifest.fixtures:
+            if item.kind != "rew_measurement":
+                continue
+            raw = (FIXTURES / item.posix).read_bytes()
+            assert raw.endswith(b"\n") and b"\r" not in raw
+            assert all(byte < 128 for byte in raw), (
+                "REW writes ASCII here; anything else is an editor"
+            )
 
 
 # =================================================================================

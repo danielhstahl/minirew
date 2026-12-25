@@ -63,6 +63,12 @@ the only place those numbers live for code.
 | `target/harman_target_curve.txt` | `REW/MSO/target_curve.txt` | the MSO target curve - a Harman-style shelf: +6 dB at 20 Hz, flat from ~400 Hz up (renamed from `target_curve.txt` to say what it is) |
 | `mso/Sub Channel 1.txt` | `REW/MSO/exported_biquads/Sub Channel 1.txt` | MSO's exported biquads for the first sub channel (loaded as `PEQ_7_*` = the output labelled `SubFront`) |
 | `mso/Sub Channel 2.txt` | `REW/MSO/exported_biquads/Sub Channel 2.txt` | MSO's exported biquads for the second sub channel (loaded as `PEQ_8_*` = `SubBack`) |
+| `rew/SL MLP-SubFront Jun 13.txt` | `REW/MSO/SL MLP-SubFront Jun 13.txt` | REW's own measurement export of the **front sub** at the **MLP** (driven from the `SL` output) - one of the six files MSO was fed |
+| `rew/SL PosLeft-SubFront Jun 13.txt` | `REW/MSO/SL PosLeft-SubFront Jun 13.txt` | front sub at the **left** seat (0.6 m off-axis), same sweep settings |
+| `rew/SL PosRight-SubFront Jun 13.txt` | `REW/MSO/SL PosRight-SubFront Jun 13.txt` | front sub at the **right** seat |
+| `rew/SR MLP-SubBack Jun 13.txt` | `REW/MSO/SR MLP-SubBack Jun 13.txt` | **rear sub** at the MLP, driven from the `SR` output |
+| `rew/SR PosLeft-SubBack Jun 13.txt` | `REW/MSO/SR PosLeft-SubBack Jun 13.txt` | rear sub at the left seat |
+| `rew/SR PosRight-SubBack Jun 13.txt` | `REW/MSO/SR PosRight-SubBack Jun 13.txt` | rear sub at the right seat |
 
 Channel to Flex HT output map, taken from the output labels of the calibrated preset:
 `L`→1 (`Sat Left`), `R`→2 (`Sat Right`), `C`→4 (`Sat C`), `SL`→5 (`Sat SL`),
@@ -117,6 +123,40 @@ Two device quirks worth knowing before writing a codec (both asserted in the tes
   double the tool designed, `hex` is the big-endian float32 the device loads (worst
   relative gap in these files: 4.6e-8).
 
+## The REW measurement exports (`rew/`)
+
+These six are a different kind of fixture from the presets and the calibration files: they
+are **optimizer input**, and they are what makes "the plan is right" testable against a room
+somebody actually sits in rather than a room written in a test file.  Each is the text REW
+writes from *Export... -> Measurement data*: a `* Measurement data measured by REW V5.31.1`
+header block (sweep format and level, target level, smoothing, frequency step, start
+frequency, and a `Note: ; Delay` timing line) followed by 384 `freq SPL phase` rows on a
+uniform 0.36621094 Hz grid from 9.887695 Hz - the 256k log sweep REW played, up to ~150 Hz.
+
+The naming is MSO's, not minirew's: `<output driven> <seat>-<sub> <date>`, e.g.
+`SL MLP-SubFront Jun 13` is *the front sub, driven from the SL output, measured at the main
+listening position*.  `minirew.parsers.importers` reads that back as `SubFront` @ `mlp`
+(the longest channel mention wins, because the sub is what was measured; `PosLeft`/`PosRight`
+map onto the reference rig's `left`/`right` seats).  Upstream weighed these files for MSO as
+"MLP weight of 1, Left and Right of .5" (``REW/MSO/README.md``), which is what
+`expected.json` records per file under `expect.mso_seat_weight`.
+
+Two numbers out of them are worth quoting, because a test pins both:
+
+* every header carries `Target level: 75.0 dB` and the sweep at -10 dBFS, and the SPL column
+  runs around 75 dB - the absolute level survives in the export, which is why an import does
+  not re-normalise it;
+* the `Note: ; Delay` figures differ by seat exactly as the mic movement predicts
+  (`SL`: -1.9966 / -1.3449 / -3.3482 ms), and the rear sub's are ~5.3 ms later again, which
+  is why merging seats has to align on them: mean seat-to-seat coherence over the front sub is
+  0.93 aligned, 0.87 unaligned and 0.71 aligned the wrong way round.
+
+Run against the reference rig, `minirew optimize --from-rew tests/fixtures/rew` plans the
+pair the way MSO was asked to: the sub pair solve lands its relative delay within a few ms
+of the **11.78 ms** upstream recorded for `SubBack` relative to `SubFront`, and the joint PEQ
+improves its own in-band RMS.  That is the check that an import can stand in for a
+re-measurement when the operator wants a first answer offline.
+
 ## The format itself
 
 The file *format* - the flat 32-bit word address map, which families are float32 and which are
@@ -150,5 +190,6 @@ to change a fixture is to change the manifest deliberately and commit the diff.
 5. add the assertion you actually care about to `tests/test_fixtures.py` - a fixture nobody
    asserts against is dead weight.
 
-Known kinds: `flex_ht_xml`, `umik_calibration`, `mso_biquads`, `target_curve`
+Known kinds: `flex_ht_xml`, `umik_calibration`, `mso_biquads`, `target_curve`,
+`rew_measurement`
 (see `probe()` in `scripts/dev/fixtures.py`).

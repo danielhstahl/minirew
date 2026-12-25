@@ -12,7 +12,8 @@ Relates to: `mini-e39` (epic: "the project has an explicit non-goals list so *mu
 REW* stays true as it grows"), `mini-e39.2` (the parity matrix this ADR turns into a policy),
 ADR [0001](0001-flex-ht-settings-xml-schema.md) (what the device format is *known* to be),
 ADR [0002](0002-the-writer-turns-a-plan-into-a-preset.md) (what a plan may be asked to do),
-`mini-yyl.6` (control path), `mini-lu3.9`/`.10` (open work that is *not* out of scope)
+`mini-yyl.6` (control path), `mini-lu3.10` (open work that is *not* out of scope),
+`mini-lu3.9` (REW-measurement import, which landed as `optimize --from-rew`)
 
 > Naming note: the ticket asked for `0001-scope-and-settings-budget.md`. 0001 and 0002 were
 > taken by the Flex HT XML spike and the writer before this ticket ran, so the scope decision
@@ -48,7 +49,7 @@ commit the user-facing surface is:
 | config-file keys (`AppConfig`, leaf keys incl. the per-speaker fields) | **77** | `tests/test_settings_budget.py` |
 | rig-document keys (`Rig`'s own fields; `[[positions]]`/`[[channels]]` count once each) | **29** | same |
 | `minirew` subcommands | **22** | same (`build_parser()`) |
-| long CLI flags, summed over subcommands | **245** | same (see the `mini-lu3.8` amendment under Decision 3) |
+| long CLI flags, summed over subcommands | **249** | same (see the `mini-lu3.8` and `mini-lu3.9` amendments under Decision 3) |
 | `MINIREW_*` environment variables | **10** | same (grep of `src/`) |
 | controls in the web console's static shell (`<input>` + `<select>`) | **35** | same |
 
@@ -111,10 +112,12 @@ not have to be had from scratch in six months.
 | **PDF report generation** | `report.html` is print-styled and prints to PDF from the browser; a renderer of our own is a font, a layout engine and a second definition of what a report contains | `minirew report --format html` (or the `/plots` endpoints) and "Print → Save as PDF" | A deliverable that must be a PDF *byte-for-byte* on a machine with no browser |
 | **Reading MSO's exported biquad *coefficient* text** (`b0=…, b1=…`) | The preset is the container: MSO's filters are already inside it as `type="adv"` slots, reproduced bit-for-bit, and `xml inspect` shows them as *imported (coefficients authoritative)* while `xml write` keeps one and warns when it overwrites one. The *freq/Q/gain* text is read (`read_rew_peq_file`, which is what `report --check` re-imports); a second reader for raw coefficients would be a second, weaker path into the same slots | load the preset and let `xml inspect` / `xml diff` read the slots, or set the slot with `xml write --plan` | A vendored preset whose filters demonstrably did not come from the device, so the text is the only copy |
 
-**Not in that table, on purpose:** REW-measurement import (`mini-lu3.9`), the head-room *calculator* (`mini-lu3.10`), measurement history in the UI
+**Not in that table, on purpose:** the head-room *calculator* (`mini-lu3.10`), measurement history in the UI
 (`mini-pep.4`), on-device preset management (`mini-pep.7`), the control path (`mini-yyl.6`).
 Those are open work with tickets, not non-goals; the distinction is the one
-[docs/parity.md §5](parity.md) already draws between `open` and `deliberately not`.
+[docs/parity.md §5](parity.md) already draws between `open` and `deliberately not`.  REW-
+measurement import was in that sentence until `mini-lu3.9` landed it as
+`minirew optimize --from-rew`: reading somebody's measurements is scope, and now it is built.
 
 ## Decision 3 — the settings budget: a new knob must replace or default an old one
 
@@ -188,6 +191,38 @@ itself with now. This is the ratchet working: ten flags, not twelve.
 
 **Which step of Decision 1's sentence needs it.** The last one. Without a re-measurement the tool
 stops at "here is a plan", which is the half of REW + MSO that everyone can already do.
+
+### Amendment (`mini-lu3.9`) - four flags for a measurement somebody else already made
+
+Decision 1's sentence starts at *measure*, and every path into the optimizer assumed the
+measurement was ours. A room that already has REW exports - which is every room that has ever
+used REW - had to re-measure to get a plan. Four flags:
+
+| flag | why no lower surface could carry it |
+| --- | --- |
+| `optimize --from-rew DIR` | the source itself. No config key can mean "this folder of text files is the session", and deriving it - "any directory argument is a folder of exports if it has no `manifest.json`" - would turn a typo in `--session` into a silently different plan |
+| `optimize --rig` | whose channel and mic-position names the file names map onto. `--rig` already means this on every other command that needs a rig; `optimize` did not have it because a session carries its own. A `--channel-map`/`--seat-map` pair was the first draft and is now a sidecar file (below), which is not a flag at all |
+| `optimize --rew-align arrival\|none` | REW's timing note is only comparable between files measured against the same acoustic reference, and only the operator knows whether they were. Measured on the vendored exports: mean seat coherence 0.93 aligned, 0.87 unaligned, 0.71 with the note applied with the wrong sign - so the choice is real, and the default (`arrival`) is the one the fixtures support |
+| `merge --rew-out DIR` | the way back out. A merged curve handed to REW or MSO as a measurement, not a CSV: `--export` writes minirew's own shapes, which REW cannot open as a measurement |
+
+**What it costs.** `src/minirew/parsers/importers.py` (codec, name mapping, folder import,
+writer), a REW-import path beside `plan_from_session` in `src/minirew/report.py`, four branches
+in `cmd_optimize`/`cmd_merge`, `tests/test_parsers_rew.py` and `tests/test_optimizer_from_rew.py`,
+a REW step in `scripts/ci/optimize_check.sh`, and sections of
+[docs/cli.md](../docs/cli.md) and [docs/optimizer-report.md](../docs/optimizer-report.md).
+
+**What it defaults or replaces.** No config keys and no rig keys: smoothing, the fit bounds, the
+crossover and the sub-pair search all come from `[optimizer]` and the rig as already written, and
+the seat merge is the same `merge_measurements` a session uses. Two flags that were in the first
+draft are not in this one: `--rew-map FILE`, replaced by the `rew-map.json` sidecar the folder
+carries itself (a mapping is a property of the measurements, not of the invocation), and
+`--rew-pattern GLOB`, defaulted to `*.txt` because REW writes `*.txt` and anything else in the
+folder is skipped with a stated reason. That is the ratchet working: four flags, not six.
+
+**Which step of Decision 1's sentence needs it.** The first one, plus the fact that the customer
+already has the measurement. What an import cannot do is the last step - *verify by
+re-measuring* - because an exported response has no SPL reading and no impulse response, which is
+why the plan it produces says so in its own notes instead of leaving the gap to be discovered.
 
 
 ## Decision 4 — the shipped defaults, and where each one comes from

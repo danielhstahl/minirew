@@ -65,7 +65,7 @@ not be checkable by the next person to read this page.
 | Live RTA | `deliberately not` | - | scope: nothing in a sweep-based calibration needs one → [ADR 0003](adr/0003-scope-and-settings-budget.md) |
 | Waterfall, spectrogram, cumulative spectral decay, polar plots | `deliberately not` | the raw IR is on disk (`<run>/<chan>/ir.npz`) for whoever wants to plot one externally | [ADR 0003](adr/0003-scope-and-settings-budget.md) |
 | Harmonic-distortion / non-linearity measurement | `deliberately not` | - | [ADR 0003](adr/0003-scope-and-settings-budget.md) |
-| Importing a REW measurement (`.mdat`, REW's exported curve) as input | `open` | `minirew.transfer.read_response_txt` reads REW/MSO `f mag [phase]` text and `optimize --target <file>` uses such a file as a *target*; there is no command that takes a REW *measurement* and plans from it | **`mini-lu3.9`** (import REW-exported measurements as optimizer input); interim: `fr.csv` from a `minirew measure` run |
+| Importing a REW measurement (REW's exported curve) as input | `implemented` | `minirew optimize --from-rew DIR` plans from a folder of REW measurement exports (the `* Measurement data measured by REW V5.31.1` text format): names mapped onto rig channels and seats, seats merged on REW's own timing note, then the usual plan - PEQ, because an export carries no SPL reading and no impulse response. `minirew.parsers.importers` is the codec; `merge --rew-out DIR` writes the format back | **`mini-lu3.9`**, [docs/cli.md § importing a REW measurement](cli.md#importing-a-rew-measurement); asserted against the six vendored exports in `tests/fixtures/rew/` (§7). REW's binary `.mdat` project file is not readable and stays out of scope |
 
 ### 1.2 Correction (REW's EQ generator + MSO)
 
@@ -288,14 +288,14 @@ workflow was when MSO was done with it.
 
 | gap | today | ticket |
 | --- | --- | --- |
-| REW measurements cannot be fed in | `optimize` needs a `minirew measure` run; the library can read REW text curves | **`mini-lu3.9`** |
+| REW measurements cannot be fed in | closed by **`mini-lu3.9`**: `optimize --from-rew DIR` plans from REW's text exports (see [docs/cli.md](cli.md#importing-a-rew-measurement)) | none |
 | no head-room *calculator*, only head-room enforcement | `xml write --dry-run` tells you a plan is over budget, not what is left | **`mini-lu3.10`** |
 | nothing writes to the Flex HT over USB | XML file out, load it in the console | **`mini-yyl.6`** (decision) |
 | no measurement history / artefact browser in the UI | runs and plans are on disk and listed by `sessions` / `report --list` | **`mini-pep.4`** |
 | no on-device preset / input-source management | read and preserved, not edited | **`mini-pep.7`** |
-| no phase or group-delay plot; the optimiser is magnitude-only | phase and group delay are stored per channel in `fr.csv` | [ADR 0003](adr/0003-scope-and-settings-budget.md) (scope), [docs/optimizer-peq.md](optimizer-peq.md) |
+| no `minirew measure`-less path for SPL (an imported curve has no level reference, so no trims) | `optimize --from-rew` says so in the plan; `metrics.trim_hint_db` is the number | no ticket; an SPL reading needs the mic |
+| no phase or group-delay plot; the optimiser is magnitude-only | phase and group delay are stored per channel in `fr.csv`, and an imported REW export keeps its phase | [ADR 0003](adr/0003-scope-and-settings-budget.md) (scope), [docs/optimizer-peq.md](optimizer-peq.md) |
 | IR window shape (taper type, symmetric pre-arrival taper) is library-only | `window_flat_s` / `window_taper_s` on the rig | no ticket; `src/minirew/impulse.py::window_ir` |
-| no CLI spelling of the REW 3-column response export | `TransferFunction.write_rew_txt` exists; per-channel CSVs are written anyway | no ticket |
 | waterfall / spectrogram / CSD / RTA / distortion | raw IR is on disk for external tools | [ADR 0003](adr/0003-scope-and-settings-budget.md) (non-goal, with a reopening trigger) |
 | FIR filters, per-seat EQ windows, GUI filter editing | biquads only, plan-only interface | [ADR 0003](adr/0003-scope-and-settings-budget.md) (non-goal, with a reopening trigger) |
 
@@ -349,6 +349,8 @@ vendored fixtures; `minirew` was invoked as `.venv/bin/python -m minirew.cli`.
 | 18 | `audio probe`, `rig --rig rig52.toml`, `sessions`, `profiles save … --name preset2` + `profiles show preset2` + `profiles list`, `config -c configs/minirew.example.toml`, `summary` | all fine: probe `PASS` with the measured round trip (`input_latency_correction_s = 0.010666`), `rig` prints `5 satellite(s) + 2 sub(s) @ 48000 Hz, 2 mic position(s)`, `profiles save` writes `runs/profiles/preset2.json` and `measure --profile preset2` reads it back |
 | 19 | `serve --root remote --bind 127.0.0.1 --port 8391 --token …`, then `ping --remote …` and `--remote … measure spl --profile default --channel L` | `ok minirew 0.1.0 at http://127.0.0.1:8391 (api minirew-api/1, backend fake, auth required)`, then a normal SPL table over the API |
 | 20 | `verify --session cal --out plan-out` (local), then `verify --plan-id p1 --session <post> --remote ...` | the local loop: plan, re-measure, score, refine, and a `verification.json` beside `plan.json` saying why it stopped; over the API, the same verdict about a stored plan |
+| 21 | `optimize --from-rew tests/fixtures/rew --out artifacts-rew` (six REW exports: the reference rig's two subs at three seats, measured by a human with REW) | `2 channels, 2 filters, -12.00 dB of cut and +0.00 dB of boost in total, worst post-EQ RMS 3.39 dB` from `3.83 dB` before the EQ; `sub_consolidation` with `relative_delay_ms -9.832` against the **11.78 ms** MSO recorded for the same pair; session block `backend rew-import`, 6 input hashes; then `report --check artifacts-rew` → `PASS` (7 checks) |
+| 22 | `merge --root runs --run-id cal --smoothing 1/6 --rew-out for-mso/` | one `* Measurement data measured by REW`-shaped text file per channel, which `minirew.parsers.importers` reads back byte-identically (the interop direction, out of the tool as well as into it) |
 
 The repo's own end-to-end versions of these, if you want one command each:
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The optimiser end to end, with no hardware: measure, plan, write the four artefacts, check them.
+# The optimiser end to end, with no hardware: measure, plan, write the four artefacts, check
+# them - then plan the vendored REW exports, so the optimizer is graded against a real room.
 #
 #   scripts/ci/optimize_check.sh              do it all in a temp directory
 #   scripts/ci/optimize_check.sh --keep DIR   leave the artefacts in DIR and print them
@@ -112,7 +113,7 @@ PY
 if [[ -n "$NO_MEASURE" ]]; then
   SESSION="$NO_MEASURE"
 else
-  echo "== 1/3 measure (fake backend) =="
+  echo "== 1/4 measure (fake backend) =="
   # --backend is a global flag, so it goes before the subcommand; the sweep each channel
   # plays is the one its rig entry names, which is why there is no --sweep-signal here.
   "$PY" -m minirew.cli --backend fake measure --rig "$RIG" \
@@ -121,7 +122,7 @@ else
 fi
 
 echo
-echo "== 2/3 optimize =="
+echo "== 2/4 optimize =="
 # --stamp so a re-run of this script is byte-comparable; --template so the fourth artefact
 # (the Flex HT preset) is written too, which is the one an operator would flash.
 "$PY" -m minirew.cli optimize \
@@ -131,10 +132,23 @@ echo "== 2/3 optimize =="
   --stamp 2026-12-25T10:00:00+00:00
 
 echo
-echo "== 3/3 report --check =="
+echo "== 3/4 optimize --from-rew (the vendored REW exports: a real room, no measurement) =="
+# The optimizer graded against measurements somebody actually made (mini-lu3.9): the six REW
+# exports under tests/fixtures/ are MSO's own inputs for the reference rig - two subs at three
+# seats.  No template here: an imported plan is PEQ, and the preset it would write belongs to
+# the session run above, not to a folder of text exports.
+"$PY" -m minirew.cli optimize \
+  --from-rew "$ROOT/tests/fixtures/rew" \
+  --out "$WORK/artifacts-rew" \
+  --no-plots \
+  --stamp 2026-12-25T10:00:00+00:00
+
+echo
+echo "== 4/4 report --check (both plans) =="
 "$PY" -m minirew.cli report --check "$WORK/artifacts"
+"$PY" -m minirew.cli report --check "$WORK/artifacts-rew"
 
 if [[ -n "$KEEP" ]]; then
   echo
-  echo "artefacts kept in $WORK/artifacts"
+  echo "artefacts kept in $WORK/artifacts (session) and $WORK/artifacts-rew (REW import)"
 fi

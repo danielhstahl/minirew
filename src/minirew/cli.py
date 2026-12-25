@@ -80,6 +80,7 @@ from .remote import (
 from .report import (
     ARTIFACT_NAMES,
     OptimizerPlan,
+    plan_from_rew_dir,
     plan_from_session,
     plan_summary,
     plan_table,
@@ -501,6 +502,24 @@ def cmd_merge(args: argparse.Namespace) -> int:
     text = merge_report(merged)
     for item in merged:
         text += f"\n\n{item.summary()}"
+    if getattr(args, "rew_out", None):
+        # The way out of the loop the import opened (mini-lu3.9): a merged minirew curve,
+        # written in the format REW reads, so an operator can plot it or feed MSO without
+        # re-measuring.  Same codec, opposite direction.
+        from .parsers.importers import write_rew_export
+
+        directory = Path(args.rew_out)
+        written: list[Path] = []
+        for item in merged:
+            written.append(
+                write_rew_export(
+                    directory / f"{item.channel}.rew-measurement.txt",
+                    item.transfer,
+                    name=f"{item.channel} merged ({store.run_id})",
+                    smoothing=args.smoothing,
+                )
+            )
+        text += "\n\nREW exports:\n" + "\n".join(f"  {path}" for path in written)
     return _emit([m.to_json_dict() for m in merged], args.json, text)
 
 
@@ -1084,19 +1103,56 @@ def cmd_optimize(args: argparse.Namespace) -> int:
     :class:`~minirew.errors.MinirewError` values and ``main`` turns them into one line on
     stderr with exit 2 - which includes a plan whose preset would clip, because
     ``config_write`` gets the last word.
+
+    ``--from-rew DIR`` swaps the source for a folder of REW measurement exports
+    (``mini-lu3.9``): same engines, same four artefacts, PEQ only, because a REW export is a
+    frequency response with no SPL reading and no impulse response in it.
     """
     config = _config_with_overrides(args)
-    session = _session_dir(args)
     stamp = _plan_stamp(args.stamp)
-    plan = plan_from_session(
-        session,
-        config=config,
-        smoothing=args.smoothing,
-        position=args.position,
-        channels=args.channels,
-        with_multisub=not args.no_multisub,
-        stamp=stamp,
-    )
+    from_rew = getattr(args, "from_rew", None)
+    if from_rew:
+        # One source per plan. `--from-rew` is a whole source - a folder of files that *is* the
+        # session - so a second one next to it is a contradiction, not a precedence: refusing is
+        # cheaper than letting an operator's stale --session (or MINIREW_REMOTE in the shell) sit
+        # under a plan they think came from somewhere else.
+        other = next(
+            (
+                named
+                for named in ("--session", "--run-id", "--session-id")
+                if getattr(args, named.lstrip("-").replace("-", "_"), None)
+            ),
+            None,
+        )
+        if other is not None:
+            raise ConfigError(
+                f"optimize --from-rew reads a local folder of REW exports and cannot be combined "
+                f"with {other}: drop --from-rew to plan a minirew session, or drop {other} to plan "
+                "the folder"
+            )
+        session = Path(from_rew)
+        plan = plan_from_rew_dir(
+            session,
+            config=config,
+            rig=_load_rig(args.rig) if getattr(args, "rig", None) else None,
+            smoothing=args.smoothing,
+            channels=args.channels,
+            with_multisub=not args.no_multisub,
+            pattern="*.txt",
+            align=getattr(args, "rew_align", "arrival"),
+            stamp=stamp,
+        )
+    else:
+        session = _session_dir(args)
+        plan = plan_from_session(
+            session,
+            config=config,
+            smoothing=args.smoothing,
+            position=args.position,
+            channels=args.channels,
+            with_multisub=not args.no_multisub,
+            stamp=stamp,
+        )
     if args.dry_run:
         payload = {
             "dry_run": True,
@@ -1106,7 +1162,12 @@ def cmd_optimize(args: argparse.Namespace) -> int:
             "warnings": list(plan.warnings),
         }
         return _emit(
-            payload, args.json, f"{plan_table(plan)}\n\n{plan_summary(plan, with_wall_clock=True)}"
+            payload,
+            args.json,
+            f"{plan_table(plan)}\n\n{plan_summary(plan, with_wall_clock=True)}"
+            # Where the plan came from matters more than usual for --from-rew: a plan built
+            # from six REW exports at three seats is not a plan built from one measurement.
+            + "".join(f"\n{note}" for note in plan.notes),
         )
     out = _plan_out(args, session)
     artifacts = write_artifacts(
@@ -1121,12 +1182,14 @@ def cmd_optimize(args: argparse.Namespace) -> int:
     payload["generated_at"] = plan.generated_at
     payload["totals"] = plan.compute_totals()
     payload["warnings"] = list(plan.warnings)
+    payload["notes"] = list(plan.notes)
     payload["channels"] = list(plan.channel_names)
     # The wall clock, for the operator only: the plan document itself does not carry it.
     payload["fit_ms"] = plan.fit_wall_clock
     text = (
         f"{plan_table(plan)}\n\n{plan_summary(plan, with_wall_clock=True)}\n\n{artifacts.summary()}"
     )
+    text += "".join(f"\n{note}" for note in plan.notes)
     if plan.warnings:
         text += "\n\nwarnings:\n" + "\n".join(f"  - {warning}" for warning in plan.warnings)
     return _emit(payload, args.json, text)
@@ -2273,6 +2336,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--method", default="complex", choices=["complex", "energy", "median"])
     p.add_argument("--align", default="arrival", choices=["arrival", "none"])
     p.add_argument("--smoothing", default=None, help="also smooth the merged curve, e.g. 1/6")
+    p.add_argument(
+        "--rew-out",
+        dest="rew_out",
+        metavar="DIR",
+        help="write each merged curve out as a REW measurement export (the format REW's own "
+        "text import reads) in DIR",
+    )
     p.set_defaults(func=cmd_merge)
 
     p = sub.add_parser(
@@ -2505,6 +2575,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--session",
         help="the run directory to plan from, e.g. runs/run-2026-12-25T10-00-00",
+    )
+    p.add_argument(
+        "--from-rew",
+        dest="from_rew",
+        metavar="DIR",
+        help="plan from a folder of REW measurement exports instead of a minirew session "
+        "(PEQ only: an export carries no SPL reading and no impulse response)",
+    )
+    p.add_argument(
+        "--rew-align",
+        dest="rew_align",
+        default="arrival",
+        choices=("arrival", "none"),
+        help="how to line up several seats of one channel: on REW's own timing note "
+        "(default) or not at all",
+    )
+    p.add_argument(
+        "--rig",
+        help="rig file (.toml or .json) whose channel and seat names the REW names map onto",
     )
     p.add_argument("--target", help="target override: a curve file or a preset name (flat, harman)")
     p.add_argument("--max-filters", type=int, help="override optimizer.max_filters_per_output")
@@ -2750,6 +2839,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # ``--remote`` is a different route through the same command: same options, same JSON
         # shape, and the server's own refusal if the command has no remote spelling at all.
+        # ``--from-rew`` is not one of them: a folder of REW exports is on this machine, so the
+        # remote route would refuse about a missing session and hide what the operator meant.
+        if remote_url_of(args) and getattr(args, "from_rew", None):
+            raise ConfigError(
+                "optimize --from-rew reads a local folder of REW exports and cannot be combined "
+                "with --remote: drop --remote to plan the folder, or drop --from-rew to plan a "
+                "session the server measured"
+            )
         if remote_url_of(args):
             return int(dispatch_remote(args))
         return int(args.func(args))

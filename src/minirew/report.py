@@ -50,7 +50,8 @@ rendering, and the REW text codec.
 directory hangs together - which is the step CI runs.
 
 Sections, in file order: §1 constants and small helpers, §2 the plan objects, §3 assembly
-from a session, §4 the REW text codec, §5 rendering, §6 writing artefacts, §7 validation.
+from a session, §3b assembly from a folder of REW exports (``mini-lu3.9``), §4 the REW text
+codec, §5 rendering, §6 writing artefacts, §7 validation.
 """
 
 from __future__ import annotations
@@ -75,6 +76,7 @@ from .merge import merge_measurements
 from .minidsp.config_write import WriteLimits, WritePlan, write_plan
 from .minidsp.inspection import ValidationLimits, validate_file
 from .optimizer import ChannelInput, PeqFilter, consolidate_subs, fit_plan
+from .parsers.importers import RewExport, import_rew_dir
 from .plots import is_available as plots_available
 from .plots import response_figure_svg
 from .session import Job, Measurement, MeasurementStore
@@ -91,6 +93,7 @@ __all__ = [
     "OptimizerPlan",
     "PlanChannel",
     "RewChannelFilters",
+    "plan_from_rew_dir",
     "plan_from_session",
     "WALL_CLOCK_KEYS",
     "plan_summary",
@@ -1267,6 +1270,341 @@ def _channel_warnings(
 
 
 # =====================================================================================
+# §3b assembly: a folder of REW exports in, a plan out (``mini-lu3.9``)
+# =====================================================================================
+
+
+def _rew_import_smoothing(band: str, exports: Sequence[RewExport]) -> tuple[str, list[str]]:
+    """Whether this folder arrived already smoothed, and what to do about it.
+
+    REW writes ``Smoothing: None`` for a raw sweep and ``Smoothing: 1/6 Octave`` for a curve
+    the operator smoothed before exporting.  Fitting the second one again at 1/6 widens the
+    window twice - the peaks get softer and the fitter spends filters chasing a curve that is
+    a blur of the room - so an already-smoothed import is fitted as it stands and says so.
+    """
+    bands = {
+        band for band in (export.header.smoothing_bands for export in exports) if band is not None
+    }
+    if not bands:
+        return band, []
+    spelled = ", ".join(f"1/{value}" for value in sorted(bands))
+    if len(bands) > 1:
+        return band, [
+            f"this folder mixes smoothing bands ({spelled}): REW wrote each file with a "
+            "different window, so the merge averages curves of different sharpness - re-export "
+            "the set unsmoothed if the fit looks soft"
+        ]
+    return "", [
+        f"imported already smoothed ({spelled}): REW's own smoothing was left in the export, "
+        "so the fit runs on that curve instead of smoothing it a second time"
+    ]
+
+
+def _rew_channel_measurements(
+    directory: Path,
+    items: Sequence[RewExport],
+    index: Mapping[str, Mapping[str, Any]],
+) -> tuple[dict[str, Any], ...]:
+    """One row per imported file: where it came from, its hash, and what REW said about it.
+
+    The session path's :func:`_channel_measurements` reports SPL readings, which an import
+    does not have; what it *does* have is REW's own provenance - the measurement name, the
+    date, the smoothing the file was exported with and the timing note - and that is what a
+    reader needs to check a plan against the file it was fitted to.
+    """
+    out: list[dict[str, Any]] = []
+    for export in items:
+        relative = export.path.name if export.path is not None else ""
+        if export.path is not None:
+            try:
+                relative = export.path.relative_to(directory).as_posix()
+            except ValueError:  # pragma: no cover - defensive
+                relative = export.path.name
+        entry = index.get(relative, {})
+        out.append(
+            {
+                "position": export.position,
+                "path": relative,
+                "rew_name": export.name,
+                "rew_dated": export.header.dated,
+                "rew_smoothing": export.header.smoothing,
+                "rew_delay_ms": None
+                if export.header.delay_ms is None
+                else round(float(export.header.delay_ms), 4),
+                "rew_target_level_db": export.header.target_level_db,
+                "points": len(export.transfer),
+                "band_hz": [
+                    _round(float(export.transfer.freqs[0]), "hz"),
+                    _round(float(export.transfer.freqs[-1]), "hz"),
+                ]
+                if len(export.transfer)
+                else None,
+                "has_phase": export.has_phase,
+                "sha256": entry.get("sha256", ""),
+                "bytes": int(entry.get("bytes", 0)),
+            }
+        )
+    return tuple(out)
+
+
+def plan_from_rew_dir(
+    directory: str | Path,
+    *,
+    config: AppConfig | str | Path | None = None,
+    rig: Any = None,
+    smoothing: str | None = None,
+    channels: Sequence[str] | None = None,
+    with_multisub: bool = True,
+    with_fits: bool = True,
+    pattern: str = "*.txt",
+    channel_map: Mapping[str, Any] | None = None,
+    align: str = "arrival",
+    stamp: datetime | str | None = None,
+    timer: Any = time.perf_counter,
+) -> OptimizerPlan:
+    """Turn a folder of REW exports into the same :class:`OptimizerPlan`, headless.
+
+    This is :func:`plan_from_session` for measurements somebody else already took: the same
+    engines run - crossover, the sub pair, the PEQ fits, the same plan document and the same
+    four artefacts - and the same two things are missing, because a REW text export is a
+    frequency response and nothing else:
+
+    * **no SPL reading**, so no output trims: :attr:`PlanChannel.gain_db` is ``None``.  A
+      consolidated pair still reports its relative balance, in the plan's
+      ``sub_consolidation`` block and in the channel notes, but it is not written as a trim: with no level reference there
+      is nothing for it to be relative *to*.  The fitter's own level offset is in
+      ``metrics.trim_hint_db``.
+    * **no impulse response**, so no delays: :attr:`PlanChannel.delay_ms` is ``None``.  REW's
+      per-file ``Note: ; Delay`` is carried into each channel's ``measurements`` rows, which
+      is the number ``minirew delays`` would have produced.
+
+    Everything else is real.  One channel's seats are merged the way a minirew session's are
+    (:func:`~minirew.merge.merge_measurements`, complex, aligned on REW's own timing note),
+    the smoothing is the one ``--smoothing`` asks for unless the exports arrived smoothed, and
+    the sub pair is consolidated exactly as it would be from a minirew run.
+
+    ``align`` is ``"arrival"`` (REW's timing note, the default) or ``"none"``; ``channel_map``
+    and ``pattern`` are :func:`~minirew.parsers.importers.import_rew_dir`'s.
+    """
+    started = timer()
+    directory = Path(directory)
+    if rig is None:
+        from .rig import reference_rig
+
+        rig = reference_rig()
+    imported = import_rew_dir(
+        directory,
+        pattern=pattern,
+        rig=rig,
+        channels=channels,
+        channel_map=channel_map,
+    )
+    if config is None or isinstance(config, (str, Path)):
+        config = AppConfig() if config is None else load_config(config)
+
+    by_channel = imported.by_channel()
+    specs = {channel.name: channel for channel in rig.enabled_channels}
+    unknown = sorted(set(by_channel) - set(specs))
+    if unknown:  # pragma: no cover - import_rew_dir only maps names the rig knows
+        raise PlanningError(
+            f"{directory} exports channels the rig does not know: " + ", ".join(unknown)
+        )
+    inputs = hash_inputs(directory)
+    index = {entry["path"]: entry for entry in inputs}
+    label = _stamp_text(stamp)
+
+    # ---- the crossover plan, then the targets it implies (same order as a measured run) --
+    policy = CrossoverPolicy.from_config(config)
+    bm_plan = plan_from_rig(rig, policy=policy)
+    bm_tables = {table["output"]: table for table in bm_plan.to_mapping()["channel"]}
+    curve = config.target.resolve()
+    target_set = config.target.target_set(crossover_hz=policy.satellite_hz)
+    assignments = {
+        name: target_set.assignment(spec, kind=spec.kind) for name, spec in specs.items()
+    }
+
+    # ---- smoothing, then the seat merge the fits run on ---------------------
+    band, smoothing_notes = _rew_import_smoothing(smoothing or "1/6", imported.exports)
+
+    def curve_of(export: RewExport) -> Any:
+        return export.transfer if not band else export.transfer.smoothed(band)
+
+    merged: dict[str, Any] = {}
+    merge_notes: dict[str, list[str]] = {}
+    for name, items in by_channel.items():
+        response = merge_measurements(
+            [item.measurement for item in items],
+            method="complex",
+            align="none" if align == "none" else "arrival",
+        )
+        merged[name] = response.transfer if not band else response.transfer.smoothed(band)
+        merge_notes[name] = [
+            *response.notes,
+            *smoothing_notes,
+            f"merged {len(items)} REW export(s) at {len({item.position for item in items})} seat(s)"
+            + ("" if align == "none" else ", aligned on REW's own timing note"),
+        ]
+
+    # ---- the sub pair ------------------------------------------------------
+    subs = [
+        name
+        for name in by_channel
+        if ChannelClass.parse(specs[name].kind) is ChannelClass.SUBWOOFER
+    ]
+    consolidation = None
+    multisub_notes: list[str] = []
+    if with_multisub and len(subs) >= 2:
+        try:
+            consolidation = consolidate_subs(
+                [
+                    {
+                        "sub": export.channel,
+                        "position": export.position,
+                        "response": curve_of(export),
+                    }
+                    for export in imported.exports
+                    if export.channel in subs
+                ],
+                target=curve,
+                band_hz=assignments[subs[0]].band_hz,
+            )
+        except MinirewError as exc:
+            multisub_notes.append(f"sub pair not consolidated, each sub fitted alone: {exc}")
+            consolidation = None
+
+    # ---- PEQ per channel --------------------------------------------------
+    plans: dict[str, Any] = {}
+    fit_time_ms = 0.0
+    if with_fits:
+        mains = [name for name in by_channel if not (consolidation is not None and name in subs)]
+        if mains:
+            plan_set = fit_plan(
+                [
+                    ChannelInput(
+                        channel=name,
+                        measured=merged[name],
+                        target=assignments[name],
+                        channel_class=specs[name].kind,
+                        band_hz=assignments[name].band_hz,
+                    )
+                    for name in mains
+                ],
+                limits=config,
+            )
+            plans = {plan.channel: plan for plan in plan_set}
+            fit_time_ms = plan_set.total_time_ms
+
+    # ---- assemble ---------------------------------------------------------
+    entries: list[PlanChannel] = []
+    for name in by_channel:
+        spec = specs[name]
+        is_pair_leg = consolidation is not None and name in subs
+        plan = consolidation.peq if consolidation is not None and is_pair_leg else plans.get(name)
+        filters = tuple(plan.filters if plan is not None else ())
+        notes = [
+            "built from a REW export: an imported response carries no SPL reading and no "
+            "impulse response, so this plan fits PEQ only - the output trims stay with an SPL "
+            "reading (minirew trims) and the delays with an impulse response (minirew delays)",
+        ]
+        if is_pair_leg and consolidation is not None:
+            notes.append(
+                f"the joint PEQ of the merged pair ({', '.join(consolidation.subs)}) is written "
+                "on both legs: filtering each leg is the same as filtering their sum"
+            )
+            notes.append(
+                f"the pair solve also answered {consolidation.relative_gain_db:+.2f} dB and "
+                f"{consolidation.relative_delay_ms:+.3f} ms "
+                f"({consolidation.reference} is its 0 dB / 0 ms reference); it is in the plan's "
+                "`sub_consolidation` block and deliberately *not* written as a trim or a delay, "
+                "because a REW import carries no level reference and no arrival to anchor the "
+                "rest of the room's timing to"
+            )
+        entries.append(
+            PlanChannel(
+                channel=name,
+                output=spec.output,
+                channel_class=ChannelClass.parse(spec.kind).value,
+                group=spec.group,
+                filters=filters,
+                crossover=_crossover_view(
+                    bm_tables.get(spec.output, {}), _crossover_of(bm_plan, spec.output)
+                ),
+                target=_target_view(assignments[name], band or "none"),
+                metrics={} if plan is None else plan.metrics.to_json_dict(),
+                curves={} if plan is None else decimate(plan.freqs, _plan_curves(plan)),
+                measurements=_rew_channel_measurements(directory, by_channel[name], index),
+                notes=tuple(
+                    notes + merge_notes.get(name, []) + list(plan.notes if plan is not None else ())
+                ),
+            )
+        )
+
+    multisub_document = (
+        None if consolidation is None else without_wall_clock(consolidation.to_json_dict())
+    )
+    wall_clock = {
+        "time_ms": round((timer() - started) * 1e3, 3),
+        "fit_time_ms": round(fit_time_ms, 3),
+    }
+    warnings = list(bm_plan.warnings) + multisub_notes + smoothing_notes
+    if consolidation is not None:
+        warnings.extend(str(getattr(note, "text", None) or note) for note in consolidation.notes)
+    versions = sorted(
+        {export.header.version for export in imported.exports if export.header.version}
+    )
+    return OptimizerPlan(
+        generated_at=label,
+        session={
+            "run_id": directory.name,
+            "root": str(directory.parent),
+            "dir": str(directory),
+            "kind": "rew-import",
+            "created_at": "",
+            "backend": "rew-import",
+            "positions": list(imported.seats),
+            "delay_position": None,
+            "smoothing": band or "none",
+            "measurements": len(imported.exports),
+            "jobs": sorted(f"{export.channel}@{export.position}" for export in imported.exports),
+            "inputs": list(inputs),
+            "inputs_sha256": digest_inputs(inputs),
+            "input_bytes": int(sum(int(entry["bytes"]) for entry in inputs)),
+            "rew_versions": versions,
+        },
+        rig=_rig_view(rig),
+        target=_target_view_all(config, policy, band or "none"),
+        limits=config.optimizer.to_mapping(),
+        bass_management={
+            "policy": bm_plan.policy.to_mapping(),
+            "gain_db": bm_plan.bm_gain_db,
+            "corners": bm_plan.cutoffs_hz,
+            "sub_outputs": list(bm_plan.sub_outputs),
+            "checks": None if bm_plan.checks is None else bm_plan.checks.to_mapping(),
+            "summary": bm_plan.summary(),
+        },
+        multisub=multisub_document,
+        channels=tuple(entries),
+        write_plan=WritePlan.from_mapping(
+            _write_mapping(entries), source="optimizer plan"
+        ).to_mapping(),
+        totals={"channels": len(entries), "filters": sum(entry.n_filters for entry in entries)},
+        fit_wall_clock=wall_clock,
+        warnings=tuple(dict.fromkeys(warnings)),
+        notes=(
+            f"plan built from {len(imported.exports)} REW export(s) over "
+            f"{len(by_channel)} channel(s) at {len(imported.seats)} seat(s), smoothing "
+            f"{band or 'as exported'}"
+            + (f", from REW {', '.join(versions)}" if versions else "")
+            + (
+                f"; {len(imported.skipped)} file(s) in the folder were not imported"
+                if imported.skipped
+                else ""
+            ),
+        ),
+    )
+
+
+# =====================================================================================
 # §4 the REW PEQ text codec
 # =====================================================================================
 
@@ -2302,7 +2640,14 @@ def validate_artifacts(
         entry.channel
         for entry in plan.channels
         if not entry.output
-        or (entry.gain_db is None and entry.delay_ms is None and not entry.filters)
+        or (
+            entry.gain_db is None
+            and entry.delay_ms is None
+            and not entry.filters
+            # A channel that was fitted and needed nothing is a decision, not a gap: this is
+            # how a REW import (``mini-lu3.9``) reads when the room was already flat.
+            and not entry.metrics
+        )
     ]
     check(
         "channels",

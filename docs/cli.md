@@ -60,13 +60,13 @@ Exit codes are the contract a shell loop branches on:
 | `fetch` | download a finished session's artefacts into a local run directory | only there |
 | `trims` | solve the output gain trims from a run's SPL readings | no - analyse a fetched run |
 | `delays` | REW time alignment: arrivals, direct-path distance, per-output delays | no - analyse a fetched run |
-| `merge` | merge or average a run's positions, with coherence | no - analyse a fetched run |
+| `merge` | merge or average a run's positions, with coherence; `--rew-out DIR` writes the merged curves back as REW measurement exports | no - analyse a fetched run |
 | `identify` | which output drives which speaker | no |
 | `smoke` | the hardware smoke test (UMIK-2 + Flex HT) | no - it is the local hardware test |
 | `rig show/save/validate` | show, write or validate a rig definition | no |
 | `config show/save` | the resolved configuration | no |
 | `xml write/inspect/diff/validate` | the Flex HT preset codec (§ [docs/minidsp-xml.md](minidsp-xml.md)) | no - it is a file tool |
-| `optimize` | a session in, a plan out: `plan.json`, report, REW text, preset | yes (`--remote-session ID`) |
+| `optimize` | a session in, a plan out: `plan.json`, report, REW text, preset - or a folder of REW exports with `--from-rew DIR` (§ [importing a REW measurement](#importing-a-rew-measurement)) | yes (`--remote-session ID`) |
 | `report` | re-render a stored plan, `--check` a directory of artefacts | yes (`--list`, `--plan-id`) |
 | `verify` | the closed loop: apply the plan, re-measure, score it, refine until the gains plateau (§ below) | yes (`--plan-id`, `--session`) - and locally without `--remote` |
 | `serve` | host the control API (§ [docs/api.md](api.md)) | it *is* the server |
@@ -184,6 +184,80 @@ minirew measure spl --profile ht || { echo "measurement not usable"; exit 1; }
 and their thresholds are [docs/api.md § quality checks](api.md): the gate is one function
 (`qc_summary`) shared by the CLI, the API and the console, so the three cannot disagree about
 what "passed" means.
+
+## Importing a REW measurement {#importing-a-rew-measurement}
+
+You do not have to measure with minirew to plan with it. REW writes a measurement out as text
+(*File → Export... → Measurement data*), and `minirew.parsers.importers` reads that format -
+the `* Measurement data measured by REW V5.31.1` header block, then `freq SPL phase` rows -
+straight into a :class:`~minirew.transfer.TransferFunction`:
+
+```bash
+minirew optimize --from-rew path/to/rew-exports --out plan-out
+minirew report --check plan-out
+```
+
+A folder of exports is treated as one session: files are grouped by the channel their
+`Measurement:` name (or the filename, when REW was not given one) refers to, and merged across
+the seats named in them. For the names REW/MSO itself writes, `SL MLP-SubFront Jun 13.txt` is
+the front sub - driven from the `SL` output - at the main listening position, so the two subs
+and three seats of a real MSO project arrive as two channels at three seats. The rules are in
+the module's own docstrings:
+
+* **channel** - the longest rig-channel name mentioned wins (MSO writes the routing first:
+  `SL MLP-SubFront`, and the sub is the thing that was measured); a `rew-map.json` beside the
+  files maps names by glob when a folder's names mean something only to its author;
+* **seat** - a token naming one of the rig's mic positions wins, with `Pos`/`Seat` prefixes
+  stripped (`PosLeft` → `left`); otherwise the token beside the channel name is the seat, and
+  the default when the name says nothing is `mlp`. The date REW appends is never a seat;
+* **what is skipped** - a file that is not a REW measurement export, or that names no rig
+  channel, is reported as skipped with its reason and the plan carries on; a folder where
+  nothing mapped is a refusal.
+
+The exports are the sub set of the vendored reference rig, so CI plans a real room:
+
+```console
+$ minirew optimize --from-rew tests/fixtures/rew --out plan-out --no-plots --stamp 2026-12-25T10:00:00+00:00
+out  channel   class      trim dB  delay ms  samples                                          crossover  PEQ  RMS before  RMS after
+6    SubFront  subwoofer      n/a       n/a        -  LRHPF_4/LRLPF_4 at 100 Hz, bass management -10 dB  1    3.83        3.39
+7    SubBack   subwoofer      n/a       n/a        -  LRHPF_4/LRLPF_4 at 100 Hz, bass management -10 dB  1    3.83        3.39
+
+2 channels, 2 filters, -12.00 dB of cut and +0.00 dB of boost in total, worst post-EQ RMS 3.39 dB
+plan built from 6 REW export(s) over 2 channel(s) at 3 seat(s), smoothing 1/6, from REW V5.31.1
+```
+
+**What an import cannot decide**, and the plan says so in the plan: a REW text export is a
+frequency response, so there is no SPL reading (no output trims - `metrics.trim_hint_db` is
+where the level offset shows up instead) and no impulse response (no delays - the pair solve's
+relative delay is published in `sub_consolidation` and in the channel notes, and deliberately
+not written as a device delay). Everything else runs: the crossover, the sub-pair
+consolidation, the PEQ fits, the four artefacts. `optimize` also takes `--rig` (whose channel
+and mic-position names the REW names map onto) and `--rew-align arrival|none` - REW's timing
+note is only comparable between files measured against the same acoustic reference - besides
+the usual `--smoothing`/`--channel` flags. Smoothing defaults to `1/6`; a folder REW exported
+*already smoothed* is fitted as it stands, because smoothing twice softens the peaks the fit is
+chasing, and the plan notes say which of the two happened.
+
+The same codec writes the format back, so a minirew measurement can go to REW or MSO instead
+of being re-measured:
+
+```bash
+minirew merge --run-id run-20261225-175921-cab --smoothing 1/6 --rew-out for-mso/
+```
+
+```python
+from minirew.parsers import read_rew_export, write_rew_export
+
+measurement = read_rew_export("SL MLP-SubFront Jun 13.txt", channels=["SubFront"])
+measurement.transfer.magnitude_db          # the SPL column, verbatim
+measurement.delay_ms                       # REW's own timing note
+measurement.measurement                    # the same file in the merge engine's input shape
+write_rew_export("copy.txt", measurement.transfer, header=measurement.header)
+```
+
+Round-tripping a REW export through minirew and back is byte-exact - the header block, the
+line ending and the column widths are the file's own - which is what `tests/test_parsers_rew.py`
+holds it to against the vendored exports.
 
 ## A whole calibration loop, headless
 

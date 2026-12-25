@@ -53,7 +53,13 @@ FIXTURES_DIR = REPO / "tests" / "fixtures"
 MANIFEST_PATH = FIXTURES_DIR / "expected.json"
 README_PATH = FIXTURES_DIR / "README.md"
 
-KINDS = ("flex_ht_xml", "umik_calibration", "mso_biquads", "target_curve")
+KINDS = (
+    "flex_ht_xml",
+    "umik_calibration",
+    "mso_biquads",
+    "target_curve",
+    "rew_measurement",
+)
 
 #: float32 has ~1.2e-7 relative precision; the settings XML stores both the design value
 #: (``dec``, double) and what the device loads (``hex``, one big-endian float32 word per
@@ -235,6 +241,8 @@ def probe(path: Path, kind: str) -> dict[str, Any]:
         return probe_mso_biquads(path)
     if kind == "target_curve":
         return probe_curve(path)
+    if kind == "rew_measurement":
+        return probe_rew_measurement(path)
     raise ValueError(f"unknown fixture kind {kind!r} (expected one of {', '.join(KINDS)})")
 
 
@@ -796,6 +804,98 @@ def probe_curve(path: Path) -> dict[str, Any]:
         "gain_at_band_end_db": round(curve.mag_db[-1], 5),
         "phase_range_deg": [round(min(curve.phase_deg), 5), round(max(curve.phase_deg), 5)],
     }
+
+
+# ---------------------------------------------------------------------------------
+# REW measurement exports (``mini-lu3.9``)
+# ---------------------------------------------------------------------------------
+
+_REW_VERSION_RE = re.compile(r"measured by rew\s*(v[\w.+-]+)", re.IGNORECASE)
+_REW_DELAY_RE = re.compile(r"delay[^-0-9]*(-?\d+(?:\.\d+)?)\s*ms", re.IGNORECASE)
+
+
+def read_rew_measurement(path: Path) -> dict[str, Any]:
+    """Read a REW measurement export well enough to describe it.
+
+    A second implementation on purpose, next to ``minirew.parsers.importers``: this script
+    has to run on a bare checkout with no numpy and no installed package, and a probe that
+    shares a codec with the code it checks would agree with a broken codec.  The two are
+    pinned against each other by ``tests/test_fixtures.py``.
+    """
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    fields: dict[str, str] = {}
+    rows: list[list[float]] = []
+    widths: list[tuple[int, ...]] = []
+    columns = 0
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("*"):
+            body = stripped[1:].strip()
+            if ":" in body and "freq(" not in body.lower():
+                key, _, value = body.partition(":")
+                fields.setdefault(key.strip(), value.strip())
+            continue
+        if not stripped:
+            continue
+        tokens = stripped.split()
+        try:
+            numbers = [float(token) for token in tokens]
+        except ValueError:
+            continue
+        if len(numbers) < 2:
+            continue
+        columns = len(numbers)
+        rows.append(numbers)
+        widths.append(tuple(len(token.partition(".")[2]) for token in tokens))
+    if len(rows) < 2:
+        raise ValueError(f"{path}: no frequency/magnitude rows found")
+    freqs = [row[0] for row in rows]
+    mags = [row[1] for row in rows]
+    phases = [row[2] for row in rows if len(row) > 2]
+    note = f"{fields.get('Note', '')} {fields.get('Delay', '')}"
+    delay = _REW_DELAY_RE.search(note)
+    version = _REW_VERSION_RE.search(text)
+    step = _number_with_unit(fields.get("Frequency Step"), "hz")
+    start = _number_with_unit(fields.get("Start Frequency"), "hz")
+    target = _number_with_unit(fields.get("Target level"), "db")
+    uniform = len(set(widths)) == 1
+    return {
+        "version": version.group(1) if version else "",
+        "measurement": fields.get("Measurement", ""),
+        "smoothing": fields.get("Smoothing", ""),
+        "sweep_format": fields.get("Format", ""),
+        "dated": fields.get("Dated", ""),
+        "delay_ms": float(delay.group(1)) if delay else None,
+        "step_hz": step,
+        "start_hz": start,
+        "target_level_db": target,
+        "columns": columns,
+        "rows": len(rows),
+        "band_hz": [round(freqs[0], 3), round(freqs[-1], 3)],
+        "uniform_decimals": list(widths[0]) if uniform else None,
+        "spl_range_db": [round(min(mags), 3), round(max(mags), 3)],
+        "spl_mean_db": round(sum(mags) / len(mags), 3),
+        "phase_range_deg": [round(min(phases), 4), round(max(phases), 4)] if phases else None,
+        "sorted": all(b > a for a, b in zip(freqs, freqs[1:], strict=False)),
+    }
+
+
+def _number_with_unit(value: str | None, unit: str) -> float | None:
+    """``"0.36621094 Hz"`` -> 0.36621094 (``None`` when the field is missing or prose)."""
+    if not value:
+        return None
+    match = re.search(r"(-?\d+(?:\.\d+)?)\s*(\w+)", value)
+    if match is None:
+        return None
+    if match.group(2).lower() != unit:
+        return None
+    return float(match.group(1))
+
+
+def probe_rew_measurement(path: Path) -> dict[str, Any]:
+    """The shape of a REW measurement export: what REW said, and what its rows are."""
+    return read_rew_measurement(path)
 
 
 # =================================================================================
