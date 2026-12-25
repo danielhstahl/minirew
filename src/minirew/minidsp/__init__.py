@@ -2,24 +2,53 @@
 
 ``minirew.minidsp.config_io`` reads a settings XML into a
 :class:`~minirew.minidsp.config_io.DeviceConfig` and writes it back byte-for-byte
-(``mini-yyl.2``).  The contract those functions implement is
-``docs/minidsp-xml.md``, and the evidence is the three presets under
-``tests/fixtures/minidsp/``.
+(``mini-yyl.2``).  ``minirew.minidsp.biquads`` is the other half of the codec: the biquad
+designs and the float32 coefficient text that fill a ``<filter>`` slot (``mini-yyl.3``).
+The contract both implement is ``docs/minidsp-xml.md``, and the evidence is the three
+presets under ``tests/fixtures/minidsp/``.
 
-The biquad design/quantisation codec (``mini-yyl.3``) and the plan-driven writer
-(``mini-yyl.4``) land in this package next to the reader.
+The plan-driven writer (``mini-yyl.4``) lands in this package next to them.
 """
 
 from __future__ import annotations
 
 from minirew.errors import (
     AddressMapError,
+    BiquadDesignError,
     HexWordError,
     MalformedSettingsError,
     SettingsXmlError,
     UnknownFilterTypeError,
 )
 
+from .biquads import (
+    FILTER_TYPES,
+    CrossoverParams,
+    FilterDesign,
+    FilterTypeSpec,
+    FrequencyResponse,
+    PeakingParams,
+    butterworth,
+    coeffs_to_dec,
+    coeffs_to_hex,
+    coeffs_to_hex_and_dec,
+    dec_coeffs,
+    dec_value,
+    decode_crossover,
+    decode_peaking,
+    design,
+    gain_db,
+    hex_to_coeffs,
+    linkwitz_riley,
+    peaking,
+    quantize,
+    quantize_section,
+    response,
+    section_corner_hz,
+    section_q,
+    sos_of,
+    spec_of,
+)
 from .config_io import (
     FAMILIES,
     BassManagement,
@@ -36,33 +65,72 @@ from .config_io import (
     RawEntry,
     SettingsDocument,
     dumps,
+    f32hex,
     find_family,
+    hexf32,
+    hexu32,
     loads,
+    ms_to_samples,
     parse,
+    samples_to_ms,
+    u32hex,
 )
 
 __all__ = [
     "AddressMapError",
+    "BiquadDesignError",
+    "HexWordError",
+    "MalformedSettingsError",
+    "SettingsXmlError",
+    "UnknownFilterTypeError",
+    "FILTER_TYPES",
     "FAMILIES",
     "BassManagement",
     "Biquad",
     "ChannelConfig",
     "CompressorParams",
+    "CrossoverParams",
     "DeviceConfig",
     "Family",
+    "FilterDesign",
     "FilterPair",
     "FilterSlot",
+    "FilterTypeSpec",
+    "FrequencyResponse",
     "MeterBank",
     "MixerMatrix",
     "MixerRow",
+    "PeakingParams",
     "RawEntry",
     "SettingsDocument",
-    "SettingsXmlError",
-    "UnknownFilterTypeError",
-    "HexWordError",
-    "MalformedSettingsError",
+    "butterworth",
+    "coeffs_to_dec",
+    "coeffs_to_hex",
+    "coeffs_to_hex_and_dec",
+    "dec_coeffs",
+    "dec_value",
+    "decode_crossover",
+    "decode_peaking",
+    "design",
     "dumps",
+    "f32hex",
     "find_family",
+    "gain_db",
+    "hex_to_coeffs",
+    "hexf32",
+    "hexu32",
+    "linkwitz_riley",
     "loads",
+    "ms_to_samples",
     "parse",
+    "peaking",
+    "quantize",
+    "quantize_section",
+    "response",
+    "samples_to_ms",
+    "section_corner_hz",
+    "section_q",
+    "sos_of",
+    "spec_of",
+    "u32hex",
 ]

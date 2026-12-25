@@ -419,6 +419,24 @@ class TestFilterDesign:
         assert max(row["max_dev_dB_in_band"] for row in rows) < 0.01
         assert max(row["max_dev_dB_vs_designed"] for row in rows) < 0.01
 
+    def test_every_rebuildable_slot_rebuilds_from_its_own_metadata(
+        self, spike_facts: dict[str, Any]
+    ) -> None:
+        """The §6 contract of the codec: 330 slots, hex exact bar signed zeros, dec to 1e-9.
+
+        330 = 342 slots over the three presets minus the 12 ``adv`` ones, whose metadata is
+        decoration; the 7 slots whose ``hex`` text differs are identity padding where the
+        file wrote ``80000000`` (§3, §6.1).
+        """
+        assert spike_facts["slot_rebuild_count"] == 330
+        assert spike_facts["slot_rebuild_signed_zero_only"] == 330
+        assert spike_facts["slot_rebuild_bit_exact"] == 323
+        assert spike_facts["slot_rebuild_worst_dec_rel"] <= 1e-9
+        assert spike_facts["slot_rebuild_pk_dec_text_verbatim"] is True
+        for row in spike_facts["slot_rebuilds"]:
+            assert row["apart_from_signed_zero"], row["cite"]
+            assert row["dec_worst_rel"] <= 1e-9, row["cite"]
+
     def test_linkwitz_riley_is_two_identical_sections_and_butterworth_is_not(self) -> None:
         lr = sp.find("A", "BM_BPF_1_1")
         bw = sp.find("A", "BM_BPF_3_1")

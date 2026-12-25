@@ -43,8 +43,11 @@ Confirmed on the anchors the ticket asked for: `3f800000` = 1.0, `c1200000` = �
 
 *Consequence:* the coefficient codec is three lines of `struct` and cannot drift; the residual
 float32-vs-double gap (worst relative gap already recorded in the fixture notes as 4.6e-8) is a
-property of the device, not a bug to fix. Filters additionally print the *widened* float32 in
-`dec`, so a writer has two different `dec` conventions to keep apart.
+property of the device, not a bug to fix. Filters print the *float64 design* in `dec` — corrected by
+`mini-yyl.3`, which compared all 114 slots of each preset: `Flex HTx-settings-2.xml:2515 PEQ_1_4`
+prints `0.9853143226242235` where its word `3f7c3d8f` widens to `0.9853143095970154` — so the rule
+a writer keeps is `f32hex(float(dec)) == hex`, and a rebuilt slot is compared with `hex` bit for bit
+and with `dec` only to a relative ~1e-9 (docs §6).
 
 ## Decision 3 — `*_status`, `Delay_*` and `Meter_*` are integers, not floats
 

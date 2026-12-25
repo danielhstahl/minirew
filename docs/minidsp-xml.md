@@ -272,9 +272,17 @@ output starts one word later, at `838 + 104(n-1)`.
 ```
 
 `<dec>` and `<hex>` are comma-separated lists of the same length: one entry per coefficient word.
-For filters, `dec` is the *widened float32* (note the 17-significant-digit print of `0.985314…`),
-not the operator's input, so `float(dec)` and `hexf32(hex)` are the same number — unlike §3's
-gains.
+For filters, `dec` is **neither** the operator's input **nor** the widened float32: it is the
+*float64 value the desktop app computed*, printed in the shortest form that reads back as the same
+double. `0.9853143226242235` above is that double; the widened float32 of its own word is
+`0.9853143095970154`, so `float(dec)` and `hexf32(hex)` are *not* the same number - they differ by
+up to binary32's relative 6e-8. The relation that does hold, and that a codec must keep, is
+`f32hex(float(dec)) == hex`: the printed float64 quantises to exactly the word the device loads
+(§3's whole-corpus check is that identity, not `float(dec) == hexf32(hex)`). Two consequences for
+anyone verifying a rewrite: compare a rebuilt slot with `hex` **bit for bit** and with `dec` to a
+relative ~1e-9, and print `dec` in the app's own number format - shortest round-trip, plain
+notation, no exponent, no trailing `.0`, either signed zero as `0` - which reproduces all 3 240
+filter `dec` entries of the three presets verbatim.
 
 ### 6.1 Slot geometry
 
@@ -346,6 +354,20 @@ above −60 dB, e.g. `Flex HTx-settings-2.xml:2344 BM_BPF_1_1`.
 then 1.3066 (pole radii ascending, `0.98214` then `0.99256` at 149 Hz), `|H(fc)| = −3.01 dB`.
 Worst deviation vs the ideal response: **0.002 dB** — e.g. `Flex HTx-settings-2.xml:2380 BM_BPF_3_1`
 (149 Hz, the one non-100 Hz crossover in the corpus).
+
+**The section gain is a rule, not a detail.** Each biquad of a crossover is normalised to *unity gain
+in its own passband*: `b = b0·[1, +2, 1]` with `b0 = (1 + a1 + a2)/4` for a low-pass (unity at DC)
+and `b = b0·[1, −2, 1]` with `b0 = (1 − a1 + a2)/4` for a high-pass (unity at Nyquist). That is what
+reproduces the reference words bit-for-bit. `scipy.signal.butter`'s habit of splitting its overall
+gain evenly across the two sections instead puts each section of a `BW*PF_4` about 0.5 % off — the
+two sections of `Flex HTx-settings-2.xml:2380 BM_BPF_3_1` really do have different `b0` words
+(`38c3e83e`, `38c5f5ab`), whose geometric mean is the even split. Nothing audible; fatal for a
+bit-exact comparison, which is the trap `mini-yyl.3` fell into first.
+
+The codec also accepts the second-order spellings `LRLPF_2`/`LRHPF_2`/`BWLPF_2`/`BWHPF_2` — one
+section, padded to the same 20-word slot. They are ours, not the vendor's: none of the three presets
+uses them, which is what `FILTER_TYPES[...].observed = False` records, and `LR2 == BW2` because a
+second-order Linkwitz-Riley *is* a second-order Butterworth (Q 0.7071).
 
 `type=adv` — "imported, coefficients authoritative". Six slots, all `bypass=0`, all on the two sub
 outputs (`Flex HTx-settings-2.xml:3136 PEQ_7_1`, `Flex HTx-settings-2.xml:3244 PEQ_8_1`): they are
@@ -445,9 +467,10 @@ Writer:
 
 1. Emit prologue → items ascending by `addr` → filters ascending by `addr` → `<link/>`, ASCII,
    two-space indent, no trailing newline.
-2. For a value you changed: `hex = f32hex(value)`, and `dec` = the widened float32 for filter
-   coefficients, the operator's own rounded decimal for scalar families (0.1 dB for gains, 2 dp ms
-   for delays).
+2. For a value you changed: `hex = f32hex(value)`, and `dec` = the float64 you designed for filter
+   coefficients (§6 — not a re-rendering of the hex word), the operator's own rounded decimal for
+   scalar families (0.1 dB for gains, 2 dp ms for delays). Emit both children from the same number
+   so they cannot disagree: `biquads.coeffs_to_hex_and_dec`.
 3. For everything else: copy the element through byte-for-byte. Do not re-derive status words, do
    not fill meters, do not touch the mixer cells until §10 answers them.
 4. When you write a 4th-order crossover, fill sections 1–2 and leave sections 3–4 the identity.
@@ -476,10 +499,12 @@ Each of these needs a different file to answer; until then, preserve, don't gues
 | --- | --- |
 | [`data/minidsp_addr_map.json`](../data/minidsp_addr_map.json) | 29 families: name regex, address formula and strides, index values, word count, encoding, unit, role, write policy, evidence line; plus the tiling check, the document-order rule, the output-block layout and the region policies of §8 |
 | [`scripts/dev/minidsp_addrmap.py`](../scripts/dev/minidsp_addrmap.py) | regenerates it from the fixtures (`--check` for CI, `--dump` for a table); refuses if the family set drifts |
-| [`scripts/dev/minidsp_spike.py`](../scripts/dev/minidsp_spike.py) | the float32/delay codecs, the PK design formula, the LR4/BW4 section generators, and a `report()` that recomputes every number quoted above |
+| [`scripts/dev/minidsp_spike.py`](../scripts/dev/minidsp_spike.py) | the float32/delay codecs, the PK design formula, the LR4/BW4 section generators, and a `report()` that recomputes every number quoted above - including the §6 rebuild of all 330 rebuildable slots, through the shipped codec |
 | [`tests/test_minidsp_xml_schema.py`](../tests/test_minidsp_xml_schema.py) | the assertions, including "every citation in this file points at the element it names" and "the committed address map is what the fixtures produce" |
 | [`src/minirew/minidsp/config_io.py`](../src/minirew/minidsp/config_io.py) | §9's reader, as a library: the word codecs, the 29 families compiled in, `DeviceConfig` and the byte-exact serializer (§12) |
 | [`tests/test_minidsp_config_io.py`](../tests/test_minidsp_config_io.py) | that reader, asserted over all three presets: parsed values against `expected.json`, the round trip, and the typed errors |
+| [`src/minirew/minidsp/biquads.py`](../src/minirew/minidsp/biquads.py) | §9's biquad half, as a library: the designs, the float32 coefficient codec, the inverses and the response evaluator (§13) |
+| [`tests/test_minidsp_biquads.py`](../tests/test_minidsp_biquads.py) | that codec, one case per `<filter>` element of the three presets, plus the text formats, the slot layout, the inverses and the response curves |
 | [ADR 0001](adr/0001-flex-ht-settings-xml-schema.md) | the interpretation choices, with their alternatives and consequences |
 
 ## 12. The reader that implements this (`mini-yyl.2`)
@@ -528,3 +553,59 @@ Two choices that the next tickets should keep:
 identity coefficients is *not* "off" (empty PEQ slots are `bypass=0`), and a slot with real
 coefficients may be switched off (`bypass=1`, docs §7). Read and write `applied`; do not
 infer either from the words.
+
+## 13. The biquad codec that implements this (`mini-yyl.3`)
+
+[`src/minirew/minidsp/biquads.py`](../src/minirew/minidsp/biquads.py) implements §9's
+filter half, and [`tests/test_minidsp_biquads.py`](../tests/test_minidsp_biquads.py)
+asserts it against all three presets - one case per `<filter>` element, so the contract
+is checked 342 times over and not restated:
+
+```python
+from minirew.minidsp import biquads as bq
+
+lr = bq.design("LRLPF_4", 100.0)          # metadata in ...
+lr.hex_text                                # ... 20-word <hex> body out, as the file writes it
+lr.dec_text                                # the same 20 values as the <dec> body
+lr.gain_db_at(100.0)                       # -6.0206 dB: the LR4 corner, from the words
+bq.decode_peaking(bq.peaking(158.0, 0.7, -8.5))   # words back to (freq, Q, gain)
+bq.decode_crossover(bq.design("BWLPF_4", 149.0).sections)  # corner + per-section Q
+```
+
+| entry point | what it is for |
+| --- | --- |
+| `peaking(freq_hz, q, boost_db)` | the RBJ section behind `type=PK` (docs §6.3), float64 |
+| `butterworth(freq_hz, order, ftype=...)`, `linkwitz_riley(freq_hz, order, ftype=...)` | the crossover families, order 2 (one section) or 4 (two), each section unity-gain in its own passband (§6.3) |
+| `design(filter_type, freq_hz, q, boost_db)` | the one call that knows the slot geometry: dispatches on `<type>`, pads to 5 or 20 words, renders both children |
+| `FilterDesign` | the designed slot: `sections`, `coefficients`, `dec_text`/`hex_text`, `quantized_coefficients`, `sos`, `response()` |
+| `coeffs_to_hex`/`hex_to_coeffs`, `coeffs_to_dec`/`dec_coeffs`, `coeffs_to_hex_and_dec`, `dec_value`, `quantize` | the text/word codec of §3 and §6, in both directions |
+| `pad_sections`, `identity_sections`, `sos_of` | the section plumbing: the reference array layout, and the sign flip undone for `scipy` |
+| `decode_peaking`, `decode_crossover`, `section_corner_hz`, `section_q` | the inverses, for verifying a slot you just wrote |
+| `response`, `gain_db`, `FrequencyResponse` | the evaluator - `scipy.signal.sosfreqz` over the stored words, identity padding included |
+| `FILTER_TYPES`, `spec_of` | the `<type>` table as data: designer, passband, order, slot size, and whether the type is rebuildable at all |
+
+| guarantee, and where it comes from | where it is asserted |
+| --- | --- |
+| every rebuildable slot of every preset rebuilds from its own `<type>/<freq>/<q>/<boost>`: `hex` bit-for-bit (the only text differences are the 7 slots whose padding holds `80000000`, §3) and `dec` to a relative 5.6e-12 (§6) | `TestReferenceSlots`, `make spike` |
+| `dec` prints the float64 design in the file's own format - shortest round-trip, plain notation, `-0` as `0` - reproducing all 3 240 filter `dec` entries verbatim (§6) | `TestCoefficientCodec` |
+| `quantize` is the binary32 round, and the `dec`/`hex` pair always quantises to the same words (§3) | `TestCoefficientCodec` |
+| the array layout: 5 words per section, 5-word PEQ slots, 20-word crossover slots padded with the identity, lowest `Q` first (§6.1, §9 writer rule 4) | `TestSlotLayout` |
+| `sos_of` un-negates the stored denominator, so the poles of a stored slot are inside the unit circle and the naive reading is not (§6.2) | `TestResponse` |
+| LR4 sums to -6.02 dB at `fc`, BW4 sits at -3.01 dB, a PK slot peaks at its own `boost`, and stored crossovers track the design curve to <0.01 dB (§6.3) | `TestResponse` |
+| `PK` with `boost=0` stores the identity, not the all-pass the formula gives (§6.3); `adv` refuses to be designed and round-trips as words instead (§6.3) | `TestReferenceSlots`, `TestTypeVocabulary` |
+| `hex -> coefficients -> (freq, Q, boost)` recovers the metadata that produced them, from float64 designs exactly and from float32 words within the float32 slack | `TestInverse` |
+| a designed slot written through `DeviceConfig.set_element_value` re-parses to the design's float32 words and dirties exactly one element (§8, §9 writer rules 2-3) | `TestWriterBridge` |
+
+Three choices the writer (`mini-yyl.4`) should keep:
+
+* **design in float64, quantise at the word boundary.** Nothing here rounds to binary32
+  until `f32hex`; that is the only way both `dec` (float64) and `hex` (binary32) come out
+  of one computation and still match the file (§6).
+* **`FILTER_TYPES` is data, not a switch.** A `<type>` the fixtures never showed is
+  refused with `UnknownFilterTypeError` rather than guessed at, and `adv` - known but not
+  derivable - is refused with `BiquadDesignError`. Both are the same §9.3 rule from
+  §2's address map, applied to filter families instead of addresses.
+* **the codec never touches `bypass`, `freq`/`q`/`boost` or anything it did not design.**
+  `design()` returns coefficient text and nothing else; writing a slot means one
+  `set_element_value` call with `dec_text` and `hex_text`, which is what keeps §8's
+  preserve-don't-re-derive rule intact.

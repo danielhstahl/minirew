@@ -27,6 +27,8 @@ from typing import Any
 import numpy as np
 from scipy import signal
 
+from minirew.minidsp import biquads as bq
+
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = REPO / "tests" / "fixtures" / "minidsp"
 MSO_DIR = REPO / "tests" / "fixtures" / "mso"
@@ -80,6 +82,11 @@ def is_identity(stage: list[float]) -> bool:
     return len(stage) == 5 and float(stage[0]) == 1.0 and all(float(x) == 0.0 for x in stage[1:])
 
 
+def fold_negative_zero(words: Any) -> list[float]:
+    """``words`` with -0.0 folded onto 0.0, for comparisons (docs §3)."""
+    return [0.0 if float(word) == 0.0 else float(word) for word in words]
+
+
 # ---------------------------------------------------------------------------------
 # delay codec (the one family that is not a float)
 # ---------------------------------------------------------------------------------
@@ -113,7 +120,9 @@ def to_stored(b: list[float], a: list[float]) -> list[float]:
 def design_peq(f0_hz: float, q: float, boost_db: float, fs: int = SAMPLE_RATE_HZ) -> list[float]:
     """The device's ``type=PK`` slot, reproduced bit-for-bit.
 
-    ``G = 10**(boost/40)``, ``alpha = sin(w0)/(2*Q)`` and
+    The formula lives in :func:`minirew.minidsp.biquads.peaking` and this is a thin
+    wrapper over it: with ``G = 10**(boost/40)``, ``w0 = 2*pi*f0/fs``,
+    ``alpha = sin(w0)/(2*Q)`` and
 
         b = [1 + alpha*G, -2*cos(w0), 1 - alpha*G]
         a = [1 + alpha/G, -2*cos(w0), 1 - alpha/G]
@@ -122,13 +131,7 @@ def design_peq(f0_hz: float, q: float, boost_db: float, fs: int = SAMPLE_RATE_HZ
     ``f0``.  Note the denominator uses ``alpha/G``: the textbook ``a = [1 - alpha*G, ...]``
     variant makes ``b`` the reverse of ``a`` and is therefore an all-pass, i.e. wrong.
     """
-    g = 10.0 ** (boost_db / 40.0)
-    w0 = 2.0 * math.pi * f0_hz / fs
-    cos_w0, sin_w0 = math.cos(w0), math.sin(w0)
-    alpha = sin_w0 / (2.0 * q)
-    b = [1.0 + alpha * g, -2.0 * cos_w0, 1.0 - alpha * g]
-    a = [1.0 + alpha / g, -2.0 * cos_w0, 1.0 - alpha / g]
-    return [(x / a[0]) for x in b] + [-(a[1] / a[0]), -(a[2] / a[0])]
+    return list(bq.peaking(f0_hz, q, boost_db, sample_rate_hz=fs).words)
 
 
 def butter_sections(
@@ -136,40 +139,32 @@ def butter_sections(
 ) -> list[list[float]]:
     """Second-order sections of a Butterworth / Linkwitz-Riley low- or high-pass.
 
-    ``order=2`` gives the single section a 4th-order Linkwitz-Riley is made of (LR4 = two
-    identical Butterworth-2 sections, so a caller duplicates this one); ``order=4`` gives
-    the two sections of a 4th-order Butterworth.  Sections come back lowest pole radius
-    first, which is lowest ``Q`` first - the order the reference files use - and the
-    overall gain is split evenly across them.
+    Thin wrapper over :func:`minirew.minidsp.biquads.butterworth`: ``order=2`` gives the
+    single section a 4th-order Linkwitz-Riley is made of (LR4 = two identical
+    Butterworth-2 sections, so a caller duplicates this one); ``order=4`` gives the two
+    sections of a 4th-order Butterworth, lowest pole radius - lowest ``Q`` - first, which
+    is the order the reference files use.
+
+    The section gain matters more than it looks: the device normalises each section to
+    unity gain in its own passband (``b0 = (1 +- a1 + a2)/4``), and that is what reproduces
+    the reference words bit-for-bit.  ``scipy``'s own habit of splitting the overall gain
+    evenly across the two sections leaves each section of a 4th-order Butterworth ~0.5 %
+    off - a difference far below any audible tolerance and large enough to fail a
+    bit-exact comparison, which is the trap this ticket fell into first.
     """
-    _z, p, k = signal.butter(order, fc_hz, ftype, output="zpk", fs=fs)
-    pairs: list[tuple[complex, complex]] = []
-    used: set[int] = set()
-    for i, pole in enumerate(p):
-        if i in used:
-            continue
-        for j in range(i + 1, len(p)):
-            if j in used or abs(pole - np.conj(p[j])) > 1e-9:
-                continue
-            pairs.append((pole, p[j]))
-            used.update({i, j})
-            break
-    if not pairs:  # a real pole pair (not produced by these filter types, but be honest)
-        pairs = [(p[0], p[0])]
-    gain = float(k) ** (1.0 / len(pairs))
-    sign = 1.0 if ftype == "low" else -1.0
-    sections = []
-    for p1, p2 in sorted(pairs, key=lambda pr: abs(pr[0])):
-        a = np.poly([p1, p2])  # [1, a1, a2] in z^-1 form
-        sections.append(to_stored([gain, sign * 2.0 * gain, gain], list(a)))
-    return sections
+    sections = bq.butterworth(
+        fc_hz, order, ftype="lowpass" if ftype == "low" else "highpass", sample_rate_hz=fs
+    )
+    return [list(section.words) for section in sections]
 
 
 def designed(kind: str, fc_hz: float, _freqs: np.ndarray | None = None) -> list[list[float]]:
     """Sections the codec would generate for ``kind``/``fc`` (LR4 duplicates butter2)."""
-    if kind.startswith("LR"):
-        return butter_sections(fc_hz, "low" if "LPF" in kind else "high", 2) * 2
-    return butter_sections(fc_hz, "low" if "LPF" in kind else "high", 4)
+    designer = bq.linkwitz_riley if kind.startswith("LR") else bq.butterworth
+    sections = designer(
+        fc_hz, int(kind.rsplit("_", 1)[1]), ftype="lowpass" if "LPF" in kind else "highpass"
+    )
+    return [list(section.words) for section in sections]
 
 
 def cascade_response_dB(stages: list[list[float]], freqs: np.ndarray, fs: int = SAMPLE_RATE_HZ):
@@ -393,6 +388,48 @@ def report(quiet: bool = False) -> dict[str, Any]:
         )
     facts["pk_slots_recomputed"] = pk
 
+    # Every rebuildable slot of every preset, from its own metadata: hex bit-for-bit and
+    # dec as a float64 design (docs §6).  This is mini-yyl.3's contract, run through the
+    # shipped codec rather than a copy of its arithmetic.
+    rebuilds = []
+    worst_dec_rel = 0.0
+    for alias in sorted(EVIDENCE_FILES):
+        for e in filters_of(alias):
+            spec = bq.FILTER_TYPES.get(e["type"])
+            if spec is None or not spec.rebuildable:
+                continue  # 'adv' carries imported words; its metadata is decoration
+            got = bq.design(e["type"], e["freq"], e["q"], e["boost"], slot=e["name"])
+            stored = decode_words(e["hex"])
+            reference = [float(text) for text in e["dec"]]
+            rel = max(
+                (
+                    abs(a - b) / abs(b) if b else abs(a - b)
+                    for a, b in zip(got.coefficients, reference, strict=True)
+                ),
+                default=0.0,
+            )
+            worst_dec_rel = max(worst_dec_rel, rel)
+            rebuilds.append(
+                {
+                    "cite": f"{EVIDENCE_FILES[alias]}:{e['line']} {e['name']}",
+                    "type": e["type"],
+                    "words": len(stored),
+                    "hex_bit_exact": got.hex_text == ",".join(e["hex"]),
+                    "apart_from_signed_zero": fold_negative_zero(got.quantized_coefficients)
+                    == fold_negative_zero(stored),
+                    "dec_worst_rel": rel,
+                    "dec_text_verbatim": got.dec_text == ",".join(e["dec"]),
+                }
+            )
+    facts["slot_rebuilds"] = rebuilds
+    facts["slot_rebuild_count"] = len(rebuilds)
+    facts["slot_rebuild_bit_exact"] = sum(1 for r in rebuilds if r["hex_bit_exact"])
+    facts["slot_rebuild_signed_zero_only"] = sum(1 for r in rebuilds if r["apart_from_signed_zero"])
+    facts["slot_rebuild_worst_dec_rel"] = worst_dec_rel
+    facts["slot_rebuild_pk_dec_text_verbatim"] = all(
+        r["dec_text_verbatim"] for r in rebuilds if r["type"] == "PK"
+    )
+
     # 4th-order designs: response of the stored cascade against the ideal response
     kinds = []
     freqs = np.logspace(0, math.log10(20000), 400)
@@ -471,6 +508,9 @@ def report(quiet: bool = False) -> dict[str, Any]:
     if not quiet:
         for key, value in facts.items():
             if isinstance(value, list):
+                if len(value) > 40:
+                    print(f"\n== {key} ({len(value)} rows - see the aggregate facts above)")
+                    continue
                 print(f"\n== {key} ({len(value)} rows)")
                 for row in value:
                     print("  " + "  ".join(f"{k}={v}" for k, v in row.items()))
@@ -490,6 +530,10 @@ def main(argv: list[str] | None = None) -> int:
         and facts["delay_words_match_round_ms_x_48"]
         and facts["address_tiles_exactly"]
         and all(row["bit_exact"] for row in facts["pk_slots_recomputed"])
+        and facts["slot_rebuild_count"] == 330
+        and facts["slot_rebuild_signed_zero_only"] == facts["slot_rebuild_count"]
+        and facts["slot_rebuild_worst_dec_rel"] <= 1e-9
+        and facts["slot_rebuild_pk_dec_text_verbatim"]
         and all(row["bit_exact_to_mso_export"] for row in facts["mso_cross_check"])
         and all(row["max_dev_dB_in_band"] < 0.01 for row in facts["cascade_checks"])
         and all(row["max_dev_dB_vs_designed"] < 0.01 for row in facts["cascade_checks"])

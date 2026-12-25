@@ -83,9 +83,20 @@ class UnknownFilterTypeError(SettingsXmlError):
         self.slot = slot
 
 
+class BiquadDesignError(SettingsXmlError):
+    """A biquad cannot be designed, decoded or packed into a slot.
+
+    Raised by :mod:`minirew.minidsp.biquads` for an out-of-range frequency or ``Q``, a
+    filter ``type`` whose coefficients are not derivable from its metadata (``adv``,
+    docs §6.3), a section that is not the shape the decoder expects, or a coefficient
+    that is not finite.
+    """
+
+
 __all__ = [
     "AddressMapError",
     "BackendError",
+    "BiquadDesignError",
     "CalibrationError",
     "CaptureError",
     "ClippedCaptureError",
