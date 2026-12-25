@@ -75,6 +75,7 @@ fails if it drifts from the code.  Sections:
 | `[layout]` | the speakers - the shipped default is **5 satellites + 2 subs**, and the layout name is checked against the entries |
 | `[target]` | target curve source (`flat`, `harman`, inline `points`, or a `file`) plus shelf/tilt shaping - see [Target curves](#target-curves) |
 | `[optimizer]` | biquad limits: frequency, gain, Q, filters per output, target tolerance |
+| `[bass_management]` | crossover corners per class and per channel (100 Hz satellites / 80 Hz centre), LR/BW and order, the -10 dB bass-management gain and the LFE +10 dB policy - see [Bass management](#bass-management) |
 | `[logging]` | log level, `text` or `json` format, optional log file |
 
 A bad key or value is one line on stderr naming the config path that broke
@@ -117,6 +118,34 @@ sub.write_json("runs/.../target-SubFront.json")    # what the run was optimized 
 Everything is serializable and fingerprinted, so a run directory records the exact target it
 optimized against; `[target]` in the config file reaches the same objects through
 `AppConfig().target.resolve()` and `AppConfig().target.target_set(layout)`.
+
+### Bass management
+
+Above the crossover the PEQ fitter works; below it, bass has to go somewhere. That is
+[`src/minirew/bassmgmt.py`](src/minirew/bassmgmt.py), documented in
+[`docs/bass-management.md`](docs/bass-management.md): it derives the crossover plan - an LR4
+high-pass on every satellite at its configured corner (100 Hz for L/R/SL/SR, 80 Hz for the
+centre, every channel overridable), the complementary low-pass that feeds the sub bus, the
+-10 dB `BM_DGain` on every managed output, the routing that sends one input to both sub
+outputs, and the LFE's +10 dB against that -10 dB - and then proves it before handing it over.
+
+```python
+from minirew import plan_from_config
+
+plan = plan_from_config(AppConfig())      # or plan_bass_management(rig / layout / channel dicts)
+print(plan.summary())                     # corners, bus, sums, verdict
+plan.to_mapping()                         # the plan `minirew xml write` reads
+plan.to_document()                        # + routing, LFE accounting, every check
+plan.apply_to("template.xml", "out.xml")  # straight to a preset
+```
+
+The sums are the device's own crossover model, not a textbook curve: an LR4 pair sums to
+unity within `1e-11` dB with both legs at -6.02 dB on the corner it was asked for, inverting
+one leg turns that flat sum into a -260 dB hole (the classic wiring mistake, and a check),
+and half a wavelength at the corner - 1.72 m at 100 Hz - is how much sub-versus-satellite
+path error the flat sum survives before the delays have to fix it.  Mixer cells are declared
+and checked against the template, never invented: every `BM_Mixer_*`/`Out_Mixer_*` value word
+is `00000000` in every preset anyone has read, so the writer preserves them.
 
 ### Command surface and exit codes
 
@@ -290,6 +319,7 @@ the recorded rig's delays are reproduced to 0.1 ms by the tests
 | `src/minirew/transfer.py` | transfer function, fractional-octave smoothing, minimum phase, REW text export |
 | `src/minirew/spl.py` | SPL meter (Leq / fast / slow) and the channel gain-trim solver |
 | `src/minirew/target.py` | the target-curve library: Harman/MSO curve loading, parametric shaping (bass lift, presence bump, tilt), per-channel-class bands with LFE roles, offset-by-reference-level normalization, serializable + fingerprinted targets |
+| `src/minirew/bassmgmt.py` | bass management: the LR4 crossover plan (corners per class and per channel, the complementary low-pass to the sub bus, the -10 dB `BM_DGain`), the bass-bus routing to both sub outputs, the LFE +10 dB accounting, and the sum/polarity/summing checks that prove it |
 | `src/minirew/session.py` | measurement session: scheduling, clip retries, resume, run store |
 | `src/minirew/merge.py` | multi-position merging, averaging and coherence |
 | `src/minirew/identify.py` | which output drives which speaker |
@@ -314,6 +344,8 @@ the recorded rig's delays are reproduced to 0.1 ms by the tests
 | `docs/minidsp-xml.md` | the reverse-engineered Flex HT settings-XML contract: word address map, float32/delay encodings, `<bypass>` polarity, biquad conventions, and (§14) the writer that implements it |
 | `docs/target-curves.md` | the target-curve contract: the file format and its refusals, the shaping formulas, the per-class/LFE bands, the reference-level normalization and the stored-target schema |
 | `docs/delay-alignment.md` | the time-alignment contract: which IR-start rule each mode implements and how biased it is, why the reference speaker keeps 12 ms of headroom, the merged-subwoofer rule, and how the recorded rig's delays are reproduced to 0.1 ms |
+| `docs/bass-management.md` | the bass-management contract: where each corner comes from, the LR4 complementary-sum maths, the bass bus and its mixer cells, the LFE against the BM gain, the bus level bounds, and what each check verdict costs |
+| `docs/optimizer-peq.md` | the PEQ-fitter contract: the response model (the device's own), the objective and its weights, the limits and the null rule, the search and its fallbacks, and the headroom accounting |
 | `docs/adr/` | architecture decision records; 0001 records how the Flex HT XML was interpreted, 0002 how a plan becomes a preset (clamps, refusals, timestamps) |
 | `data/minidsp_addr_map.json` | the generated Flex HT word map: 29 name families, address formulas, units, write policies and the evidence line for each |
 | `benchmarks/baseline.json` | the committed benchmark baseline (ns/op per case) that the benchmark job gates on |

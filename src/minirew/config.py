@@ -48,6 +48,7 @@ __all__ = [
     "DEFAULT_CONFIG_NAMES",
     "ENV_CONFIG_PATH",
     "HARMAN_HT_TARGET_POINTS",
+    "BassManagement",
     "Layout",
     "LoggingConfig",
     "MicConfig",
@@ -729,6 +730,51 @@ class OptimizerLimits(_Model):
         return None
 
 
+class BassManagement(_Model):
+    """Where each channel is crossed, and how the LFE is paid for.
+
+    This section is read by :mod:`minirew.bassmgmt` (``mini-lu3.4``), which turns it into a
+    :class:`~minirew.bassmgmt.CrossoverPolicy` plus an
+    :class:`~minirew.bassmgmt.LfePath`.  The defaults are the vendored rig's own numbers:
+    LR4 at 100 Hz on the satellites and 80 Hz on the centre - the two corners the shipped
+    presets actually carry - with the -10 dB bass-management gain and the +10 dB LFE
+    compensation they show (``docs/minidsp-xml.md`` §4.1,
+    ``docs/bass-management.md``).
+
+    ``sub_hz = 0`` means "the sub's low-pass follows ``crossover_hz``", which is what the
+    reference presets do; the per-channel knobs win over both, by name or by output number
+    (the output number is the one that survives renaming a speaker).
+    """
+
+    #: Corner for a satellite (and, unless ``sub_hz`` says otherwise, for a subwoofer).
+    crossover_hz: float = Field(default=100.0, gt=0.0)
+    #: Corner for the centre channel, recognised by name (``C``, ``Centre``, ...).
+    center_hz: float = Field(default=80.0, gt=0.0)
+    #: Corner for the subwoofers' own low-pass; ``0`` follows ``crossover_hz``.
+    sub_hz: float = Field(default=0.0, ge=0.0)
+    #: Crossover family: ``LR`` is what every reference preset uses.
+    family: Literal["LR", "BW"] = "LR"
+    #: Crossover order; the device designs 2nd and 4th order (``biquads.ORDERS``).
+    order: Literal[2, 4] = 4
+    #: ``BM_DGain`` written on every managed output (0 dB on the ones that are not).
+    gain_db: float = Field(default=-10.0, le=0.0)
+    #: What the LFE is owed (it is mixed 10 dB low).
+    lfe_offset_db: float = Field(default=10.0, ge=0.0)
+    #: Does the LFE reach the sub bus through that -10 dB stage?  If so the two cancel.
+    lfe_through_bm_gain: bool = True
+    #: ``{ "C": 80.0 }`` - a per-channel corner that beats every default.
+    crossover_hz_by_channel: dict[str, float] = Field(default_factory=dict)
+    #: ``{ 4: 90.0 }`` - the same thing, keyed by physical output.
+    crossover_hz_by_output: dict[int, float] = Field(default_factory=dict)
+
+    @field_validator("crossover_hz_by_channel", mode="before")
+    @classmethod
+    def _lower_channel_keys(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {str(key).strip().lower(): float(v) for key, v in value.items()}
+        return value
+
+
 class LoggingConfig(_Model):
     """Log level/format, read by :func:`minirew.logging.setup_logging`.
 
@@ -777,6 +823,7 @@ class AppConfig(_Model):
     layout: Layout = Field(default_factory=Layout)
     target: TargetCurve = Field(default_factory=TargetCurve)
     optimizer: OptimizerLimits = Field(default_factory=OptimizerLimits)
+    bass_management: BassManagement = Field(default_factory=BassManagement)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     #: Set by the loader, never part of the file itself.
     source_path: Path | None = Field(default=None, exclude=True, repr=False)

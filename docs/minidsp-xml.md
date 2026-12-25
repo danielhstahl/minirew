@@ -644,6 +644,13 @@ short form cannot say (park one slot of the pair, write into the output's own `B
 on). `tests/golden/minidsp/plan.toml` is a full worked example, and the golden next to it is its
 byte-for-byte output.
 
+The bass-management half of that plan is no longer hand-written: [`minirew/bassmgmt.py`](../src/minirew/bassmgmt.py)
+(`mini-lu3.4`) derives the LR4 pair per output, the `BM_DGain` values and the per-channel corners from
+the layout and the `[bass_management]` config section, and its `plan.to_mapping()` is exactly the shape
+above — see [bass-management.md](bass-management.md) §8 for the round trip and for why the mixer cells the
+routing would need are declared and checked against the template rather than written (§8, and the open
+question in §11).
+
 | guarantee, and where it comes from | where it is asserted |
 | --- | --- |
 | template + fixture plan reproduces the committed golden **byte for byte**, and the golden re-reads to exactly the plan's values (§9 rules 1–3) | `TestGoldenFile` |

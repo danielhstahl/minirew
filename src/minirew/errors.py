@@ -134,6 +134,45 @@ class SettingsPlanError(MinirewError):
         self.problems = problems
 
 
+class BassManagementError(MinirewError):
+    """A bass-management plan cannot be derived.
+
+    Raised by :mod:`minirew.bassmgmt` (``mini-lu3.4``) for a room description it cannot
+    read (a channel with no output, a role outside the rig vocabulary), a policy that
+    cannot describe a crossover (a corner above Nyquist, an order the device does not
+    have), or a routing that points at an output the box does not have.  As with
+    :class:`SettingsPlanError`, a refusal lists *every* problem it found in one message:
+    the point is a fixable report, not a preset that loads and sounds wrong.
+    """
+
+    def __init__(self, message: str, *, problems: Sequence[str] = ()) -> None:
+        problems = tuple(problems)
+        if problems:
+            message = message + "\n  - " + "\n  - ".join(problems)
+        super().__init__(message)
+        self.problems = problems
+
+
+class PeqFitError(MinirewError):
+    """A PEQ fit cannot be run, or what it emitted breaks a limit.
+
+    Raised by :mod:`minirew.optimizer.peq` (``mini-lu3.3``) for input the fitter cannot
+    use - an empty or unsorted frequency grid, a band that does not overlap the device's
+    filter range, a target and a measurement of different lengths - and, as an invariant
+    check, for a filter set that leaves the bounds it was fitted inside.  The second case
+    is a bug rather than bad data: the fitter's contract is that *every* answer it returns
+    is a legal one, so a refusal is reported as an empty filter list plus a note instead of
+    raising here.
+    """
+
+    def __init__(self, message: str, *, problems: Sequence[str] = ()) -> None:
+        problems = tuple(problems)
+        if problems:
+            message = message + "\n  - " + "\n  - ".join(problems)
+        super().__init__(message)
+        self.problems = problems
+
+
 class HeadroomExceededError(SettingsPlanError):
     """The plan's summed PEQ boost is over the configured headroom budget.
 
@@ -160,6 +199,7 @@ class HeadroomExceededError(SettingsPlanError):
 __all__ = [
     "AddressMapError",
     "BackendError",
+    "BassManagementError",
     "BiquadDesignError",
     "CalibrationError",
     "CaptureError",
@@ -171,6 +211,7 @@ __all__ = [
     "MalformedSettingsError",
     "MeasurementFailed",
     "MinirewError",
+    "PeqFitError",
     "PlanningError",
     "SettingsPlanError",
     "SettingsXmlError",

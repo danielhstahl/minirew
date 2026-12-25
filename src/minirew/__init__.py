@@ -16,6 +16,7 @@ Module map (see ``docs/architecture.md``):
 ``minirew.transfer``     transfer functions, octave smoothing, export
 ``minirew.spl``          SPL metering and the gain-trim solver
 ``minirew.target``       target curves: Harman load, shaping, per-channel-class aims
+``minirew.bassmgmt``     bass management: the LR4 crossover plan, sub routing and LFE accounting
 ``minirew.rig``          the rig model (outputs, speakers, mic positions)
 ``minirew.session``      the measurement session / run store / resume
 ``minirew.merge``        multi-position merging and averaging
@@ -34,6 +35,17 @@ from .audio_io import (
     SimulatedRoom,
     SoundDeviceBackend,
     get_backend,
+)
+from .bassmgmt import (
+    BassManagementPlan,
+    CrossoverPolicy,
+    LfePath,
+    OutputCrossover,
+    PairSum,
+    PlanChecks,
+    plan_bass_management,
+    plan_from_config,
+    plan_from_rig,
 )
 from .calibration import CalibrationFile, SPLCalibration, load_calibration, weighting_curve_db
 from .delay import DelayPlan, MeasuredIR, SubMerge, extract_delays
@@ -67,6 +79,7 @@ __all__ = [
     "AppConfig",
     "AudioConfig",
     "BackendError",
+    "BassManagementPlan",
     "CaptureError",
     "CalibrationFile",
     "Capture",
@@ -74,6 +87,7 @@ __all__ = [
     "ClippedCaptureError",
     "ClippingReport",
     "ConfigError",
+    "CrossoverPolicy",
     "DeviceInfo",
     "DelayExtractionError",
     "DelayPlan",
@@ -82,6 +96,7 @@ __all__ = [
     "ImpulseOptions",
     "ImpulseResponse",
     "Layout",
+    "LfePath",
     "LoggingConfig",
     "MeasurementFailed",
     "MeasurementSession",
@@ -91,7 +106,10 @@ __all__ = [
     "MicPosition",
     "MinirewError",
     "OptimizerLimits",
+    "OutputCrossover",
+    "PairSum",
     "PathSpec",
+    "PlanChecks",
     "Rig",
     "RunReport",
     "SPLCalibration",
@@ -117,6 +135,9 @@ __all__ = [
     "make_sine",
     "measure_impulse_response",
     "measure_spl",
+    "plan_bass_management",
+    "plan_from_config",
+    "plan_from_rig",
     "read_response_txt",
     "reference_rig",
     "setup_logging",
