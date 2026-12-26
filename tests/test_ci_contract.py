@@ -7,7 +7,10 @@ These are deliberate guard tests.  They exist to fail:
 * if the floor stops being handed to ``pytest --cov-fail-under``, i.e. becomes decoration;
 * if ``.github/workflows/ci.yml`` starts containing logic instead of calling
   ``scripts/ci/*.sh``, drops a trigger, installs Python ad hoc, or stops uploading the
-  coverage report.
+  coverage report;
+* if a workflow names a ``scripts/ci`` script that is missing, not executable or does not
+  parse - the other half of "the workflow files only call them" (see
+  :func:`test_workflow_scripts_exist_and_parse`).
 
 The rules themselves live in ``scripts/ci/check_coverage_floor.py`` so the test job can run
 them as a step too; this module only asserts that the repository obeys them and that the
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -250,6 +254,38 @@ def test_workflow_calls_scripts_instead_of_containing_logic() -> None:
             assert re.fullmatch(r"bash scripts/ci/[a-z_]+\.sh( --[-a-z]+)*", command), (
                 f"{path.name} {job_id}: workflow step must be a single scripts/ci call, found {command!r}"
             )
+
+
+def test_workflow_scripts_exist_and_parse() -> None:
+    """Every script a workflow calls is there, executable, and parses.
+
+    :func:`test_workflow_calls_scripts_instead_of_containing_logic` pins the *shape* of a
+    ``run:`` step; this pins what it points at.  Without it, renaming or deleting one script
+    under ``scripts/ci`` leaves every workflow looking valid - ``run_all.sh --list`` and
+    ``act --dryrun`` both resolve jobs without executing steps, so the break only surfaces
+    mid-job on whoever's runner got that far.  The whole epic rule is that the workflow files
+    are thin pointers into ``scripts/``; a pointer to nothing is the failure mode.
+    """
+    named: set[str] = set()
+    for path in WORKFLOWS:
+        for _, command in _runs(_workflow(path)):
+            verb, _, target = command.partition(" ")
+            assert verb == "bash", (
+                f"{path.name}: step does not start with `bash <script>: {command!r}"
+            )
+            named.add(target.split(" ")[0])
+    assert named, "no run steps in any workflow?"
+    assert all(n.startswith("scripts/ci/") for n in named), named
+
+    for rel in sorted(named):
+        script = REPO / rel
+        assert script.is_file(), f"a workflow calls {rel}, which does not exist"
+        assert script.stat().st_mode & 0o111, f"{rel} is not executable"
+        assert script.read_text(encoding="utf-8").startswith("#!/"), f"{rel} has no shebang"
+        parsed = subprocess.run(
+            ["bash", "-n", str(script)], capture_output=True, text=True, check=False
+        )
+        assert parsed.returncode == 0, f"{rel} does not parse: {parsed.stderr.strip()}"
 
 
 def test_ci_workflow_checks_the_optimiser_end_to_end() -> None:

@@ -29,6 +29,12 @@ of its own - the same
 rule the workflow files follow: workflows and entry points stay thin, `scripts/ci/*.sh` and
 `scripts/ci/run_workflows.py` do the work and are unit-tested (`tests/test_run_all.py`).
 
+That thinness is checked, not assumed: `tests/test_ci_contract.py` fails the build if a `run:`
+step in any workflow stops being one call into `scripts/ci`, or if the script it names is
+missing, not executable, or does not parse (`bash -n`).  A thin pointer to nothing is the one
+thing a thin workflow must never be - and `--list` / `--dryrun` would both happily resolve a
+workflow that calls a script nobody has.
+
 ```
 run_all: workspace /home/you/src/minirew
 run_all: runner act-mcp (mcp http://host.docker.internal:59054/mcp)
