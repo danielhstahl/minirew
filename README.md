@@ -185,6 +185,12 @@ The reference for every command, its flags, its `--json` shape and its exit code
 | `serve` | implemented: the REST + SSE control API over the run store - start a session, watch it, download it, plan it (§ [docs/api.md](docs/api.md)) |
 | `measure`, `summary`, `quality-checks`, `sessions`, `devices`, `audio list|probe`, `profiles list|save|show|delete`, `fetch`, `optimize`, `report`, `verify`, `ping`, `version` | implemented **twice over**: against the rig plugged into this machine, and against a machine that has the rig with `--remote URL --token` - same flags, same `--json`, same exit codes (§ [docs/cli.md](docs/cli.md)) |
 
+Which test proves which half of the Flex HT codec - read three presets, model them, write one back that
+the desktop app and minidsp-rs will both take - is mapped clause by clause in
+[docs/minidsp-xml.md §17](docs/minidsp-xml.md), and
+[`tests/test_minidsp_xml_acceptance.py`](tests/test_minidsp_xml_acceptance.py) fails if that map ever
+cites a test that no longer exists.
+
 ```console
 $ minirew xml write --template "tests/fixtures/minidsp/Flex HTx-settings-2.xml" \
       --plan tests/golden/minidsp/plan.toml --dry-run
