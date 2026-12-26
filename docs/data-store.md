@@ -199,7 +199,7 @@ Everything above is also the API, which is what the console's **History** panel 
 | `POST /api/history/prune` | the retention policy; `dry_run` defaults to `true` |
 | `POST /api/history/{calibration\|target\|preset}` | store an upload (`xml`/`text`/`from_plan`) |
 | `GET /api/history/{kind}/{id}/file` | the stored file, content-addressed name, `?sha=` checked |
-| `DELETE /api/history/preset/{name}/versions/{n}` | drop one preset version |
+| `DELETE /api/history/{kind}/{entry_id}/versions/{version}` | drop one preset version |
 
 `GET /api/version` advertises `history.entry_kinds`, the schema version and the data dir, so a
 client can check what it is talking to before it relies on the shapes.

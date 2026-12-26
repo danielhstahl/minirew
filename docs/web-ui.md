@@ -51,8 +51,9 @@ One row per physical output (seven on the Flex HT default), each with a kind
 (speaker/sub/active), a DSP route, polarity, a delay budget, and the crossover the driver
 gets. Below that: the target curve and smoothing, the channel sweep range, the log-sweep
 ranges, the level-safety block (target/input peak, sweep duration/level, polarity flips,
-averages) and the **quality-check limits** (peak floor, SNR floor, level tolerance, CLNR
-floor, max taps, minimum fmax) which the server applies to every sweep - see
+averages) and the **quality-check limits** (`min_snr_db`, `level_tolerance_db`,
+`level_floor_dbfs`, `level_ceiling_dbfs`, `no_signal_dbfs`, `clip_retry_step_db`,
+`max_clip_retries`) which the server applies to every sweep - see
 [api.md](api.md#quality-checks-and-the-plot-data).
 
 Buttons, top to bottom:
@@ -78,16 +79,17 @@ Pick positions (mlp is the default; the rig's own list comes from the profile), 
 immediately and the console opens `GET /api/sessions/{id}/events`.
 
 Each live row carries a **QC verdict** as its sweep finishes - `ok`, `off-level`, `low-snr`,
-`no-signal`, `clipped`, `no-input`, each with the server's suggestion next to it
-("lower input gain ~5 dB", "connect the measurement input"). The same verdicts appear in
+`no-signal`, `clipped`, `failed`, each with the server's suggestion next to it
+("trim this channel at the Flex HT (+3.2 dB) and re-measure", "connect the measurement
+input"). The same verdicts appear in
 the `qc` table of the session resource, in the CSV export, and in `verdicts.json`, so the
 console is never the only place to see them - and
 [api.md](api.md#quality-checks-and-the-plot-data) says where each number comes from.
 
-Finished measurements are listed with the numbers that produced the verdict (peak, SNR,
-fmax, taps, latency, CLNR, target error) and two inline plots - magnitude with the target
-curve, and the impulse response - fetched from
-`GET /api/sessions/{id}/plots/{job}?smoothing=1/6&points=800` and drawn by
+Finished measurements are listed with the numbers that produced the verdict (`spl_db`
+against `target_db`, `peak_dbfs`, `snr_db`, `arrival_ms`, `noise_floor_dbfs`, clip retries)
+and two inline plots - the smoothed magnitude curve, and the impulse-response envelope -
+fetched from `GET /api/sessions/{id}/plots/{job}?smoothing=1/6&points=800` and drawn by
 `plot.js`. Decimation happens server-side; the browser is not asked to draw 96 000 points.
 
 A run is not done when the bar fills: it is done when a terminal event arrives
@@ -227,7 +229,7 @@ Three layers, in `scripts/ci/`:
 
 | Script | What it proves |
 | --- | --- |
-| `web_ui_smoke.py` | boots a real `minirew serve --backend fake` on a real socket, PUTs a seven-output profile, reads it back, starts a session, follows the SSE stream to the terminal event, reads the plot data, then plans that run: every artefact downloads with a matching SHA-256, the Flex HT preset is handed to `minidsp.config_io.loads` and the inspector (a preset that does not parse is a preset that does not flash), a stale `?sha=` is refused, and a second measurement verifies the plan (64 checks) |
+| `web_ui_smoke.py` | boots a real `minirew serve --backend fake` on a real socket, PUTs a seven-output profile, reads it back, starts a session, follows the SSE stream to the terminal event, reads the plot data, then plans that run: every artefact downloads with a matching SHA-256, the Flex HT preset is handed to `minidsp.config_io.loads` and the inspector (a preset that does not parse is a preset that does not flash), a stale `?sha=` is refused, and a second measurement verifies the plan (65 checks) |
 | `web_render_check.js` | runs the served page in jsdom against the payloads the smoke recorded: the editor renders all seven outputs, saving posts the rig, `a` starts a run, every frame reaches the live table, both plots get stroked, and the optimise panel renders its cards, its curve plots, its download row and a verification |
 | `tests/test_web_js.py` / `scripts/dev/web_js_checks.js` | the scripts parse (`node --check`), the SSE reducer handles every event type the server sends, `rigform.js` reads the real rig JSON, and `planview.js` reads the real plan JSON (totals, cut-vs-boost rows, download rows, verdicts, the four-curve series) |
 

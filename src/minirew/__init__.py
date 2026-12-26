@@ -6,7 +6,7 @@ the UMIK-2, deconvolve to an impulse response, smooth it into a transfer functio
 and report the SPL level - for every output and every microphone position, with
 every step exercised in CI through :class:`~minirew.audio_io.FakeBackend`.
 
-Module map (see ``docs/architecture.md``):
+Module map (the Layout table in ``README.md``):
 
 ``minirew.signals``      sweep / tone / noise generation with level control
 ``minirew.audio_io``     ALSA (sounddevice) and fake audio backends

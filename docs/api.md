@@ -161,8 +161,12 @@ The body (all optional):
 | `resume` | `true` re-runs only what has not been measured yet in that same run id |
 
 `GET /api/sessions` lists every session the server knows, live or on disk. `GET
-/api/sessions/{id}` adds the journal (`jobs`, one entry per channel-position with `spl`,
-`peak`, `retries`, `error`) and the input-meter rows (`levels`).
+/api/sessions/{id}` adds the journal (`jobs`: `id`, `channel`, `position`, `kind`, `status`,
+`attempts`, `play_level_dbfs`, `warnings`, `error` and the file names that job wrote under
+`artifacts`) and the input-meter rows (`levels`: `spl_db`, `target_db`, `error_db`,
+`peak_dbfs`, `arrival_ms`, `snr_db`, `clipped`, `clip_retries` per job). What a job measured
+lives in `levels` and in `qc` below, not in the journal: the journal is what happened, the
+other two are what it was worth.
 
 Statuses are `queued`, `running`, `completed`, `completed_with_errors`, `failed`,
 `cancelling`, `cancelled`. A session that finished is `on_disk`: a restarted server reads the
@@ -281,23 +285,28 @@ axes.
 ## Quality checks, and the plot data
 
 Every finished job carries a **QC verdict**, computed once in `src/minirew/server/quality.py`
-and published in three places so a front end, a CSV and a script all agree:
+and published in three places so a front end, a file and a script all agree:
 
-* on the session resource as `qc` - one row per job with `status`, `verdict`, `suggestion`,
-  `peak_dbfs`, `snr_db`, `spl_db`, `fmax_hz`, `taps`, `latency_ms`, `clnr_db`, `target_error_db`
-  and `warnings`; a channel that was planned but never measured still gets a row,
+* on the session resource as `qc` - one row per job with `status`, `verdict`, `note`,
+  `suggested_level_dbfs`, `spl_db`, `target_db`, `error_db`, `peak_dbfs`, `snr_db`,
+  `arrival_ms`, `noise_floor_dbfs`, `clipped`, `clip_retries`, `play_level_dbfs`, `warnings`
+  and `error`, beside its `job`, `channel`, `position`, `kind` and `artifacts`; a channel
+  that was planned but never measured still gets a row,
 * on each `job_done` / `job_failed` event as `qc`, so a live table can update the row the
   moment its sweep ends rather than waiting for the session,
-* on disk as `<run>/verdicts.json`, the whole table beside `summary.json` and `levels.csv`
-  (published as a session artefact, so `minirew fetch` brings it with the run), while each
-  job's own `meta.json` carries the same numbers next to the measurement.
+* on disk as `<run>/verdicts.json`, the whole table beside `summary.json`, `summary.csv`
+  and `levels.csv` (published as session artefacts, so `minirew fetch` brings them with the
+  run), while each job's own `meta.json` carries the same numbers next to the measurement.
 
-The verdicts are `ok`, `off-level`, `no-signal`, `low-snr`, `clipped`, `no-input`, `error`,
-`cancelled` and `skipped`; each non-`ok` one brings a `suggestion` the console shows next to
-the verdict ("lower input gain ~5.5 dB", "connect the measurement input"). The thresholds -
-peak floor, SNR floor, level tolerance, CLNR floor, max taps, minimum fmax - are per-profile
-fields (`level_check`, `qc` in the rig), so a room's limits travel with its rig; the defaults
-are `QcThresholds` in the QC module.
+The verdicts are `pending`, `running`, `ok`, `clipped`, `low-snr`, `no-signal`, `off-level`,
+`failed` and `skipped` (`QC_VERDICTS`); every one that is not `ok` carries a `note` naming the
+thing to do next ("trim this channel at the Flex HT (+3.2 dB) and re-measure", "connect the
+measurement input"), which is what the console prints beside the verdict. The thresholds a
+verdict is judged against are exactly the fields of `QcThresholds` - `min_snr_db`,
+`level_tolerance_db`, `level_floor_dbfs`, `level_ceiling_dbfs`, `no_signal_dbfs`,
+`clip_retry_step_db`, `max_clip_retries` - and each of them is a field of the rig document
+itself (`min_snr_db`, `clip_retry_step_db` and `max_clip_retries` are already in
+`rigs/ht52.toml`), so a room's limits travel with its rig.
 
 `GET /api/quality-checks?session_id=ID` is the same rules as a standalone endpoint, for a
 session that is already on disk and nobody is watching: `{session_id, count, checks, counts,
@@ -307,11 +316,26 @@ exemption list, applied to the same rows. The remote spelling of that command is
 (§ [docs/cli.md](cli.md)).
 
 `GET /api/sessions/{id}/plots/{job}?smoothing=1/6&points=800` returns the decimated curves
-for one finished job - `magnitude` (`x`, `db`, `points`, `octaves` when smoothed) and `ir`
-(`t_ms`, `db`, `window_hz`, `preecho_ms`) - plus the smoothed `target` curve and that job's
-`qc`. Decimation (min/max per bucket, so peaks survive) happens server-side: the browser is
-never asked to draw 96 000 points. `GET /api/exports/{id}/csv` grew the matching QC columns
-(`peak_dbfs`, `snr_db`, `fmax_hz`, `taps`, `latency_ms`, `clnr_db`, `verdict`).
+for one finished job: `magnitude` (`freqs`, `db`, `band_hz`, `points`) and `ir` (`t_ms`,
+`db`, `peak_dbfs`, `arrival_ms`, `onset_ms`, `noise_floor_dbfs`, `samples`, `length_ms` - an
+envelope in dB relative to the peak), that job's `qc` row, the `smoothing` actually applied
+named among the `smoothis` the run stores, and the `sweep`, `kind`, `group`, `samplerate`,
+`play_level_dbfs` and `warnings` behind them. Decimation (min/max per bucket, so peaks
+survive) happens server-side: the browser is never asked to draw 96 000 points.
+
+The target curve is **not** in this payload, and that is a decision rather than an omission:
+the Measure tab draws what was measured, and what a room was aimed at belongs to a plan
+(§ [Optimising, and reading the plan back](#optimising-and-reading-the-plan-back)), where the
+target travels with a fingerprint of its own. A measured curve and a target curve drawn
+together, with no plan between them, is how a target gets mistaken for a result.
+
+Two files carry that table into the run directory, and both are session artefacts, so
+`GET /api/sessions/{id}/artifacts/{path}` serves them and `minirew fetch` downloads them with
+the run: `verdicts.json` is the whole QC table - the `qc` rows above, under `checks`, with
+the `thresholds` that produced them and the same `counts`/`ok`/`failed` verdict the route
+gives - and `summary.csv` is the level view an operator greps - `channel`, `position`, `spl_db`, `peak_dbfs`, `arrival_ms`, `snr_db`,
+`clipped`, `clip_retries`, `warnings`. There is no separate CSV export route: the run
+directory is the export.
 
 ## The store: history, notes, diffs and retention
 
@@ -348,7 +372,7 @@ the file, so an SPL figure says which mic file produced it.
 
 ## The box: device controls
 
-Seven paths - nine calls - talk to the minidsp itself through a running **minidsp-rs daemon**
+Nine calls over six paths talk to the minidsp itself through a running **minidsp-rs daemon**
 (`$MINIREW_MINIDSP_URL`: the daemon's unix socket `/tmp/minidsp.sock` when that file exists, else
 `http://127.0.0.1:5380`), the local service that owns the USB stick - not to the sound card,
 which is what `/api/devices` is about ([ADR 0004](adr/0004-minidsp-transport.md) Decision 1). They

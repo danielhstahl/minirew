@@ -218,6 +218,32 @@ def _port_map(body: dict[str, str] | None, *, kind: str) -> dict[int, str]:
 
 
 # ---------------------------------------------------------------------------------
+# the surface, measured
+# ---------------------------------------------------------------------------------
+
+
+def route_inventory() -> tuple[int, int]:
+    """``(calls, paths)`` this router answers - counted, never remembered.
+
+    ``docs/api.md`` and ``docs/remote-control.md`` both quote the size of the device surface
+    ("nine calls over six paths"), and a prose count is the exact thing this repo treats as a
+    rot hazard (``tests/test_settings_budget.py``,
+    ``tests/test_minidsp_transport_evidence.py``).  So the number is measured here off the
+    router's own declarations, and the tests compare the documents against it: adding a
+    fourth write, or moving one onto an existing path, fails until the prose catches up.
+    ``HEAD`` is not counted: it is ``GET`` with no body, not a call a client makes.
+    """
+    calls = 0
+    paths: set[str] = set()
+    for route in router.routes:
+        methods = {str(m).upper() for m in (getattr(route, "methods", None) or set())}
+        methods.discard("HEAD")
+        calls += len(methods)
+        paths.add(str(getattr(route, "path", "")))
+    return calls, len(paths)
+
+
+# ---------------------------------------------------------------------------------
 # the box, as one screenful
 # ---------------------------------------------------------------------------------
 

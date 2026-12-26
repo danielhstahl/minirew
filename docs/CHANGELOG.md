@@ -29,8 +29,23 @@ tag.
 
 ### Added
 
+* **The whole calibration in one test, and the map that says where each clause lives
+  (`mini-pep`).** `tests/test_remote_control_acceptance.py` performs the epic's sentence once,
+  against a live `minirew serve` on a real socket with the simulated room: put the reference
+  rig's seven-output profile, start the session, follow the SSE stream to its terminal event,
+  read the decimated magnitude and IR for every output, check what each sweep was worth,
+  optimise all seven, download the Flex HT preset and hand it to `minidsp.config_io` (trim,
+  delay and PEQ compared against the plan, slot by slot), verify the plan against a second
+  measurement, read the store, then read the same story from a shell with `--remote --json`
+  and `fetch` it into a local run store. Its last three classes are documentation guards: a
+  route the docs name has to be a route the server advertises, a field name the map puts in
+  backticks has to be a field the flow received, and every number and citation in the map is
+  recomputed. The map is [`docs/remote-control.md`](remote-control.md), now the epic's front
+  door, and `src/minirew/server/device.py::route_inventory` is why it can say "nine calls over
+  six paths" without anyone having to remember it.
+
 * **The box itself: gain, mute, presets, source and labels (`mini-pep.7`).** `minirew device`
-  grew `status`, `preset`, `source`, `master` and `label`, and `/api/device` grew to nine calls over seven
+  grew `status`, `preset`, `source`, `master` and `label`, and `/api/device` grew to nine calls over six
   paths, which is what the console's new "the box" fieldset drives - `GET /api/device` (identity, verdict, master state,
   sources, the preset of record and its labels in one call), `GET|PATCH /api/device/presets`,
   `GET|PATCH /api/device/sources`, `PATCH /api/device/master`, `GET|PATCH /api/device/labels` and
@@ -90,6 +105,24 @@ tag.
   [docs/optimizer.md § signal-path head-room](optimizer.md#headroom). Five new settings in one new
   `[headroom]` section, with ADR 0003 Decision 3 amended; ADR 0002 carries the refusal-policy
   amendment next to its head-room decision.
+
+### Fixed
+
+* **The documentation that had drifted from the code it describes.** `docs/api.md` documented a
+  `GET /api/exports/{id}/csv` that no commit ever wrote (the CSV is `summary.csv` in the run
+  directory, served as a session artefact, and that is what it says now); described QC rows
+  with fields the server has never returned (`suggestion`, `clnr_db`, `fmax_hz`, `taps`,
+  `latency_ms`, `target_error_db`) and verdicts that do not exist (`no-input`, `error`,
+  `cancelled`) instead of the `QC_VERDICTS` and `QcThresholds` the verdict is really judged on;
+  and claimed the session plot payload carries a smoothed target curve, which it does not - the
+  Measure tab draws what was measured, and a target belongs to a plan. `docs/web-ui.md`
+  repeated the wrong limits, the wrong verdict list and the same target curve.
+  `docs/data-store.md` named a preset-version delete route that is not the route.
+  `src/minirew/__init__.py` sent readers to a `docs/architecture.md` no commit made, and the
+  README's Layout table - the real module map - had no row for `src/minirew/server/` at all.
+  Every one of these is a guard now
+  (`TestTheDocumentsSayWhatTheCodeDoes`), including the retired names refused one by one.
+
 
 ## [0.1.0] - 2026-12-26
 
