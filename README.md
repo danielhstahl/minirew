@@ -103,8 +103,9 @@ carry it (better default → rig key → config key → flag → API field → U
 
 [`docs/adr/0003-scope-and-settings-budget.md`](docs/adr/0003-scope-and-settings-budget.md) is the
 full decision: the one-sentence scope, the non-goals table, the settings rule with its current
-budget (**78 config keys, 29 rig keys, 24 commands, 256 flags, 12 environment variables,
-43 web-console controls**), **the defaults table** with where each number comes from in the recorded
+budget (**78 config keys, 9 serve settings, 29 rig keys, 24 commands,
+256 flags, 12 environment variables, 43 web-console controls**), **the defaults table** with
+where each number comes from in the recorded
 reference rig, the four places our default deliberately differs from that rig, and the power-user
 escape hatch (profile JSON, plan TOML, config file, API - no new knobs). The numbers and the
 defaults are re-derived from the code and from `tests/fixtures/expected.json` by

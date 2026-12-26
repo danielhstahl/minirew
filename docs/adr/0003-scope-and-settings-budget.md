@@ -47,7 +47,7 @@ commit the user-facing surface is:
 | surface | count | measured by |
 | --- | --- | --- |
 | config-file keys (`AppConfig`, leaf keys incl. the per-speaker fields) | **78** | `tests/test_settings_budget.py` |
-| server settings (`ServerSettings`, the `serve` surface) | **9** | same |
+| server settings (`ServerSettings`, the `serve` surface; the retained `config`/`config_path` and the global `--backend` are not counted) | **9** | same |
 | rig-document keys (`Rig`'s own fields; `[[positions]]`/`[[channels]]` count once each) | **29** | same |
 | `minirew` subcommands | **24** | same (`build_parser()`) |
 | long CLI flags, summed over subcommands | **256** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6` and `mini-pep.4` amendments under Decision 3) |
@@ -155,7 +155,7 @@ reference rig (Decision 4); be documented once, in the file that owns its family
 key is an error, not a typo nobody notices; and have an assertion somewhere (test, golden or CI
 check). A knob with no assertion is a knob that rots.
 
-**The ratchet.** `tests/test_settings_budget.py` measures the six counts above from the code and
+**The ratchet.** `tests/test_settings_budget.py` measures the seven counts above from the code and
 fails when one grows, printing this ADR's path and the three options - so "we did not really add a
 setting" is not available: the number moves or the rule is followed. The same file checks that the
 ADR states the counts it is enforcing, that its defaults table is the live defaults, and that every
@@ -411,7 +411,7 @@ in the browser. "The web UI has no knobs of its own" is a testable claim (the co
 
 * **Answerable from a file.** "Are we going to add X?" and "why is the default 75 dB and not 68?"
   are now lookups, not arguments. The parity matrix's `deliberately not` column resolves here.
-* **The counts are tests, not prose.** `tests/test_settings_budget.py` pins the six surface
+* **The counts are tests, not prose.** `tests/test_settings_budget.py` pins the seven surface
   counts, checks this ADR is linked from the README and from `docs/parity.md`, and - the part the
   acceptance criterion asked for - re-derives every row of Decision 4's table from the code and
   the ones the rig recorded from `tests/fixtures/expected.json`. A default that moves without the

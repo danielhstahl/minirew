@@ -4,8 +4,9 @@
 the answer to "are we going to add X?" and "why is the default this rather than that?". Prose
 rots, so this module makes every checkable claim in it checkable:
 
-* **the surface counts are ratchets.** Six numbers (config keys, rig keys, CLI commands, CLI
-  flags, environment variables, web-console controls) are pinned at their current value. A new
+* **the surface counts are ratchets.** Seven numbers (config keys, serve settings, rig keys,
+  CLI commands, CLI flags, environment variables, web-console controls) are pinned at their
+  current value. A new
   user-facing setting must replace or default an existing one - if it genuinely cannot, the ADR
   is amended and the number moves in the same commit.
 * **the defaults table is the live default.** Every row of Decision 4 is re-derived from
@@ -40,6 +41,7 @@ from minirew.config import AppConfig, Speaker
 from minirew.delay import DEFAULT_HEADROOM_MS
 from minirew.optimizer.multisub import DEFAULT_DELAY_BOUND_MS, DEFAULT_GAIN_BOUND_DB
 from minirew.rig import Rig
+from minirew.server.settings import ServerSettings
 from minirew.signals import DEFAULT_SWEEPS
 from minirew.target import HARMAN_BASS_LIFT
 
@@ -54,6 +56,7 @@ UI_INDEX = REPO / "src" / "minirew" / "server" / "static" / "index.html"
 #: sentence Decision 3 asks for (what it costs, what it replaces or defaults, which step of the
 #: scope sentence needs it) written into the ADR in the same commit.
 MAX_CONFIG_KEYS = 78
+MAX_SERVER_SETTINGS = 9
 MAX_RIG_KEYS = 29
 MAX_CLI_COMMANDS = 24
 MAX_CLI_FLAGS = 256
@@ -88,6 +91,17 @@ def config_setting_keys() -> list[str]:
         return out
 
     return walk(AppConfig, "")
+
+
+def server_setting_keys() -> list[str]:
+    """The `serve` surface: `ServerSettings` fields an operator can actually set.
+
+    `config` and `config_path` are plumbing (the retained config object and where it came
+    from), and `backend` is the global `--backend` flag every command already carries -
+    which is why the ADR's row says nine, not twelve.
+    """
+    plumbing = {"config", "config_path", "backend"}
+    return [f.name for f in dataclasses.fields(ServerSettings) if f.name not in plumbing]
 
 
 def rig_document_keys() -> list[str]:
@@ -211,6 +225,13 @@ class TestTheSurfaceIsRatcheted:
             f"Keys: {sorted(keys)}"
         )
 
+    def test_server_settings(self) -> None:
+        keys = server_setting_keys()
+        assert len(keys) <= MAX_SERVER_SETTINGS, (
+            f"the serve surface has grown to {len(keys)} settings "
+            f"(was {MAX_SERVER_SETTINGS}): {RULE}. Keys: {sorted(keys)}"
+        )
+
     def test_rig_keys(self) -> None:
         keys = rig_document_keys()
         assert len(keys) <= MAX_RIG_KEYS, (
@@ -246,20 +267,28 @@ class TestTheSurfaceIsRatcheted:
         )
 
     def test_the_adr_quotes_the_same_counts(self) -> None:
-        """The counts in the ADR's table are the measured ones, not remembered numbers."""
+        """Each count is stated, measured, and stated *in its own row* of the ADR's table."""
         rows = keyed_rows("Context")
-        context = " ".join(" ".join(row) for row in rows.values())
-        for label, measured in (
-            ("config-key", len(config_setting_keys())),
-            ("rig-key", len(rig_document_keys())),
-            ("command", len(cli_commands())),
-            ("flag", len(cli_flags())),
-            ("environment-variable", len(env_vars())),
-            ("web control", ui_controls()),
+
+        def row_for(fragment: str) -> list[str]:
+            for label, row in rows.items():
+                if fragment in label:
+                    return row
+            raise AssertionError(f"the ADR's surface table has no row matching {fragment!r}")
+
+        for fragment, measured in (
+            ("config-file keys", len(config_setting_keys())),
+            ("server settings", len(server_setting_keys())),
+            ("rig-document keys", len(rig_document_keys())),
+            ("minirew subcommands", len(cli_commands())),
+            ("long CLI flags", len(cli_flags())),
+            ("environment variables", len(env_vars())),
+            ("web console", ui_controls()),
         ):
-            assert f"**{measured}**" in context, (
-                f"the ADR's surface table does not state the measured {label} count "
-                f"({measured}); move the table and the ratchet together, never one alone"
+            row = row_for(fragment)
+            assert row[1] == f"**{measured}**", (
+                f"the ADR's {fragment!r} row quotes {row[1]!r} but the code measures "
+                f"{measured}; move the table and the ratchet together, never one alone"
             )
 
 
@@ -455,6 +484,7 @@ class TestTheAdrIsWiredIn:
         # ... and quote the same budget, so the two pages cannot disagree about the surface.
         for phrase in (
             f"{len(config_setting_keys())} config keys",
+            f"{len(server_setting_keys())} serve settings",
             f"{len(rig_document_keys())} rig keys",
             f"{len(cli_commands())} commands",
             f"{len(cli_flags())} flags",
