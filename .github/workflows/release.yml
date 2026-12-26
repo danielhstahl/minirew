@@ -1,0 +1,144 @@
+name: Release
+
+# Tagged-release flow (``mini-me4.6``): a ``v*`` tag builds the sdist and the wheel and
+# publishes a GitHub Release carrying them.  Pushing a tag is the whole procedure -
+# `docs/ci.md` §5 is the runbook, `scripts/ci/release_check.py` is the gate.
+#
+# Like the other two workflows, this file holds no logic: every `run:` step is one call into
+# scripts/ci, so `bash scripts/ci/release_check.sh` / `release_build.sh` (or
+# `make release-check` / `make release-build`) reproduces it exactly - locally and under act.
+# The *policy* is data too: `scripts/ci/release_mode.sh` decides what kind of run this is and
+# what it may publish, and the `if:` lines below only read what that step decided.
+#
+# What a tag does:
+#
+#   v1.2.0          release     GitHub Release (published)   PyPI, but only in a repository that
+#                                                            set the variable PYPI_PUBLISH=true
+#   v1.2.0-rc1      pre-release GitHub Release (prerelease)  never PyPI
+#   v1.2.0-dryrun   dry run     nothing                      nothing - build and verify only
+#   dispatch        dry run     nothing                      nothing (`dry_run` input, default)
+#
+# So a dry-run tag exercises the entire pipeline - gate, build, artefact verification - and
+# publishes nothing, which is how a release gets rehearsed before the tag that counts.
+# Publishing to PyPI additionally sits behind a repository *environment* (`pypi`), so a repo
+# with no such environment, or with required reviewers on it, cannot publish by accident.
+
+on:
+  push:
+    # Every v-prefixed tag: final, -rc1 and -dryrun alike.  release_mode.sh tells them apart;
+    # a tag that is not `v<version>` fails the gate rather than shipping something unnamed.
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Rehearse: build and verify (untick for no work at all - a dispatch has no tag to publish)"
+        type: boolean
+        default: true
+
+# Read-only by default; the release job raises it to `contents: write` to create the release.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  # Never cancel a release halfway: a published tag is a fact, and a half-published one is worse.
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  release:
+    name: Gate, build and publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub Release and upload the artefacts to it
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      version: ${{ steps.mode.outputs.version }}
+      publish_pypi: ${{ steps.mode.outputs.publish_pypi }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The gate compares this commit with the last tag, so the clone has to have the tags.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Explicit action for the package/venv manager: no ad-hoc pip/apt bootstrapping, and
+      # uv.lock is the cache key. `uv build` is what makes the sdist and the wheel.
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      # The policy step: mode, tag, version and the publish flags, as step outputs. Fed by the
+      # ref (GITHUB_REF), the dispatch input and the PYPI_PUBLISH repository variable - nothing
+      # else - so the decision is one command away on a laptop too.
+      - name: Decide what kind of run this is
+        id: mode
+        run: bash scripts/ci/release_mode.sh
+        env:
+          DISPATCH_DRY_RUN: ${{ inputs.dry_run }}
+          PYPI_PUBLISH: ${{ vars.PYPI_PUBLISH }}
+      # The gate: a version bump and a changelog entry in the commits since the last tag, one
+      # source for the version, and a tag that names it. `--gate-ref` keeps a non-release ref
+      # (a dry-run dispatch, or act/local running this workflow on a branch) a clean no-op.
+      - name: Release gate (version bump + changelog entry since the last tag)
+        run: bash scripts/ci/release_check.sh --gate-ref
+      # The sdist and the wheel, then proof that both carry the declared version, then the
+      # release body (this version's changelog section plus the artefact checksums).
+      - name: Build the sdist and the wheel
+        run: bash scripts/ci/release_build.sh --gate-ref
+      # The artefacts as a workflow artifact too, so a dry run has something to show and the
+      # PyPI job below does not have to rebuild them.
+      - name: Upload the release artefacts
+        if: steps.mode.outputs.ref_is_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          # The directory, not a glob: that keeps the `dist/` prefix inside the artefact, which
+          # is the path the PyPI job below (and its `packages_dir`) expects.
+          path: dist
+          if-no-files-found: error
+      # A real GitHub Release, with the artefacts attached and the changelog section as its
+      # body. Skipped on a dry run - which is the point of the dry-run tag.
+      - name: Publish the GitHub Release
+        if: steps.mode.outputs.publish_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.mode.outputs.tag }}
+          name: ${{ steps.mode.outputs.tag }}
+          prerelease: ${{ steps.mode.outputs.prerelease }}
+          body_path: release-notes.md
+          files: dist/*
+          fail_on_unmatched_files: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Deliberately a second job: the artefacts a release ships are built and checked once, and
+  # publishing is a separate, separately-permissioned step that can be re-run (or blocked by a
+  # required reviewer on the `pypi` environment) without rebuilding anything.
+  pypi:
+    name: Publish to PyPI
+    needs: release
+    # Only a final tag reaches PyPI, and only if this repository opted in with PYPI_PUBLISH.
+    # A dry-run tag, an -rc tag, a dispatch and a branch all leave this false: nothing is
+    # uploaded, and the artifacts are still in the release job's log to prove it ran.
+    if: needs.release.outputs.publish_pypi == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: .
+      - name: Publish the sdist and the wheel
+        uses: pypa/gh-action-pypi-publish@v1.12.4
+        with:
+          packages_dir: dist
+          user: __token__
+          password: ${{ secrets.PYPI_API_TOKEN }}

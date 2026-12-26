@@ -30,6 +30,12 @@ ENTRY_POINT = REPO / "scripts/ci/test.sh"
 WORKFLOW = REPO / ".github/workflows/ci.yml"
 BENCH_WORKFLOW = REPO / ".github/workflows/benchmark.yml"
 WORKFLOWS = sorted((REPO / ".github").glob("workflows/*.yml"))
+# The two workflows that gate a commit.  `.github/workflows/release.yml` is deliberately not
+# in this list: a release is triggered by a tag, not by a commit, and demanding a
+# `pull_request` trigger of the thing that publishes releases would be nonsense. Its own
+# contract - tag triggers, explicit actions, and what it may and may not publish - is pinned
+# in tests/test_release_flow.py.
+COMMIT_WORKFLOWS = [WORKFLOW, BENCH_WORKFLOW]
 
 # The floor the ticket set in stone.  Lowering it needs a `coverage-floor-justify:` comment
 # in the same file - that is the whole point of this module, so the value is asserted here
@@ -202,9 +208,9 @@ def test_guard_notices_the_floor_default_disappearing(tmp_path: Path) -> None:
 
 
 def test_workflow_triggers_on_push_and_pull_request() -> None:
-    """Both workflows - coverage and benchmarks - run on every commit."""
+    """Both commit workflows - coverage and benchmarks - run on every commit."""
     assert WORKFLOWS, "no workflows at all"
-    for path in WORKFLOWS:
+    for path in COMMIT_WORKFLOWS:
         triggers = _workflow(path).get("on") or _workflow(path).get(
             True
         )  # YAML 1.1 reads `on` as True
@@ -213,6 +219,10 @@ def test_workflow_triggers_on_push_and_pull_request() -> None:
         assert triggers["push"], (
             f"{path.name}: a bare `push:` with no branches filter still works, but keep it explicit"
         )
+    # A workflow that triggers on nothing is dead weight, whatever it is for (release.yml is
+    # triggered by a tag: see tests/test_release_flow.py for its triggers).
+    for path in WORKFLOWS:
+        assert _workflow(path).get("on") or _workflow(path).get(True), f"{path.name}: no triggers"
 
 
 def test_workflow_uses_explicit_pinned_actions_for_checkout_and_python() -> None:

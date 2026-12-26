@@ -476,7 +476,7 @@ lifting it is the last section of ADR 0004.
 | `rigs/ht52.toml` | the reference rig (measurement-side only: devices, geometry, sweeps) |
 | `scripts/hw_smoke.py` | hardware smoke test for the UMIK-2 + Flex HT path (thin wrapper) |
 | `src/minirew/hardware_smoke.py` | the smoke checks themselves, so they are unit-tested |
-| `scripts/ci/`, `scripts/benchmark/` | CI entry points (lint, coverage + its floor guard, benchmarks + its gate) |
+| `scripts/ci/`, `scripts/benchmark/` | CI entry points (lint, coverage + its floor guard, benchmarks + its gate, the release gate `release_check.sh` / `release_mode.sh` / `release_build.sh`) |
 | `scripts/deploy/install.sh` | the Linux service install, idempotently: user, directories, config, token file, udev rules, units (`--dry-run`, `--dest`, `--no-apply`) |
 | `scripts/ci/run_all.sh` | runs both workflows after a commit through act-mcp (`act`/local fallbacks) |
 | `scripts/dev/` | the post-commit hook source + its installer (`make hooks`), the fixture manifest tool and its fetcher, the Flex HT XML spike (`minidsp_spike.py`), its address-map generator (`minidsp_addrmap.py`) and the xml CLI snapshot recorder (`minidsp_snapshots.py`) |
@@ -484,7 +484,8 @@ lifting it is the last section of ADR 0004.
 | `tests/golden/` | this repo's own expected output - a write plan and the preset it generates - byte-compared by the tests, and deliberately outside `tests/fixtures/` so the manifest keeps claiming only upstream data |
 | `tests/validation/` | the optimiser validation corpus (`mini-lu3.7`): five seeded synthetic rooms, the measurement path, the quality floors (improvement, prediction honesty, runtime), the end-to-end preset check and the closed-loop acceptance runs (`mini-lu3.8`) - the same corpus the `optimiser_validation_corpus` benchmark case fits (§ [tests/validation/README.md](tests/validation/README.md)) |
 | `docs/quickstart.md` | the runbook: a fresh Linux box with a UMIK-2 and a Flex HT to a verified preset - one numbered path, replayed by `make quickstart-check` |
-| `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only |
+| `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only, and (§5) the release procedure - version, changelog, tag, publish |
+| `docs/CHANGELOG.md` | one section per release (`## [X.Y.Z] - date`, with Added/Fixed/Breaking), written by the release commit and published as the GitHub Release body |
 | `docs/api.md` | the control API contract: settings and their precedence, bearer auth, the error envelope and its codes, the session lifecycle, the SSE event stream, profiles, devices and plans |
 | `docs/deployment.md` | the box as a service: systemd unit, dedicated user in `audio`, `EnvironmentFile` + token policy, udev rules for the UMIK-2 and the Flex HT, LAN access (bearer header, TLS proxy, tunnel, firewall), the USB sample-rate/latency gotchas, the OCI image |
 | `deploy/` | the shipped deployment artefacts: `systemd/minirew.service`, `systemd/minirew.env.example`, `systemd/minidspd.service`, `udev/99-minirew-audio.rules`, `udev/99-minirew-minidsp.rules`, `container/Containerfile` (§ [docs/deployment.md](docs/deployment.md)) |
@@ -585,9 +586,9 @@ including the 12 ms headroom and MSO's 11.78 ms sub-to-sub delay
 
 Because there is an MCP action runner configured (`.pi/mcp.json` -> `act-mcp`), the coverage
 and benchmark workflows are meant to run after **every** commit, not only on the hosted
-runners: `make ci` runs both locally (`scripts/ci/run_all.sh`, per-job pass/fail, logs and
-`summary.json` under the gitignored `.ci/`), and `make hooks` installs a post-commit hook
-that runs it for you. Runner precedence is act-mcp (CLI, then the MCP endpoint) -> `act` ->
+runners: `make ci` runs every workflow locally (`scripts/ci/run_all.sh`, per-job pass/fail,
+logs and `summary.json` under the gitignored `.ci/`), and `make hooks` installs a post-commit
+hook that runs it for you. Runner precedence is act-mcp (CLI, then the MCP endpoint) -> `act` ->
 plain local steps, and each fallback is announced rather than silent. **[docs/ci.md](docs/ci.md)
 cover the details** - what act needs (docker, an image, `--dryrun`, why the udev/USB-labelled
 jobs are skipped), how to run one workflow only (`--workflow benchmark`), and the exit codes.
@@ -605,6 +606,21 @@ Tools are configured in `pyproject.toml` and nowhere else: ruff (lint **and**
 `ruff format` - there is no black), mypy (`mypy src` must be clean; deliberately not
 `--strict`, with `scipy`/`sounddevice` stub gaps ignored) and pytest/coverage
 (markers, `asyncio` mode, coverage source).
+
+**Releases** are the same trick applied to shipping ([docs/ci.md §5](docs/ci.md#5-releases-versioning-the-changelog-and-the-tag)).
+`[project] version` in `pyproject.toml` is the only place a version is written down -
+`minirew version` and `minirew.__version__` read it back through `importlib.metadata`, so
+there is one line to bump and no second copy to forget. `docs/CHANGELOG.md` carries one
+`## [X.Y.Z] - date` section per release with `Added`/`Fixed`/`Breaking`, and
+`scripts/ci/release_check.sh` fails the build unless the commits since the last tag contain
+both that bump and that entry (`ci.yml` runs its always-true subset on every commit, so a
+broken changelog is caught before the release commit). Pushing `v1.2.0` then runs
+`.github/workflows/release.yml`: the gate, `uv build` for the sdist and wheel, proof that both
+artefacts carry the declared version, and a GitHub Release with them attached and this
+version's changelog section as its body. `v1.2.0-rc1` is a pre-release, `v1.2.0-dryrun`
+rehearses the whole pipeline and publishes nothing, and PyPI is reached only by a final tag in a
+repository that set `PYPI_PUBLISH=true` and has a `pypi` environment. Locally: `make
+release-check`, `make release-mode`, `make release-build`, `make release-notes`.
 
 `.github/workflows/` runs those entry points on **every commit** (`push` to any
 branch, plus `pull_request` and `workflow_dispatch`), and contains no logic of its own -

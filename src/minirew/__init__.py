@@ -27,6 +27,8 @@ Module map (see ``docs/architecture.md``):
 
 from __future__ import annotations
 
+import importlib.metadata as metadata
+
 from .audio_io import (
     Capture,
     DeviceInfo,
@@ -73,7 +75,26 @@ from .spl import SPLCalibration as SPLCalibrationAlias  # noqa: F401  (re-export
 from .spl import SPLMeter, SPLReading, measure_spl, solve_gain_trims
 from .transfer import TransferFunction, ir_to_transfer, read_response_txt, smooth_fractional_octave
 
-__version__ = "0.1.0"
+
+def _resolve_version() -> str:
+    """The installed version, read back from the package metadata.
+
+    ``[project] version`` in ``pyproject.toml`` is the one place a version is written down
+    (``mini-me4.6``): the build backend stamps it into the wheel metadata, and
+    :func:`importlib.metadata.version` reads it back here.  So ``minirew.__version__``,
+    ``minirew version``, the control API's ``/health`` and a plan's ``tool`` block all report
+    the version that was actually installed rather than a second copy that can rot.  A source
+    tree that was never installed has no metadata to read and reports ``0.0.0+unknown`` - an
+    honest unknown beats a version that might be a lie.  ``scripts/ci/release_check.py``
+    fails the build if a literal ``__version__ = "..."`` comes back.
+    """
+    try:
+        return metadata.version("minirew")
+    except metadata.PackageNotFoundError:
+        return "0.0.0+unknown"
+
+
+__version__ = _resolve_version()
 
 __all__ = [
     "AppConfig",

@@ -1,6 +1,7 @@
 """The after-commit action runner: act-mcp first, per-job verdicts, honest fallbacks.
 
-``mini-me4.4`` wires ``.github/workflows/{ci,benchmark}.yml`` to run after every commit through
+``mini-me4.4`` wires ``.github/workflows/*.yml`` - the coverage and benchmark workflows, and
+since ``mini-me4.6`` the release one too - to run after every commit through
 the act-mcp action runner.  The logic lives in ``scripts/ci/run_workflows.py`` (this repo's
 rule: scripts hold the logic, the entry point and the workflow stay thin), so it can be tested
 - which is exactly what this module does, against temp workspaces and a fake act-mcp server
@@ -146,9 +147,11 @@ def test_the_repository_itself_passes_the_precondition() -> None:
 # ---------------------------------------------------------------------------------------
 
 
-def test_discovers_both_workflows_of_the_repository() -> None:
+def test_discovers_every_workflow_of_the_repository() -> None:
     jobs = rw.load_jobs(rw.discover_workflows(REPO))
-    assert {j.workflow for j in jobs} == {"benchmark.yml", "ci.yml"}
+    # ci + benchmark gate a commit; release (mini-me4.6) gates a tag, and `make ci` still plans
+    # it - its steps notice they are off a v* tag and report a clean no-op.
+    assert {j.workflow for j in jobs} == {"benchmark.yml", "ci.yml", "release.yml"}
     # The coverage job matrices over Python; every row is a job as far as a runner is concerned.
     coverage = [j for j in jobs if j.job_id == "test"]
     assert len(coverage) >= 2
@@ -714,8 +717,8 @@ def test_run_all_sh_is_a_thin_wrapper_around_the_runner() -> None:
     assert RUN_ALL.stat().st_mode & 0o111, "scripts/ci/run_all.sh must be executable"
 
 
-def test_run_all_sh_reports_both_workflows_of_this_repository(tmp_path: Path) -> None:
-    """`--list` on the real repo: the coverage job and the benchmark job, both named."""
+def test_run_all_sh_reports_every_workflow_of_this_repository(tmp_path: Path) -> None:
+    """`--list` on the real repo: the coverage, benchmark and release jobs, all named."""
     proc = subprocess.run(
         ["bash", str(RUN_ALL), "--list"],
         cwd=REPO,
@@ -726,6 +729,7 @@ def test_run_all_sh_reports_both_workflows_of_this_repository(tmp_path: Path) ->
     assert proc.returncode == 0, proc.stderr
     assert "ci.yml" in proc.stdout and "benchmark.yml" in proc.stdout
     assert "Tests and coverage" in proc.stdout and "Benchmark" in proc.stdout
+    assert "release.yml" in proc.stdout and "Gate, build and publish" in proc.stdout
 
 
 def test_ci_workflow_keeps_the_runner_wiring_visible() -> None:

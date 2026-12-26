@@ -57,6 +57,15 @@ jobs:
       # instead of a hook that quietly stopped working.
       - name: act-mcp wiring (--list, runs nothing)
         run: bash scripts/ci/run_all.sh --list
+      # The release contract, on every commit (mini-me4.6): the declared version parses, it has
+      # exactly one source (importlib.metadata reads pyproject.toml, so a literal
+      # `__version__ = "…"` is a bug), and docs/CHANGELOG.md is well-formed and carries the
+      # section for the version being prepared. The rest of the gate - bumped past the last
+      # tag, changelog entry in these commits, the tag naming the version - runs from
+      # .github/workflows/release.yml on a v* tag, because those are only true of a release
+      # commit; running them here would make every ordinary commit red.
+      - name: Release check (version, its one source, and the changelog)
+        run: bash scripts/ci/release_check.sh --consistency
 
   test:
     name: Tests and coverage

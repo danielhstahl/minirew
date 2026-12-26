@@ -24,7 +24,8 @@ UV ?= uv
 .DEFAULT_GOAL := help
 .PHONY: help install sync lint lint-fix format type test quick cov floor bench bench-update \
         smoke ci hooks fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots \
-        optimize-check report-goldens web-check headless-check deploy-check quickstart-check clean help-ci
+        optimize-check report-goldens web-check headless-check deploy-check quickstart-check \
+        release-check release-mode release-build release-notes clean help-ci
 
 help: ## show these targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -70,7 +71,7 @@ smoke: ## hardware smoke self-test against the fake backend
 	$(PYTHON) scripts/hw_smoke.py --self-test --json >smoke-report.json
 	@echo "wrote smoke-report.json"
 
-ci: ## run BOTH workflows (coverage + benchmarks) locally, via act-mcp -> act -> local
+ci: ## run every workflow (coverage, benchmarks, release) locally: act-mcp -> act -> local
 	bash scripts/ci/run_all.sh
 
 hooks: ## install the post-commit hook that runs `make ci` after every commit
@@ -109,12 +110,24 @@ deploy-check: ## the Linux service: staged install, EnvironmentFile -> live serv
 quickstart-check: ## replay docs/quickstart.md end to end with no hardware (mini-e39.1)
 	bash scripts/ci/quickstart_check.sh
 
+release-check: ## the release gate: version bump + changelog entry since the last tag (mini-me4.6)
+	bash scripts/ci/release_check.sh
+
+release-mode: ## what kind of release this ref is, and what it would publish (writes nothing)
+	bash scripts/ci/release_mode.sh
+
+release-build: ## build the sdist + wheel and prove they carry the declared version
+	bash scripts/ci/release_build.sh
+
+release-notes: ## the changelog section for the version pyproject.toml declares
+	$(PYTHON) scripts/ci/release_check.py notes
+
 report-goldens: ## re-record the plan/report goldens under tests/golden/report/ (read the diff!)
 	$(PYTHON) scripts/dev/report_goldens.py
 
 clean: ## remove caches, coverage output and run directories
 	rm -rf .pytest_cache .ruff_cache .coverage coverage.xml coverage.cobertura.xml \
-		smoke-report.json smoke.json runs dist build src/*.egg-info
+		smoke-report.json smoke.json runs dist build src/*.egg-info release-notes.md
 	find . -name '__pycache__' -type d -prune -exec rm -rf {} +
 
 help-ci: ## show which CI job runs which target
@@ -132,5 +145,9 @@ help-ci: ## show which CI job runs which target
 	@echo "(remote)  -> make headless-check (scripts/ci/headless_check.sh: minirew --remote end to end, mini-pep.6)"
 	@echo "(deploy)  -> make deploy-check    (scripts/ci/deploy_check.sh: the systemd/udev/container artifacts, mini-pep.5)"
 	@echo "(docs)    -> make quickstart-check (scripts/ci/quickstart_check.sh: docs/quickstart.md replayed, mini-e39.1)"
+	@echo "(release) -> make release-check (scripts/ci/release_check.sh: version bump + changelog entry since the last tag)"
+	@echo "(release) -> make release-mode  (scripts/ci/release_mode.sh: what this ref may publish - .github/workflows/release.yml)"
+	@echo "(release) -> make release-build  (scripts/ci/release_build.sh: the sdist and wheel that carry the version)"
+	@echo "(release) -> make release-notes  (the changelog section this version ships)"
 	@echo "ci        -> make ci            (scripts/ci/run_all.sh: ci.yml + benchmark.yml, through act-mcp)"
 	@echo "hooks     -> make hooks         (post-commit hook that runs make ci; docs/ci.md)"

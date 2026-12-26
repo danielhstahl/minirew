@@ -1,18 +1,21 @@
 # CI on your machine: running the workflows after every commit
 
-Every commit on this repository runs two GitHub Actions workflows:
+Every commit on this repository runs two GitHub Actions workflows, and every `v*` tag runs a
+third:
 
 | workflow | file | what it gates |
 | --- | --- | --- |
-| CI | `.github/workflows/ci.yml` | **lint + types**, **tests with the coverage floor** (85 %) + the simulated-rig smoke run + the optimiser, web-console and headless-CLI checks, and the **deployment artifacts** (systemd unit, udev rules, installer, container - `make deploy-check`) |
+| CI | `.github/workflows/ci.yml` | **lint + types**, **tests with the coverage floor** (85 %) + the simulated-rig smoke run + the optimiser, web-console and headless-CLI checks, the **deployment artifacts** (systemd unit, udev rules, installer, container - `make deploy-check`), and the **release contract** (`make release-check --consistency`: the version, its one source, this changelog) |
 | Benchmark | `.github/workflows/benchmark.yml` | the DSP hot paths against the committed `benchmarks/baseline.json` (20 % gate) |
+| Release | `.github/workflows/release.yml` | the release gate, then the **sdist + wheel** and the **GitHub Release** that carries them - on a `v*` tag only (§ [5](#5-releases-versioning-the-changelog-and-the-tag)) |
 
-Both trigger on `push` (every branch), `pull_request` and `workflow_dispatch`, so "after
-every commit" is what the hosted runner does.  This document is about doing the same thing
-**locally**, before you push, through the act-mcp action runner.
+The first two trigger on `push` (every branch), `pull_request` and `workflow_dispatch`, so
+"after every commit" is what the hosted runner does.  This document is about doing the same
+thing **locally**, before you push, through the act-mcp action runner - and about §5, how a
+version actually gets shipped.
 
 ```bash
-bash scripts/ci/run_all.sh          # both workflows, best available runner  (== `make ci`)
+bash scripts/ci/run_all.sh          # every workflow, best available runner  (== `make ci`)
 bash scripts/ci/run_all.sh --list   # what would run, and where - runs nothing
 bash scripts/dev/install-hooks.sh   # git runs run_all.sh after every commit  (== `make hooks`)
 ```
@@ -21,23 +24,28 @@ bash scripts/dev/install-hooks.sh   # git runs run_all.sh after every commit  (=
 
 ## 1. `scripts/ci/run_all.sh`
 
-One command, both workflows, per-job verdicts.  It holds no CI logic of its own - the same
+One command, every workflow in `.github/workflows`, per-job verdicts.  It holds no CI logic
+of its own - the same
 rule the workflow files follow: workflows and entry points stay thin, `scripts/ci/*.sh` and
 `scripts/ci/run_workflows.py` do the work and are unit-tested (`tests/test_run_all.py`).
 
 ```
 run_all: workspace /home/you/src/minirew
 run_all: runner act-mcp (mcp http://host.docker.internal:59054/mcp)
-run_all: 5 job(s) from 2 workflow(s); logs -> .ci/logs
+run_all: 8 job(s) from 3 workflow(s); logs -> .ci/logs
 
 WORKFLOW       JOB                                       STATUS  SECONDS  DETAIL                  LOG
 -------------  ----------------------------------------  ------  -------  ----------------------  -------------------------
 benchmark.yml  Benchmark                                 PASS    1.9      all runnable steps...   .ci/logs/benchmark__...
 ci.yml         Lint and types                            PASS    3.2      pass                    .ci/logs/ci__lint.log
 ci.yml         Tests and coverage (python-version=3.11)  PASS    14.3     pass                    .ci/logs/ci__test...
+release.yml    Gate, build and publish                   PASS    0.3      all runnable steps...   .ci/logs/release__...
 ...
-run_all: OK - 2 workflow(s), 3 pass, 0 fail, 2 skipped
+run_all: OK - 3 workflow(s), 6 pass, 0 fail, 2 skipped
 ```
+
+The release job runs here too and publishes nothing: off a `v*` tag every step of it reports a
+clean no-op (§ [5](#5-releases-versioning-the-changelog-and-the-tag)).
 
 | flag | what it does |
 | --- | --- |
@@ -165,6 +173,9 @@ git config mact.require-mcp true    # never fall back to the local runner
 * **secrets are not there.**  `secrets.CODECOV_TOKEN` is unset, so the Codecov step is
   skipped (the `if:` on it is evaluated locally: no token, no step).  The `coverage.xml`
   artifact is the record either way, and it lands in `.ci/artifacts/ci/`.
+* **the release workflow is a no-op here**, and says so: its steps ask `release_mode.sh` what
+  kind of run this is, find a branch instead of a `v*` tag, and exit 0. Point `RELEASE_REF` at a
+  tag to rehearse one (§ [5](#5-releases-versioning-the-changelog-and-the-tag)).
 * **nothing is cached across runs** unless you pass `--reuse` via `ACT_EXTRA_ARGS`.
 
 ### Running one workflow, or one job, only
@@ -225,7 +236,132 @@ The same `--workflow` idea reaches act itself: `act push --workflow
 
 ---
 
-## 4. Troubleshooting
+## 5. Releases: versioning, the changelog and the tag
+
+So the loop ships *versions* instead of a moving `main`.  Three files and one tag do the whole
+job, and each part is a command you can run before you trust it:
+
+| piece | file | local half |
+| --- | --- | --- |
+| the version (one source) | `pyproject.toml` `[project] version` | `make release-mode` |
+| the release entry | `docs/CHANGELOG.md` | `make release-check` / `make release-notes` |
+| the gate | `scripts/ci/release_check.py` behind `scripts/ci/release_check.sh`, `scripts/ci/release_mode.sh` and `scripts/ci/release_build.sh` | `make release-build` |
+| the publish | `.github/workflows/release.yml` | *(only a real runner can publish)* |
+
+### The version has one source
+
+`[project] version` in `pyproject.toml` is the only place a version is written down.
+`minirew.__version__` reads it back through `importlib.metadata`, so `minirew version`, the
+control API's `/health`, a plan's `tool` block and the wheel's `METADATA` all report the same
+number, and there is exactly one line to change per release.  A literal `__version__ = "…"`
+somewhere under `src/` is a second source, so `release_check.py` fails the build when it finds
+one (it also notes, without failing, when `uv.lock` still records the old number - `uv sync
+--frozen` installs the new one either way; `uv lock` re-records it).
+
+A source tree that was never installed has no metadata to read and reports `0.0.0+unknown`.
+Every CI job installs the project, so no job ever sees that.
+
+### The changelog is the release's own sentence about itself
+
+[`docs/CHANGELOG.md`](CHANGELOG.md) keeps one `## [X.Y.Z] - YYYY-MM-DD` section per release,
+each with at least one of `### Added` / `### Fixed` / `### Breaking` (the other Keep a
+Changelog headings - `Changed`, `Deprecated`, `Removed`, `Security` - are allowed, unknown ones
+are refused).  Unreleased work accumulates under `## [Unreleased]`; the release commit turns
+that heading into the version's own and stamps the date.  A release section is also the
+GitHub Release body, which is why its heading is `##` and not `#`.
+
+### The gate: `scripts/ci/release_check.sh`
+
+```bash
+make release-check                       # preflight the release this tree would cut
+bash scripts/ci/release_check.sh --json  # the same verdict, machine-readable
+bash scripts/ci/release_check.sh --consistency   # the always-true subset (what ci.yml runs)
+RELEASE_REF=refs/tags/v1.2.0 make release-check  # judge the tag before pushing it
+```
+
+It fails (exit 1) when any of these is true, and says which:
+
+* `pyproject.toml` declares no version, or not a `X.Y.Z` one;
+* a version literal is hard-coded under `src/`;
+* `docs/CHANGELOG.md` is missing, has no section for the version, that section has none of
+  Added/Fixed/Breaking, no bullets, no date, or a subsection the format does not know;
+* **the version is not ahead of the last tag** - the bump; or
+* **`docs/CHANGELOG.md` was not touched in the commits since the last tag** - the entry;
+* the tag being pushed does not name the version, or that version is already tagged elsewhere.
+
+The two bolded rules are the release-state rules, and they are the reason `ci.yml` runs
+`--consistency` (everything except those two) on every commit rather than the whole gate: an
+ordinary commit between two releases is *supposed* to be at the last released version.
+
+### Cutting a release
+
+```bash
+git switch -c release/v1.2.0
+# 1. docs/CHANGELOG.md: move [Unreleased] to `## [1.2.0] - 2026-01-31`, keep ≥1 of
+#    Added/Fixed/Breaking, and leave the bullets that describe what a user notices.
+# 2. pyproject.toml: version = "1.2.0"
+uv lock                              # optional: re-record the version in uv.lock (a note, not a gate)
+bash scripts/ci/release_check.sh     # must print PASS before anything is tagged
+git commit -am "release: v1.2.0"
+git push -u origin HEAD              # open the PR; CI's release step is the consistency subset
+# ...merge, then, from the merge commit:
+git switch master && git pull
+git tag v1.2.0
+git push origin v1.2.0               # this is the release: the workflow does the rest
+```
+
+Rules worth knowing, because they are what the gate encodes:
+
+* **the tag is `v` + the version in `pyproject.toml`.** `v1.2` and `v1.2.0.1` are refused;
+  the tag is checked against the file, not the other way round.
+* **tag the merge commit on the default branch**, not your local branch tip, so the artefacts
+  and the tree the tag names are the ones CI tested.
+* **a version is never re-used.** If `v1.2.0` is tagged, the next release is `1.2.1` or `1.3.0`
+  (`scripts/ci/release_check.py` refuses a tag that points elsewhere).  Half-published tags
+  cannot be re-tried in place; `git tag -d v1.2.0 && git push origin :v1.2.0` and the delete of
+  the GitHub Release are manual, deliberately.
+* **`-rc1` is a pre-release**: GitHub pre-release, published, never PyPI.
+* **`-dryrun` rehearses and publishes nothing** (next subsection).
+
+### Rehearsing: the dry-run tag
+
+```bash
+git tag v1.2.0-dryrun && git push origin v1.2.0-dryrun   # the whole pipeline, publishing nothing
+git tag -d v1.2.0-dryrun                                 # delete it once you have read the log
+```
+
+A `-dryrun` tag runs the same workflow, the same gate and the same build, uploads the same
+artefacts, and stops there: no GitHub Release, no PyPI.  The two release-state rules are
+reported as notes instead of failures, because a rehearsal is often cut from the very commit
+the real tag will later point at.  `workflow_dispatch` with its `dry_run` input (default `true`)
+is the same rehearsal without a tag - and a dispatch can only rehearse, because there is no tag
+to publish, so unticking it leaves the workflow with nothing to do.  PyPI additionally requires
+the repository variable `PYPI_PUBLISH=true` *and* a `pypi` environment, so a repository that has
+set neither cannot publish by accident.
+
+To run the release workflow locally before any of this (no docker needed - `uses:` steps are
+reported as skipped and the `run:` steps all execute):
+
+```bash
+RELEASE_REF=refs/tags/v1.2.0-dryrun bash scripts/ci/run_all.sh --workflow release --runner local
+```
+
+### What the workflow publishes
+
+| tag | mode | GitHub Release | PyPI |
+| --- | --- | --- | --- |
+| `v1.2.0` | `release` | published, with `dist/*` attached and the changelog section as the body | only if `vars.PYPI_PUBLISH` is `true` and the `pypi` environment exists |
+| `v1.2.0-rc1` | `prerelease` | published as a pre-release | never |
+| `v1.2.0-dryrun` | `dry-run` | nothing | nothing |
+| a branch / dispatch | `none` / dry-run | nothing | nothing |
+
+`scripts/ci/release_mode.sh` is what decides, from the ref, the `dry_run` dispatch input and
+`PYPI_PUBLISH` - and only those.  Its step outputs are what the `if:` lines read, so the
+policy is one command away on a laptop (`make release-mode`) instead of buried in expressions.
+
+---
+
+## 6. Troubleshooting
 
 | symptom | what it is |
 | --- | --- |
