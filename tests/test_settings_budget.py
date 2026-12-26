@@ -55,7 +55,7 @@ UI_INDEX = REPO / "src" / "minirew" / "server" / "static" / "index.html"
 #: The ratchet: what the surface is today, measured by the functions below. Raising one needs the
 #: sentence Decision 3 asks for (what it costs, what it replaces or defaults, which step of the
 #: scope sentence needs it) written into the ADR in the same commit.
-MAX_CONFIG_KEYS = 78
+MAX_CONFIG_KEYS = 83
 MAX_SERVER_SETTINGS = 9
 MAX_RIG_KEYS = 29
 MAX_CLI_COMMANDS = 24
@@ -302,6 +302,7 @@ SPL_TARGET_DEFAULT = float(Speaker.model_fields["spl_target_db"].default)
 def expected_defaults() -> dict[str, list[str]]:
     """`{defaults-table row: [strings its row must contain]}`, every one derived from the code."""
     sat, sub, full = (DEFAULT_SWEEPS[k] for k in ("satellite", "sub", "full"))
+    head = CFG.headroom
     audio, mic, target, opt, bass, log, api = (
         CFG.audio,
         CFG.mic,
@@ -368,6 +369,12 @@ def expected_defaults() -> dict[str, list[str]]:
             f"{abs(bass.gain_db):.1f} dB",
             f"+{bass.lfe_offset_db:.1f} dB",
             "lfe_through_bm_gain = true",
+        ],
+        "signal-path budget": [
+            f"mode `{head.mode}`",
+            f"margin **{head.margin_db:.1f} dB**",
+            f"sums `{head.correlation}`",
+            f"source **{head.reference_dbfs:g} dBFS**",
         ],
         "IR window": [
             f"{RIG_DEFAULTS['ir_length_s']:g} s length",

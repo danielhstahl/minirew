@@ -138,6 +138,7 @@ than half-reading it.
 | `sub_consolidation` | the `minirew-multisub/1` document, when a pair was consolidated: per-sub relative gain/delay, the head-room rule that was used, the merged fit, the search cost |
 | `channels[]` | one per output: `output`, `class`, `group`, `gain_db`, `delay_ms`, `delay_samples`, `peq[]`, `crossover`, `target`, `metrics`, `spl`, `measurements[]` (per-seat file hashes), `warnings`, `notes`, `curves` |
 | `write_plan` | the exact `minirew xml write` mapping this plan produced, so a preset can be re-derived from the document alone |
+| `headroom` | the `minirew-headroom/1` budget: every output's worst-case level at the DAC input, the margin on it, and what would buy the configured margin back ([`docs/optimizer.md`](optimizer.md#headroom)) |
 | `totals` | channels, filters, total cut and boost, worst post-EQ RMS - always re-derived from the channels, never trusted from a file |
 | `warnings`, `notes` | every caveat the engines raised, de-duplicated, in the order they were noticed |
 
@@ -201,6 +202,19 @@ inputs hash, target fingerprint), the one-line verdict, per-channel sections (fi
 metrics, SPL, delay, crossover, measurements behind them), the multi-sub block, then "Using
 these files". The HTML inlines its CSS and its SVGs - no script, no external image - because
 the file gets emailed and printed, not served.
+
+The `headroom` block is `headroom.budget_from_plan_document(...)`, built from the plan document
+this function just assembled - the trims, the PEQ lists, the crossover pairs and the bass-management
+gain exactly as `write_plan` will carry them, under the config's `[headroom]` policy - so the
+plan's worst-case levels and the writer's are the same arithmetic on the same numbers, never a
+report's guess at what the writer will think. It is a block and not only a warning because "warn,
+do not refuse" makes a level gate a policy: the document carries the budget, so a plan published
+under a strict policy is distinguishable from one that was waved through. Its warnings also go
+into the plan's own `warnings` list, because `minirew optimize` prints that list and does not
+always reach the writer that would otherwise have said it out loud. `report.md` prints the table
+under `## Signal-path head-room`, and `report --check` does not require the
+block (§6): a plan whose policy is `off`, or one written before `mini-lu3.10`, publishes no budget
+and is not the less verifiable for it.
 
 Given `--template`, `flex-ht-settings.xml` is produced from `plan.write_plan` through
 `config_write.write_plan`, which is where the device's own rules bite: ten PEQ slots per

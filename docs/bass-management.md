@@ -240,13 +240,20 @@ normal; the summing error the check refuses is the same signal arriving down two
 ## 6. Levels on the bus
 
 `N` satellites' bass, each at -10 dB, arrive on one bus.  `PlanChecks` publishes both
-bounds so the headroom budget (owned by `mini-lu3.10`) has a number to start from:
+bounds so the signal-path head-room budget has a number to start from:
 
 * coherent (everything in phase): `20·log10(N) + gain` — **+3.98 dB** for five feeds at -10;
 * incoherent (uncorrelated): `10·log10(N) + gain` — **-3.01 dB** for the same five.
 
 Relative to one full-range channel, i.e. what the sub's trim and compressor have to survive
 that the satellite path does not.
+
+`mini-lu3.10` spends those two numbers:
+[`minidsp/headroom.py`](../src/minirew/minidsp/headroom.py) adds the bass bus, the LFE, each
+output's own leg, its PEQ cascade and its trim, and answers "how much level is left at the DAC
+input, and what buys more back?" against exactly this pair of bounds.
+[`docs/optimizer.md § signal-path head-room`](optimizer.md#headroom) is the worked example, on
+this rig.
 
 ---
 

@@ -70,7 +70,7 @@ from __future__ import annotations
 import json
 import tomllib
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -95,6 +95,11 @@ from .config_io import (
     parse,
     samples_to_ms,
 )
+from .headroom import (
+    HeadroomPolicy,
+    HeadroomReport,
+    budget_from_plan_on_template,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, keeps pydantic out of this package
     from ..config import AppConfig, OptimizerLimits
@@ -109,6 +114,8 @@ __all__ = [
     "Change",
     "ChannelPlan",
     "CrossoverPlan",
+    "HeadroomPolicy",
+    "HeadroomReport",
     "PeqPlan",
     "Resolution",
     "WriteLimits",
@@ -771,6 +778,11 @@ class WriteLimits:
     headroom_db: float = 18.0
     #: What to do with an 11th filter: refuse (default), or keep the strongest and warn.
     keep_strongest_on_overflow: bool = False
+    #: The signal-path budget (``mini-lu3.10``): the margin to 0 dBFS a plan has to leave,
+    #: and what happens when it does not.  ``headroom_db`` above is a *sum-of-boosts* budget
+    #: - a proxy; this one is the whole gain structure, bass management, sub merges and trim
+    #: included (``minidsp/headroom.py``).
+    headroom: HeadroomPolicy = field(default_factory=HeadroomPolicy)
 
     @classmethod
     def from_config(cls, config: AppConfig | OptimizerLimits) -> WriteLimits:
@@ -785,6 +797,7 @@ class WriteLimits:
             peq_gain_db=(float(optimizer.min_gain_db), float(optimizer.max_gain_db)),
             peq_q=(float(optimizer.min_q), float(optimizer.max_q)),
             headroom_db=float(optimizer.max_total_gain_db),
+            headroom=HeadroomPolicy.from_config(config),
         )
 
 
@@ -948,6 +961,21 @@ def headroom_problems(channels: Iterable[ChannelPlan], limits: WriteLimits) -> t
     return tuple(problems)
 
 
+def signal_path_budget(
+    config: DeviceConfig, plan: WritePlan, limits: WriteLimits | None = None
+) -> HeadroomReport:
+    """Predict what every output of the written file will see (``mini-lu3.10``).
+
+    The plan's trims, PEQ, bass-management gains and crossover pair, on top of whatever the
+    template already holds on the outputs the plan does not name - because a preset is a
+    whole signal path, not just the half a plan touched.  ``HeadroomPolicy.mode`` decides
+    what the answer costs: ``warn`` puts it in the report, ``refuse`` makes it a problem and
+    :func:`apply_plan` raises :class:`~minirew.errors.HeadroomExceededError`.
+    """
+    limits = limits or WriteLimits()
+    return budget_from_plan_on_template(plan, config, policy=limits.headroom)
+
+
 @dataclass(frozen=True, slots=True)
 class Resolution:
     """What :func:`resolve_plan` worked out about a plan before writing anything."""
@@ -957,6 +985,8 @@ class Resolution:
     warnings: tuple[str, ...] = ()
     #: Everything that makes the plan unwritable - refuse, do not guess.
     problems: tuple[str, ...] = ()
+    #: The predicted signal-path budget (``mini-lu3.10``), published whether or not it complains.
+    headroom: HeadroomReport | None = None
 
     @property
     def ok(self) -> bool:
@@ -969,10 +999,17 @@ def resolve_plan(
     """Clamp, warn and refuse: the plan as the writer would actually apply it."""
     limits = limits or WriteLimits()
     channels, warnings, problems = _resolve(config, plan, limits)
+    budget = signal_path_budget(config, replace(plan, channels=tuple(channels)), limits)
+    # The writer answers for the outputs the plan touched, not for every hot corner of the
+    # preset it was handed - the whole budget is published in the report either way.
+    touched = tuple(channel.output for channel in channels)
     return Resolution(
         channels=tuple(channels),
-        warnings=tuple(warnings),
-        problems=tuple(problems) + headroom_problems(channels, limits),
+        warnings=tuple(warnings) + budget.warnings(only=touched),
+        problems=tuple(problems)
+        + headroom_problems(channels, limits)
+        + budget.problems(only=touched),
+        headroom=budget,
     )
 
 
@@ -1022,6 +1059,9 @@ class WriteReport:
     data: bytes = b""
     #: Where it went, when :func:`write_plan` wrote it.
     path: Path | None = None
+    #: The predicted signal-path budget (``mini-lu3.10``): what the file it just wrote does
+    #: to the level on every output, and what would buy the margin back.
+    headroom: HeadroomReport | None = None
 
     @property
     def bytes_written(self) -> int:
@@ -1042,6 +1082,8 @@ class WriteReport:
         if self.warnings:
             lines.append(f"  {len(self.warnings)} warning(s):")
             lines.extend(f"  - {warning}" for warning in self.warnings)
+        if self.headroom is not None and self.headroom.channels:
+            lines.extend(f"  {line}" for line in self.headroom.summary().splitlines())
         lines.append(
             f"wrote {self.bytes_written} bytes to {self.path}"
             if self.path is not None
@@ -1058,6 +1100,7 @@ class WriteReport:
             "changed": [change.to_mapping() for change in self.changes],
             "stamps": list(self.stamps),
             "warnings": list(self.warnings),
+            "headroom": None if self.headroom is None else self.headroom.to_mapping(),
         }
 
 
@@ -1305,6 +1348,24 @@ def apply_plan(
             budget_db=limits.headroom_db,
             problems=headroom_problems(channels, limits),
         )
+    budget = signal_path_budget(config, replace(plan, channels=tuple(channels)), limits)
+    touched = tuple(channel.output for channel in channels)
+    warnings.extend(budget.warnings(only=touched))
+    if budget.problems(only=touched):
+        worst = budget.worst
+        raise HeadroomExceededError(
+            f"{plan.source}: refused, the plan leaves less than"
+            f" {limits.headroom.refuse_margin_db:.1f} dB of margin to"
+            f" {limits.headroom.clip_dbfs:+g} dBFS on at least one output"
+            + (
+                ""
+                if worst is None
+                else f" (tightest: output {worst.output} at {worst.worst_case_dbfs:+.2f} dBFS)"
+            ),
+            summed_boost_db=None if worst is None else worst.boost_db,
+            budget_db=limits.headroom.margin_db,
+            problems=budget.problems(only=touched),
+        )
     changes: list[Change] = []
     for channel in channels:
         changes.extend(_apply_channel(config, channel, warnings))
@@ -1324,6 +1385,7 @@ def apply_plan(
         warnings=tuple(warnings),
         stamps=tuple(stamps),
         data=config.serialize(),
+        headroom=budget,
     )
 
 

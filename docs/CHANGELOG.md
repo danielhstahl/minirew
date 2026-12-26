@@ -27,7 +27,25 @@ tag.
 
 ## [Unreleased]
 
-Nothing unreleased: everything below `0.1.0` was released there.
+### Added
+
+* **Signal-path head-room (`mini-lu3.10`).** `minidsp/headroom.py` budgets what a plan does to the
+  digital level on every output of a Flex HT preset - source level through bass management, the sub
+  merges, the PEQ cascade and the output trim - against a clip guard and a configured margin. Every
+  output publishes both summing models (uncorrelated and in phase, the two bounds
+  `docs/bass-management.md` §6 has always printed) because 7 dB between them is too much to guess,
+  plus the per-knob adjustments that would buy the margin back, in the order the operator would
+  really make them (PEQ boosts, the LFE's +10 dB, one bass-bus leg, the trim last) and with what
+  each one costs. `minirew xml write` runs it before writing and **warns** by default - a level over
+  budget is often the room's gain structure, not the plan's fault, and the reference rig's own preset
+  is over 0 dBFS worst-case on two outputs - with `--refuse-on-headroom` / `[headroom].mode =
+  "refuse"` and `[headroom].refuse_margin_db` as the opt-in gate; `WriteReport.headroom` is the whole
+  budget and `minirew optimize` publishes it in `plan.json` as a `minirew-headroom/1` block, which
+  the markdown report prints as a table. Worked example (the vendored rig, whose `−9.30`/`−5.09`
+  MSO trims become `+0.70`/`+4.90` device gains once the LFE is paid its `+10 dB`) in
+  [docs/optimizer.md § signal-path head-room](optimizer.md#headroom). Five new settings in one new
+  `[headroom]` section, with ADR 0003 Decision 3 amended; ADR 0002 carries the refusal-policy
+  amendment next to its head-room decision.
 
 ## [0.1.0] - 2026-12-26
 

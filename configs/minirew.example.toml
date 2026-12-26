@@ -226,6 +226,36 @@ lfe_through_bm_gain = true
 # crossover_hz_by_output = { 4 = 90.0 }
 
 # --------------------------------------------------------------------------
+# [headroom] the signal-path budget: what a plan leaves between itself and 0 dBFS.
+# Read by `minirew.minidsp.headroom` (mini-lu3.10, docs/optimizer.md). Every output of a file
+# `minirew xml write` writes is predicted through bass management, the sub merges, the PEQ
+# cascade and the output trim, and a plan that leaves an output under `margin_db` of margin
+# is a warning - or, in `refuse` mode below `refuse_margin_db`, a refusal that names the
+# adjustment which would fix it (a smaller boost, or the dB to trim the output by).
+#
+# The clip point (0 dBFS), the level a seat is calibrated to (-22 dBFS digital cinema's
+# reference is at the seat, not at the input), the device's 0.1 dB step and its -40 dB trim
+# floor are properties of the box and the convention, so they are not keys here.  Neither are
+# what the bass-management stage costs nor what the LFE is owed: those are decided once, in
+# [bass_management] below, and the budget reads them from there.
+# --------------------------------------------------------------------------
+[headroom]
+# off = publish the budget and say nothing; warn = also warn below margin_db;
+# refuse = also refuse a plan below refuse_margin_db.
+mode = "warn"
+# How much margin a plan is asked to leave, dB.  The one number in this arithmetic that the
+# recorded rig did not itself record, so it is asked for rather than assumed.
+margin_db = 6.0
+# In refuse mode, the margin below which the plan is refused outright.  0 dBFS means
+# "refuse what would actually clip, warn about what is merely tight".
+refuse_margin_db = 0.0
+# How the feeds reaching a sub output are summed: `uncorrelated` (a real multichannel mix,
+# five bass feeds at 90 degrees apart: -3.0 dB) or `in_phase` (the bound: +4.0 dB).
+correlation = "uncorrelated"
+# Worst-case level one source channel is assumed to present, dBFS. 0 = flat out.
+reference_dbfs = 0.0
+
+# --------------------------------------------------------------------------
 # [logging] level and format of the stderr log (minirew never logs to stdout, so
 # `--json` output stays parseable).
 # --------------------------------------------------------------------------

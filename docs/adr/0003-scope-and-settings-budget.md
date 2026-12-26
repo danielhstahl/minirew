@@ -46,7 +46,7 @@ commit the user-facing surface is:
 
 | surface | count | measured by |
 | --- | --- | --- |
-| config-file keys (`AppConfig`, leaf keys incl. the per-speaker fields) | **78** | `tests/test_settings_budget.py` |
+| config-file keys (`AppConfig`, leaf keys incl. the per-speaker fields) | **83** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6`, `mini-pep.4` and `mini-lu3.10` amendments under Decision 3) |
 | server settings (`ServerSettings`, the `serve` surface; the retained `config`/`config_path` and the global `--backend` are not counted) | **9** | same |
 | rig-document keys (`Rig`'s own fields; `[[positions]]`/`[[channels]]` count once each) | **29** | same |
 | `minirew` subcommands | **24** | same (`build_parser()`) |
@@ -307,6 +307,48 @@ settings; `--root` keeps its old meaning and gains `<data>/runs` only when it wa
 `POST /api/optimize`'s new `template_preset` field *replaces* a template somebody had to copy
 onto the server's disk by hand.
 
+### Amendment (`mini-lu3.10`) - five settings for the arithmetic the user kept doing by hand
+
+The user's notes re-derived the same sum over and over: satellites 10 dB down for bass
+management, the LFE mixed 10 dB low, MSO's sub trims of -9.30/-5.09 *plus* that +10 dB, PEQ
+cuts buying head-room and boosts spending it, the device's own output gain on top. Every one of
+those numbers is already in `tests/fixtures/expected.json`; what was missing was the addition,
+and a plan with no addition behind it is a preset whose level nobody predicted.
+
+Decision 1's sentence ends at *write the Flex HT preset*, and ADR 0002's whole argument is that
+the writer refuses rather than guesses. A writer that cannot say what a plan does to the level on
+each output is guessing about the one thing a clip is: so the budget joins that step, and these
+are the five settings it needs.
+
+| setting | why no lower surface could carry it |
+| --- | --- |
+| `headroom.mode` | the ticket is "warn/refuse below margin", and which of the two a given operator wants is a policy, not a derivation: the vendored rig's own preset *warns* (its rear sub is +6.9 dBFS at full scale, which is what a 5.2 gain structure does when every channel is flat out) and must still be writable |
+| `headroom.margin_db` | the configured margin the ticket asks a plan to restore. No recorded rig number for it - `expected.json` records trims, corners and delays, and stops short of "how much room do you want" - so it is asked for, defaulted to 6 dB (the reserve a digital chain likes, and the same order as the 12 ms delay reserve already in Decision 4) |
+| `headroom.refuse_margin_db` | a refusal needs a second, stricter number than a warning or every warning is a refusal; defaulting it to 0 dBFS means "refuse what would actually clip", which is the only refusal this project is willing to make on the operator's behalf |
+| `headroom.correlation` | the honest answer to "will it clip" is two answers: five bass feeds in phase is +4.0 dB, the same five uncorrelated is -3.0 dB (`docs/bass-management.md` §6 publishes both). Which one a room should be graded against is a room question, and the only other choice - publishing one number and letting the reader guess which - is how a tool gets distrusted |
+| `headroom.reference_dbfs` | what one input channel can present. 0 dBFS is the worst case the ticket names; an operator with a hot pre-amp needs to say so, and deriving it from anything measured is impossible because no measurement in a session goes through the Flex HT's input |
+
+**What it costs.** `src/minirew/minidsp/headroom.py` (the budget engine, the three readers -
+plan, `plan.json`, preset - and the adjustment list), its wiring in
+`config_write.signal_path_budget` and `WriteReport.headroom`, the `headroom` block of
+`plan.json`, three flags on `xml write`, `tests/test_minidsp_headroom.py`, and
+[docs/optimizer.md](../optimizer.md)'s worked example.
+
+**What it defaults or replaces.** It *defaults* two numbers that already exist rather than
+giving them a second home: what the bass-management stage costs and what the LFE is owed are read
+from `[bass_management] gain_db`/`lfe_offset_db`/`lfe_through_bm_gain`, because a budget that
+carried its own copy of the LFE rule could disagree with the crossover plan that spends it. The
+clip point (0 dBFS), the reference level a seat is calibrated to (-20 dBFS), the device's 0.1 dB
+step and its trim floor are constants in the module, not keys: they are properties of the box and
+of one convention, not opinions. No rig keys, no serve settings, no UI controls, and no new
+command - the budget is a block in an artefact that already exists and three flags on a command
+that does.
+
+**What it makes unnecessary.** The hand arithmetic. `docs/optimizer.md` now carries the worked
+example once, the calculator reproduces it in `tests/test_minidsp_headroom.py`, and every place
+that used to say "remember that the sub trim owes the LFE +10 dB" can point at a number in
+`plan.json` instead.
+
 ## Decision 4 — the shipped defaults, and where each one comes from
 
 These are the defaults a fresh `minirew` ships with, i.e. what `AppConfig()` /
@@ -337,6 +379,7 @@ four rows where our default deliberately differs are in Decision 5's table, not 
 | crossover | **100 Hz, Linkwitz-Riley 4th order (LR4)**, per-channel overrides available | `[bass_management] crossover_hz`, `family`, `order` | the calibrated preset's `LRLPF_4`/`LRHPF_4` pair at 100 Hz on every satellite and both subs |
 | centre corner | **80 Hz** | `bass_management.center_hz` | see Decision 5 (the calibrated preset moved C to 100 Hz too) |
 | bass-management gain | **−10.0 dB** on managed outputs, LFE offset **+10.0 dB**, `lfe_through_bm_gain = true` | `[bass_management]` | the rig's own arithmetic: `BM_DGain = -10` per managed output, so the LFE's −10 dB cancels and the sub trim owes nothing extra |
+| signal-path budget | mode `warn`, margin **6.0 dB**, sums `uncorrelated`, source **0 dBFS** | `[headroom]` | the rig's own gain structure, budgeted: five bass feeds at −10 dB, an LFE mixed 10 dB low and MSO's sub trims are all in `expected.json`; the margin is the one number in that arithmetic nobody recorded, so it is asked for rather than assumed (see `docs/optimizer.md`) |
 | IR window | 0.4 s length, 2 ms pre-roll, 20 dB arrival threshold | rig keys | the deconvolution contract in `docs/delay-alignment.md` |
 | QC thresholds | `min_snr_db = 20.0` | rig | below that a curve is a floor, not a response |
 | runs / artefacts | `runs_root = "runs"`, `plan.json` + report + REW text + XML | `runs_root` | a run directory is the audit trail; `report --check` re-imports the REW text so an artefact cannot lie |

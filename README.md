@@ -83,6 +83,7 @@ fails if it drifts from the code.  Sections:
 | `[target]` | target curve source (`flat`, `harman`, inline `points`, or a `file`) plus shelf/tilt shaping - see [Target curves](#target-curves) |
 | `[optimizer]` | biquad limits: frequency, gain, Q, filters per output, target tolerance, the cut-only policy and the 18 dB head-room budget |
 | `[bass_management]` | crossover corners per class and per channel (100 Hz satellites / 80 Hz centre), LR/BW and order, the -10 dB bass-management gain and the LFE +10 dB policy - see [Bass management](#bass-management) |
+| `[headroom]` | the signal-path level budget (`mini-lu3.10`): warn or refuse, the margin in dB, which summing model decides, and the program level the same budget is also scored at |
 | `[logging]` | log level, `text` or `json` format, optional log file |
 | `[api]` | `minirew serve`: bind, port, bearer token, run root, SSE event buffer - see [docs/api.md](docs/api.md) |
 
@@ -103,7 +104,7 @@ carry it (better default → rig key → config key → flag → API field → U
 
 [`docs/adr/0003-scope-and-settings-budget.md`](docs/adr/0003-scope-and-settings-budget.md) is the
 full decision: the one-sentence scope, the non-goals table, the settings rule with its current
-budget (**78 config keys, 9 serve settings, 29 rig keys, 24 commands,
+budget (**83 config keys, 9 serve settings, 29 rig keys, 24 commands,
 256 flags, 12 environment variables, 43 web-console controls**), **the defaults table** with
 where each number comes from in the recorded
 reference rig, the four places our default deliberately differs from that rig, and the power-user
@@ -495,6 +496,7 @@ lifting it is the last section of ADR 0004.
 | `docs/bass-management.md` | the bass-management contract: where each corner comes from, the LR4 complementary-sum maths, the bass bus and its mixer cells, the LFE against the BM gain, the bus level bounds, and what each check verdict costs |
 | `docs/optimizer.md` | the optimizer index: which engine decides what, and the short form of the multi-sub objective, bounds, runtime and head-room rule (with the `#multi-sub` anchor) |
 | `docs/optimizer-multisub.md` | the dual-sub consolidation contract (MSO-lite): what "behaves as one sub" is scored as, the three objective terms and their weights, the +/-20 ms / +/-12 dB bounds and what the search costs, the head-room rule the joint PEQ fits under, and the recorded rig's 11.78 ms / 4.21 dB reproduced from a fixture |
+| `docs/optimizer.md § signal-path head-room` | what a plan does to the *level* on every output: the two summing models, the ladder of adjustments that buys margin back, and the worked example on the vendored rig (the `#headroom` anchor) |
 | `docs/optimizer-report.md` | what a plan is: `plan.json` block by block, the four artefacts and the REW text, how a stamped plan is byte-reproducible, what the goldens pin and with what tolerance, and the `report --check` contract CI runs |
 | `docs/optimizer-peq.md` | the PEQ-fitter contract: the response model (the device's own), the objective and its weights, the limits and the null rule, the search and its fallbacks, and the headroom accounting |
 | `docs/parity.md` | the REW/MSO parity matrix - every capability graded `implemented` / `partial` / `deliberately not` / `open`, each row linked to its ticket - and the migration guide keyed to the reference repo's own folders, including re-creating its calibrated preset from scratch |

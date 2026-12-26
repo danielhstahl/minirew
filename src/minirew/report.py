@@ -74,6 +74,7 @@ from .delay import MeasuredIR, extract_delays
 from .errors import MinirewError, PlanningError
 from .merge import merge_measurements
 from .minidsp.config_write import WriteLimits, WritePlan, write_plan
+from .minidsp.headroom import HeadroomPolicy, budget_from_plan_document
 from .minidsp.inspection import ValidationLimits, validate_file
 from .optimizer import ChannelInput, PeqFilter, consolidate_subs, fit_plan
 from .parsers.importers import RewExport, import_rew_dir
@@ -499,6 +500,10 @@ class OptimizerPlan:
     limits: dict[str, Any] = field(default_factory=dict)
     #: ``{policy, corners, gain_db, checks}`` - the crossover decision, see ``docs/bass-management.md``.
     bass_management: dict[str, Any] = field(default_factory=dict)
+    #: The ``minirew-headroom/1`` block: the predicted worst-case level on every output of
+    #: the preset this plan writes, its margin to 0 dBFS and the adjustments that would buy
+    #: the configured margin back (``mini-lu3.10``, ``minidsp/headroom.py``).
+    headroom: dict[str, Any] = field(default_factory=dict)
     #: The ``minirew-multisub/1`` document when a sub pair was consolidated (else ``None``).
     multisub: dict[str, Any] | None = None
     channels: tuple[PlanChannel, ...] = ()
@@ -580,6 +585,7 @@ class OptimizerPlan:
                 "target": dict(self.target),
                 "limits": dict(self.limits),
                 "bass_management": dict(self.bass_management),
+                "headroom": dict(self.headroom),
                 "sub_consolidation": self.multisub,
                 "channels": [entry.to_mapping() for entry in self.channels],
                 "write_plan": dict(self.write_plan),
@@ -606,6 +612,7 @@ class OptimizerPlan:
             target=dict(data.get("target") or {}),
             limits=dict(data.get("limits") or {}),
             bass_management=dict(data.get("bass_management") or {}),
+            headroom=dict(data.get("headroom") or {}),
             multisub=None
             if data.get("sub_consolidation") is None
             else dict(data["sub_consolidation"]),
@@ -967,6 +974,7 @@ def plan_from_session(
     multisub_document = None
     if consolidation is not None:
         multisub_document = without_wall_clock(consolidation.to_json_dict())
+    headroom = _headroom_view(entries, bm_plan, config)
     totals = {
         "channels": len(entries),
         "filters": sum(entry.n_filters for entry in entries),
@@ -980,6 +988,7 @@ def plan_from_session(
         warnings.extend(delay_plan.warnings)
     warnings.extend(bm_plan.warnings)
     warnings.extend(multisub_notes)
+    warnings.extend(_budget_warnings(headroom))
     if consolidation is not None:
         # A consolidation note is an object (which bound was hit and what it cost), not a
         # sentence; the plan publishes the sentence, so the plan's reader does not have to
@@ -1001,6 +1010,7 @@ def plan_from_session(
         },
         multisub=multisub_document,
         channels=tuple(entries),
+        headroom=headroom,
         write_plan=WritePlan.from_mapping(
             _write_mapping(entries), source="optimizer plan"
         ).to_mapping(),
@@ -1189,6 +1199,42 @@ def _write_mapping(entries: Sequence[PlanChannel]) -> dict[str, Any]:
     reading the same numbers, not two translations of them.
     """
     return {"schema": 1, "channel": [entry.to_write_table() for entry in entries]}
+
+
+def _budget_warnings(headroom: Mapping[str, Any]) -> tuple[str, ...]:
+    """The plan-level form of the budget's caveats (``mini-lu3.10``).
+
+    A warning about the level a preset will present is a caveat about the plan as a whole, so
+    it goes in the plan's own ``warnings`` as well as in its ``headroom`` block: the console
+    prints that list, and ``minirew optimize`` without ``--template`` never reaches the writer
+    that would otherwise have said it out loud.
+    """
+    return tuple(str(w) for w in headroom.get("warnings", ()) or ())
+
+
+def _headroom_view(
+    entries: Sequence[PlanChannel], bm_plan: Any, config: AppConfig
+) -> dict[str, Any]:
+    """The ``headroom`` block: what the preset this plan writes will see on every output.
+
+    Built from the same numbers the preset will be written from - the plan's own document, not
+    a re-measurement - so the block cannot disagree with the file: the trims, the PEQ lists,
+    the crossover pairs and the bass-management gain are exactly ``write_plan``'s, and the sub
+    outputs are the ones bass management chose.  The policy is the config's ``[headroom]``
+    section, so the margin an operator asked for is the margin the plan is graded against
+    (``mini-lu3.10``, ``minidsp/headroom.py``).
+    """
+    document = {
+        "channels": [entry.to_mapping() for entry in entries],
+        "write_plan": _write_mapping(entries),
+        "bass_management": {
+            "sub_outputs": [int(number) for number in getattr(bm_plan, "sub_outputs", ()) or ()],
+            "gain_db": getattr(bm_plan, "bm_gain_db", None),
+        },
+    }
+    return budget_from_plan_document(
+        document, policy=HeadroomPolicy.from_config(config)
+    ).to_mapping()
 
 
 def _sub_balance(consolidation: Any) -> dict[str, float]:
@@ -1546,9 +1592,11 @@ def plan_from_rew_dir(
         "time_ms": round((timer() - started) * 1e3, 3),
         "fit_time_ms": round(fit_time_ms, 3),
     }
+    headroom = _headroom_view(entries, bm_plan, config)
     warnings = list(bm_plan.warnings) + multisub_notes + smoothing_notes
     if consolidation is not None:
         warnings.extend(str(getattr(note, "text", None) or note) for note in consolidation.notes)
+    warnings.extend(_budget_warnings(headroom))
     versions = sorted(
         {export.header.version for export in imported.exports if export.header.version}
     )
@@ -1584,6 +1632,7 @@ def plan_from_rew_dir(
         },
         multisub=multisub_document,
         channels=tuple(entries),
+        headroom=headroom,
         write_plan=WritePlan.from_mapping(
             _write_mapping(entries), source="optimizer plan"
         ).to_mapping(),
@@ -2097,6 +2146,13 @@ def render_markdown(
             "```",
             "",
         ]
+    if plan.headroom:
+        lines += [
+            "## Signal-path head-room",
+            "",
+            *_markdown_lines_for_headroom(plan.headroom),
+            "",
+        ]
     lines += [
         "## Using these files",
         "",
@@ -2109,6 +2165,69 @@ def render_markdown(
         "",
     ]
     return "\n".join(lines)
+
+
+def _markdown_lines_for_headroom(block: Mapping[str, Any]) -> list[str]:
+    """The head-room section: the table, then what would buy the margin back.
+
+    Both sums are in the table, because the argument this section exists to settle is always
+    "is the clipping number the correlated bound or the uncorrelated one?" - the answer is
+    both, and the row that is fine at reference level and hot at full scale is the ordinary
+    case on a bass-managed box (``minidsp/headroom.py``, ``docs/optimizer.md``).
+    """
+    policy = block.get("policy") or {}
+    lines = [
+        f"Worst-case digital level each output of the preset this plan writes would see, with "
+        f"its feeds summed **{policy.get('correlation', '?')}** at "
+        f"{policy.get('reference_dbfs', 0):+g} dBFS per source channel (the clip point is "
+        f"{policy.get('clip_dbfs', 0):+g} dBFS and the margin asked for is "
+        f"{policy.get('margin_db', 0):g} dB).",
+        "",
+        *_markdown_table(
+            (
+                "output",
+                "role",
+                "feeds",
+                "PEQ boost/cut dB",
+                "trim dB",
+                "worst dBFS",
+                "in phase dBFS",
+                "at reference dBFS",
+                "margin dB",
+                "risk",
+            ),
+            [
+                [
+                    str(item.get("channel") or item.get("output")),
+                    str(item.get("role", "")),
+                    str(len(item.get("feeds") or ())),
+                    f"{_signed(item.get('boost_db'))}/{_signed(item.get('cut_db'))}",
+                    _signed(item.get("trim_db"), 1),
+                    _signed(item.get("worst_case_dbfs")),
+                    _signed(item.get("in_phase_dbfs")),
+                    _signed(item.get("program_dbfs")),
+                    _signed(item.get("margin_db")),
+                    str(item.get("risk", "")),
+                ]
+                for item in block.get("channels") or ()
+            ],
+        ),
+        "",
+    ]
+    for note in block.get("notes") or ():
+        lines.append(f"* {note}")
+    adjustments = list(block.get("adjustments") or ())
+    if adjustments:
+        lines += ["", f"{len(adjustments)} adjustment(s) would restore the margin:", ""]
+        lines += [
+            f"- **{item.get('channel') or item.get('output')}** — `{item.get('element')}`,"
+            f" {item.get('delta_db')} dB: {item.get('why')}"
+            + (f" (_{item.get('cost')}_)" if item.get("cost") else "")
+            for item in adjustments
+        ]
+    else:
+        lines += ["", "Every output clears the margin as configured."]
+    return lines
 
 
 def _markdown_lines_for_multisub(document: Mapping[str, Any]) -> list[str]:

@@ -68,6 +68,38 @@ the thing the plan was computed to fix — silently, at high volume.
 the budget is one number in one file (`optimizer.max_total_gain_db`), it is printed in the message,
 and the `WriteLimits.from_config` mapping is the only place the two meet.
 
+### Amendment (`mini-lu3.10`) - the budget is the whole path, not the boost sum
+
+Decision 3 budgets one output's summed PEQ boost, which is the half a fitting stage is
+responsible for and no further: it cannot see that the bass of five satellites lands on a
+subwoofer that already carries a +4 dB bell and 4.9 dB of trim.
+
+The second half is now budgeted too, by
+[`minidsp/headroom.py`](../../src/minirew/minidsp/headroom.py): every output's worst-case
+digital level, fed from the source level through bass management, the sub merges, the PEQ
+cascade and the output trim, against `headroom.margin_db`. Two numbers, two consequences, and
+they are deliberately not the same gate:
+
+| the budget | what it is about | what the writer does |
+| --- | --- | --- |
+| Decision 3 (`optimizer.max_total_gain_db`) | what a plan's filters add, on their own | refuse, always |
+| this (`[headroom]`) | what the written preset will present at the DAC input, worst case | `warn` (the default) below `margin_db`, `refuse` below `refuse_margin_db` |
+
+*Alternative considered:* fold the two into one budget on the summed level. Rejected twice over.
+A boost sum is a property of the plan and always wrong when it is high; a predicted level is a
+property of the whole gain structure, and the reference rig's own preset - two subwoofers summing
+seven legs, each channel flat out - is over 0 dBFS on two outputs and is still the correct answer
+for a room listening to music. Refusing to write that preset would be a tool refusing to describe
+the world. So a warning names the level, both summing models and the adjustment to make, and a
+refusal is something the operator opts into per plan, per room.
+*Consequence:* `WriteReport` gained `headroom` (the whole budget, the same mapping `plan.json`
+publishes) and `WriteLimits` gained a `HeadroomPolicy` that arrives from the config's
+`[headroom]` section plus `[bass_management]`, so there is still exactly one place where a
+number enters a policy - `WriteLimits.from_config`. The 0.1 dB gain step and the −40 dB trim floor
+an adjustment may ask for are the writer's own, so an adjustment that says "trim 3.2 dB" is a
+trim `apply_plan` can actually perform.
+
+
 ## Decision 4 — the rendered bytes are read back before anything is written
 
 `write_plan` serialises, feeds the bytes through the strict reader (`loads`: address map, 690

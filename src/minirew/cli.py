@@ -79,6 +79,7 @@ from .kinds import cli_kinds, rig_for_kinds
 from .logging import ENV_LOG_FORMAT, ENV_LOG_LEVEL, ENV_LOG_LEVEL_ALT, get_logger, setup_logging
 from .merge import merge_measurements, merge_report
 from .minidsp.config_write import WriteLimits, write_plan
+from .minidsp.headroom import replace_policy
 from .minidsp.inspection import (
     DEFAULT_IGNORE,
     ValidationLimits,
@@ -1231,6 +1232,14 @@ def cmd_xml_write(args: argparse.Namespace) -> int:
     limits = WriteLimits.from_config(load_config(args.config))
     if args.truncate_peq:
         limits = replace(limits, keep_strongest_on_overflow=True)
+    policy = limits.headroom
+    overrides = {
+        "mode": getattr(args, "headroom_mode", None),
+        "margin_db": getattr(args, "headroom_margin", None),
+        "refuse_margin_db": getattr(args, "headroom_refuse_margin", None),
+    }
+    if any(value is not None for value in overrides.values()):
+        limits = replace(limits, headroom=replace_policy(policy, **overrides))
     report = write_plan(
         args.template,
         args.plan,
@@ -2893,6 +2902,25 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="a plan with more PEQ filters than an output has slots is normally refused;"
         " this keeps the strongest ones and warns about the rest",
+    )
+    w.add_argument(
+        "--headroom-mode",
+        choices=("off", "warn", "refuse"),
+        help="signal-path budget (mini-lu3.10): 'off' publishes it, 'warn' (the default)"
+        " warns about an output under the margin, 'refuse' refuses the plan outright",
+    )
+    w.add_argument(
+        "--headroom-margin",
+        metavar="DB",
+        type=float,
+        help="margin to 0 dBFS the plan has to leave (config: headroom.margin_db, default 6)",
+    )
+    w.add_argument(
+        "--headroom-refuse-margin",
+        metavar="DB",
+        type=float,
+        help="with --headroom-mode refuse, the margin below which the plan is refused"
+        " (config: headroom.refuse_margin_db, default 0)",
     )
     w.set_defaults(func=cmd_xml_write)
 

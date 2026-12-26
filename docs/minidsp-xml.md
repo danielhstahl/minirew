@@ -693,12 +693,21 @@ thing), and it collects **every** problem before writing anything.
 | crossover corner | above 0, below Nyquist (`biquads` refuses) | refuse |
 | crossover slot | `1` or `5` only (§2.2) | refuse |
 | crossover passband vs slot | `_1` is the low-pass, `_5` the high-pass in every preset (§10) | warn — the fixture evidence is a habit, not a rule |
+| predicted level at the DAC input, per output | `[headroom].margin_db` / `refuse_margin_db` | warn by default (the level, both summing models, the adjustment to make); refuse under `refuse_margin_db`, or with `--headroom-mode refuse` |
 
 Three choices worth stating for the next ticket:
 
 * **the plan is the interface, and the writer is the policy.** `resolve_plan` returns the clamped
   plan, the warnings and the problems; `validate_plan` is the same thing minus the clamps. An optimiser
   can loop on `validate_plan` before it ships a plan, and `minirew xml write --dry-run` is exactly it.
+* **the per-value bounds are one gate and the summed level is another, and they are not the same
+  refusal.** `max_total_gain_db` budgets what one output's filters add; `[headroom]` budgets what the
+  written preset will hand the DAC input, counted across bass management, the sub merges, the PEQ
+  cascade and the trim (`minidsp/headroom.py`). A plan over the first is always wrong. A plan over the
+  second is often the room's gain structure and not the plan's fault - the reference rig's own preset
+  is over 0 dBFS worst-case on two outputs and is still correct for music - so the second gate warns
+  with a number and an adjustment by default, and refuses only at a margin the operator named.
+  [docs/optimizer.md § signal-path head-room](optimizer.md#headroom) is the worked example.
 * **sub routing is the crossover pair, the `BM_DGain` and which slot is parked** — not the mixer
   cells. Every `BM_Mixer_*`/`Out_Mixer_*` word is `00000000` in every preset (§10), so a writer that
   filled them would be inventing an encoding; the golden plan routes the subs the way preset A does.

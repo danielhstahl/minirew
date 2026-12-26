@@ -777,6 +777,48 @@ class BassManagement(_Model):
         return value
 
 
+class HeadroomBudget(_Model):
+    """The margin a plan has to leave to 0 dBFS, and what happens when it does not.
+
+    This section is read by :mod:`minirew.minidsp.headroom` (``mini-lu3.10``) through
+    :meth:`~minirew.minidsp.headroom.HeadroomPolicy.from_config`, and it is what makes
+    ``minirew xml write`` say something about levels instead of writing a preset in silence:
+    every output of the written file is predicted - bass management, the sub merges, the PEQ
+    cascade, the output trim - and an output under ``margin_db`` of margin is a warning, or in
+    ``refuse`` mode a refusal that names the adjustment that would fix it.
+
+    Five keys, deliberately (ADR 0003's settings budget). The two other numbers this budget
+    needs - what the bass-management stage costs and what the LFE is owed - are already keys
+    of ``[bass_management]``, so they are read from there rather than given a second home
+    where they could disagree with the crossover plan that spends them. And the clip point
+    (0 dBFS), the level a seat is calibrated to (-20 dBFS, digital cinema's reference) and the
+    device's 0.1 dB gain step are facts about the box and the convention rather than opinions,
+    so they are constants in :mod:`minirew.minidsp.headroom`, not knobs.
+    """
+
+    #: ``off`` publishes the budget, ``warn`` warns below ``margin_db``, ``refuse`` refuses.
+    mode: Literal["off", "warn", "refuse"] = "warn"
+    #: How much margin a plan is asked to leave, dB: the configured margin of the ticket.
+    margin_db: float = Field(default=6.0, ge=0.0, le=40.0)
+    #: In ``refuse`` mode, the margin below which a plan is refused rather than written.
+    #: 0 dB means "refuse what would actually clip, warn about what is merely tight".
+    refuse_margin_db: float = Field(default=0.0, le=40.0)
+    #: How the feeds reaching a sub output are summed: ``uncorrelated`` (a real multichannel
+    #: mix, the default) or ``in_phase`` (the bound: five bass feeds in phase is +4 dB).
+    correlation: Literal["uncorrelated", "in_phase"] = "uncorrelated"
+    #: Worst-case level one source channel is assumed to present, dBFS. 0 = flat out.
+    reference_dbfs: float = Field(default=0.0, ge=-60.0, le=0.0)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> HeadroomBudget:
+        if self.refuse_margin_db > self.margin_db:
+            raise ValueError(
+                "headroom.refuse_margin_db must not be above headroom.margin_db (that"
+                " would turn every warning into a refusal)"
+            )
+        return self
+
+
 class LoggingConfig(_Model):
     """Log level/format, read by :func:`minirew.logging.setup_logging`.
 
@@ -862,6 +904,7 @@ class AppConfig(_Model):
     target: TargetCurve = Field(default_factory=TargetCurve)
     optimizer: OptimizerLimits = Field(default_factory=OptimizerLimits)
     bass_management: BassManagement = Field(default_factory=BassManagement)
+    headroom: HeadroomBudget = Field(default_factory=HeadroomBudget)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
     #: Set by the loader, never part of the file itself.

@@ -6,7 +6,7 @@
 | generated | 2026-12-25T10:00:00+00:00 |
 | tool | minirew 0.1.0 |
 | session | `/workspace/tests/golden/report/.work/fixture` — 6 measurements at 2 seat(s), backend `fake`, smoothing 1/6 |
-| inputs | 28 files, 6.2 MB, sha256 `fba40b6d7027caf7…` |
+| inputs | 28 files, 6.2 MB, sha256 `c0af6e006d59410e…` |
 | target | `config:harman` fingerprint `adb73cebd782e759…`, crossover 100 Hz |
 
 ## The plan
@@ -21,6 +21,8 @@
 
 **Warnings on the plan as a whole**
 
+- output 6 (SubFront): worst case +2.76 dBFS is -2.76 dB of margin, under the 6.0 dB budget [uncorrelated; in phase +6.23 dBFS; at reference -17.24 dBFS]; first fix: output 6 SubFront: BM_DGain_6, 6.0 dB - the LFE is mixed 10.0 dB low and this plan pays it 10.0 dB back before the summing node; not paying it is the single largest sub-head-room knob on a box like this
+- output 7 (SubBack): worst case +2.82 dBFS is -2.82 dB of margin, under the 6.0 dB budget [uncorrelated; in phase +6.29 dBFS; at reference -17.18 dBFS]; first fix: output 7 SubBack: BM_DGain_7, 6.0 dB - the LFE is mixed 10.0 dB low and this plan pays it 10.0 dB back before the summing node; not paying it is the single largest sub-head-room knob on a box like this
 - SubFront is the loudest measured sub, so it is the 0 dB / 0 ms reference; every other figure is relative to it
 - the sum wanted +0.07 dB of boost on SubBack, which is not free: it is stated as a cut on the others and a +0.07 dB trim on the merged pair
 - the next filter did not pay for itself (J 1.778 vs 1.701 dB²)
@@ -41,7 +43,7 @@
 * level: 72.86 dB measured against 75.0 dB, trim +2.0 dB, residual +0.14 dB
 * delay: 12.000 ms = 576 samples at 48000 Hz
 * crossover: LRHPF_4/LRLPF_4 at 100 Hz, bass management -10 dB
-* inputs: mlp (`l-mlp`, sha256 `83444e2d055a…`), seat-2 (`l-seat-2`, sha256 `13cfe2f1d647…`)
+* inputs: mlp (`l-mlp`, sha256 `92b6e493af99…`), seat-2 (`l-seat-2`, sha256 `cccdeebbf271…`)
 * note: channel is -18.0 dB off the target level: that is an output trim, not something PEQ can fix
 * note: null rule: 2 dip(s) deeper than 12 dB discounted to 0.1x
 * note: the next filter did not pay for itself (J 13.077 vs 13.075 dB²)
@@ -59,7 +61,7 @@
 * level: 76.21 dB measured against 78.0 dB, trim +2.0 dB, residual -0.21 dB
 * delay: 14.583 ms = 700 samples at 48000 Hz
 * crossover: LRHPF_4/LRLPF_4 at 100 Hz, bass management -10 dB
-* inputs: mlp (`subfront-mlp`, sha256 `de329d86afd3…`), seat-2 (`subfront-seat-2`, sha256 `55af2efc30bb…`)
+* inputs: mlp (`subfront-mlp`, sha256 `803e682505aa…`), seat-2 (`subfront-seat-2`, sha256 `e2046124c3e2…`)
 * note: trim carries the sub pair's balance as well as the level: -0.03 dB relative to the SPL solve, mean-preserved so the pair's level is unchanged
 * note: the joint PEQ of the merged pair (SubBack, SubFront) is written on both legs: filtering each leg is the same as filtering their sum
 * note: the next filter did not pay for itself (J 1.778 vs 1.701 dB²)
@@ -77,7 +79,7 @@
 * level: 76.09 dB measured against 78.0 dB, trim +2.0 dB, residual -0.09 dB
 * delay: 17.290 ms = 830 samples at 48000 Hz
 * crossover: LRHPF_4/LRLPF_4 at 100 Hz, bass management -10 dB
-* inputs: mlp (`subback-mlp`, sha256 `9c3b4482eee3…`), seat-2 (`subback-seat-2`, sha256 `5a73638e04ce…`)
+* inputs: mlp (`subback-mlp`, sha256 `ade719be57b0…`), seat-2 (`subback-seat-2`, sha256 `cccf1359f764…`)
 * note: trim carries the sub pair's balance as well as the level: +0.03 dB relative to the SPL solve, mean-preserved so the pair's level is unchanged
 * note: the joint PEQ of the merged pair (SubBack, SubFront) is written on both legs: filtering each leg is the same as filtering their sum
 * note: the next filter did not pay for itself (J 1.778 vs 1.701 dB²)
@@ -117,6 +119,28 @@ bass management: 1 managed + 2 subwoofer output(s), LR4 at 100 Hz, BM gain -10 d
   routing: declared as BM_Mixer_9_2, Out_Mixer_1_5, Out_Mixer_1_6 - mixer cells are preserved, not synthesised (docs/minidsp-xml.md §8), so pass --template to check a preset actually routes them
   checks:     OK
 ```
+
+## Signal-path head-room
+
+Worst-case digital level each output of the preset this plan writes would see, with its feeds summed **uncorrelated** at +0 dBFS per source channel (the clip point is +0 dBFS and the margin asked for is 6 dB).
+
+| output | role | feeds | PEQ boost/cut dB | trim dB | worst dBFS | in phase dBFS | at reference dBFS | margin dB | risk |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| L | satellite | 1 | +0.00/-13.59 | +2.0 | -8.00 | -8.00 | -28.00 | +8.00 | ok |
+| SubFront | sub | 3 | +0.00/-2.53 | +2.0 | +2.76 | +6.23 | -17.24 | -2.76 | clipping |
+| SubBack | sub | 3 | +0.00/-2.53 | +2.0 | +2.82 | +6.29 | -17.18 | -2.82 | clipping |
+
+* bass bus: 1 redirected feed(s) + the sub's own leg + an LFE paid +10.0 dB of its +10.0 dB offset land on output 6, 7
+* worst case is the uncorrelated sum at +0.0 dBFS per source channel; the other model is published with it, and a plan that clears one and not the other is a plan that works for music and not for a test tone
+* LFE is mixed 10.0 dB low; +10.0 dB of that is applied before the summing node (the bass-management stage pays it)
+* PEQ cuts buy nothing back in a worst case (a -6 dB bell is flat everywhere else): 3 output(s) sum -13.6 dB of cut and spend 0.0 dB of boost
+
+4 adjustment(s) would restore the margin:
+
+- **SubFront** — `BM_DGain_6`, 6.02 dB: the LFE is mixed 10.0 dB low and this plan pays it 10.0 dB back before the summing node; not paying it is the single largest sub-head-room knob on a box like this (_the LFE plays 10.0 dB low: MSO's alternative is to pay it in the trim instead, which costs the same head-room_)
+- **SubFront** — `DGain_6_0`, 2.8 dB: DGain_6_0 down by 2.8 dB (+2.0 to -0.8 dB) buys the rest (_2.8 dB less at the seat, and the SPL trim has to be re-run because every other channel kept its level_)
+- **SubBack** — `BM_DGain_7`, 6.02 dB: the LFE is mixed 10.0 dB low and this plan pays it 10.0 dB back before the summing node; not paying it is the single largest sub-head-room knob on a box like this (_the LFE plays 10.0 dB low: MSO's alternative is to pay it in the trim instead, which costs the same head-room_)
+- **SubBack** — `DGain_7_0`, 2.9 dB: DGain_7_0 down by 2.9 dB (+2.0 to -0.9 dB) buys the rest (_2.9 dB less at the seat, and the SPL trim has to be re-run because every other channel kept its level_)
 
 ## Using these files
 

@@ -9,7 +9,7 @@
     "run_id": "fixture",
     "root": "/workspace/tests/golden/report/.work",
     "dir": "/workspace/tests/golden/report/.work/fixture",
-    "created_at": "2026-12-25T12:16:36+00:00",
+    "created_at": "2026-12-26T07:38:55+00:00",
     "backend": "fake",
     "positions": [
       "mlp",
@@ -44,7 +44,7 @@
       },
       {
         "path": "l-mlp/meta.json",
-        "sha256": "8b2697b3da85bd0ae797106407d89f4278048d7dfcaceced61014ad03b477f04",
+        "sha256": "9c41284c0aa3550d4c77202b1ce8f27214e269a73bad65f377b86780a5d5b7a4",
         "bytes": 2175
       },
       {
@@ -64,17 +64,17 @@
       },
       {
         "path": "l-seat-2/meta.json",
-        "sha256": "6f8b83825dec5d286e1e3e9cbafc62b511fa9bba0058392b1d47374597d1db25",
+        "sha256": "b4373974972a10afd9b7cfdebee23c947b150d7bb05d9ca6d33bb111e2f57715",
         "bytes": 2192
       },
       {
         "path": "manifest.json",
-        "sha256": "c6d63480c0f6b5453c02f561df13b93cc197b351d50b8fa51afe9857ac4bc5bc",
+        "sha256": "661a2ee53c0e6a175e2177ec3e7833f75e9d00ec46acc278e57bd6900cf8c9d2",
         "bytes": 3226
       },
       {
         "path": "state.json",
-        "sha256": "6c3d8214c130ee2f9cdc83c423dd462fb35a573e777f7887e35cb8df4332ed13",
+        "sha256": "26c7b65d09d711a4828d413abb3c1d6d2e0f555e3776fb2c37e9fd21b26b8a79",
         "bytes": 2757
       },
       {
@@ -94,7 +94,7 @@
       },
       {
         "path": "subback-mlp/meta.json",
-        "sha256": "2a4abee11d31db17606ba9659b9548a3cf25f2b0f5e50618f6432bedbb83d58a",
+        "sha256": "70ed905143b5face25a0e93b7f4cf1c8982005a60e31138787b9e5f2e5905de1",
         "bytes": 2175
       },
       {
@@ -114,7 +114,7 @@
       },
       {
         "path": "subback-seat-2/meta.json",
-        "sha256": "1d2133bea72db723e2a55fbc30c2afe12a0cfa84383027e89658e88a4e4721f5",
+        "sha256": "7495b58a7dbc5b3c9ca7d82fc070ca1e26665fc74a6ac65ac776071adc964eea",
         "bytes": 2182
       },
       {
@@ -134,7 +134,7 @@
       },
       {
         "path": "subfront-mlp/meta.json",
-        "sha256": "2fad4b77d69dacdcb3fd68a25124ce477382d10053f24bb55d7cd591bd7f644a",
+        "sha256": "beaf42e11fe319aa26c0f63d889f4c49f6965d32656e180e01e49ba9b119381c",
         "bytes": 2176
       },
       {
@@ -154,7 +154,7 @@
       },
       {
         "path": "subfront-seat-2/meta.json",
-        "sha256": "9fc0f1ea2d0dcaea831cf114bb8538fbace4ab23ff35be42d0a578854d4f498f",
+        "sha256": "7980096cec56e0e7d14a10689bd5e3135f5bee5c27e2b31bc95dce7ea8c3b2ae",
         "bytes": 2187
       },
       {
@@ -164,11 +164,11 @@
       },
       {
         "path": "summary.json",
-        "sha256": "9fde9da1d4b6ad91904534b2c984e961ad7c252b1f79be6fc3672f7a653df61f",
+        "sha256": "eac7b74f7b5547fa3256e472bf6be7cd169225254436ccbd3bebb2a47602677e",
         "bytes": 18165
       }
     ],
-    "inputs_sha256": "fba40b6d7027caf75c59e5598b3cafabe7c233299245d158b908c90160cc4ba1",
+    "inputs_sha256": "c0af6e006d59410e6e72ff4bfb7e349d9b3f165148e9dc0e3f35069c91fb4d49",
     "input_bytes": 6229881
   },
   "rig": {
@@ -381,6 +381,315 @@
       ]
     },
     "summary": "bass management: 1 managed + 2 subwoofer output(s), LR4 at 100 Hz, BM gain -10 dB\n  out  channel      role       high-pass      low-pass        BM dB\n  1    L            satellite  LRHPF_4 100    LRLPF_4 100     -10.0\n  6    SubFront     sub        LRHPF_4 100    LRLPF_4 100     -10.0\n  7    SubBack      sub        LRHPF_4 100    LRLPF_4 100     -10.0\n  bass bus:   chain 2 (first spare output) -> outputs 6, 7  [BM_Mixer_9_2, Out_Mixer_1_5, Out_Mixer_1_6]\n  redirect:   L -> bass bus at -10 dB (100 Hz low-pass)\n  lfe:       LFE -> outputs 6, 7 at +0 dB\n  lfe:      +10 dB owed, paid by the -10 dB bass-management gain (net +0 dB on the sub trim)\n  sums:       3 pair(s), worst |sum|-1 = 0.000 dB (worst at 28.7175 Hz; legs -6.02/-6.02 dB at the corner)\n              half a wavelength at 100 Hz is 1.72 m: the delays have to keep the sub and the satellite inside that or the room hears a hole the preset cannot see\n  bus: 1 redirected feeds at -10 dB sum to -10.0 dB worst case in phase, -10.0 dB if uncorrelated (relative to one full-range channel)\n  routing: declared as BM_Mixer_9_2, Out_Mixer_1_5, Out_Mixer_1_6 - mixer cells are preserved, not synthesised (docs/minidsp-xml.md \u00a78), so pass --template to check a preset actually routes them\n  checks:     OK"
+  },
+  "headroom": {
+    "schema": "minirew-headroom/1",
+    "policy": {
+      "schema": "minirew-headroom/1",
+      "mode": "warn",
+      "correlation": "uncorrelated",
+      "clip_dbfs": 0.0,
+      "reference_dbfs": 0.0,
+      "program_dbfs": -20.0,
+      "margin_db": 6.0,
+      "refuse_margin_db": 0.0,
+      "lfe_offset_db": 10.0,
+      "lfe_correction_db": 10.0,
+      "bm_gain_db": -10.0,
+      "step_db": 0.1,
+      "trim_floor_db": -40.0
+    },
+    "ok": false,
+    "worst_case_dbfs": 2.82,
+    "margin_db": -2.82,
+    "channels": [
+      {
+        "output": 1,
+        "channel": "L",
+        "role": "satellite",
+        "feeds": [
+          {
+            "name": "L (own leg)",
+            "source": "channel",
+            "level_dbfs": -10.0
+          }
+        ],
+        "stages": [
+          {
+            "name": "input",
+            "kind": "source",
+            "gain_db": 0.0,
+            "note": "worst-case level one source channel can present"
+          },
+          {
+            "name": "bass management",
+            "kind": "bass-management",
+            "gain_db": -10.0,
+            "note": "BM_DGain_1 on this output"
+          },
+          {
+            "name": "PEQ",
+            "kind": "peq",
+            "gain_db": 0.0,
+            "note": "0 boost(s) summed; -13.6 dB of cuts, which spend nothing"
+          },
+          {
+            "name": "bass bus merge",
+            "kind": "merge",
+            "gain_db": 0.0,
+            "note": "1 feed(s) summed (uncorrelated); in phase the same feeds are -10.00 dBFS at the node"
+          },
+          {
+            "name": "output trim",
+            "kind": "trim",
+            "gain_db": 2.0,
+            "note": "DGain_1_0"
+          }
+        ],
+        "trim_db": 2.0,
+        "trim_element": "DGain_1_0",
+        "boost_db": 0.0,
+        "cut_db": -13.59,
+        "filters": 3,
+        "node_in_phase_dbfs": -10.0,
+        "node_uncorrelated_dbfs": -10.0,
+        "in_phase_dbfs": -8.0,
+        "uncorrelated_dbfs": -8.0,
+        "worst_case_dbfs": -8.0,
+        "program_dbfs": -28.0,
+        "margin_db": 8.0,
+        "risk": "ok",
+        "adjustments": []
+      },
+      {
+        "output": 6,
+        "channel": "SubFront",
+        "role": "sub",
+        "feeds": [
+          {
+            "name": "SubFront (own leg)",
+            "source": "channel",
+            "level_dbfs": -10.0
+          },
+          {
+            "name": "L bass",
+            "source": "redirect",
+            "level_dbfs": -10.0,
+            "output": 1
+          },
+          {
+            "name": "LFE",
+            "source": "lfe",
+            "level_dbfs": 0.0
+          }
+        ],
+        "stages": [
+          {
+            "name": "input",
+            "kind": "source",
+            "gain_db": 0.0,
+            "note": "worst-case level one source channel can present"
+          },
+          {
+            "name": "bass management",
+            "kind": "bass-management",
+            "gain_db": -10.0,
+            "note": "BM_DGain_6 on this output"
+          },
+          {
+            "name": "PEQ",
+            "kind": "peq",
+            "gain_db": 0.0,
+            "note": "0 boost(s) summed; -2.5 dB of cuts, which spend nothing"
+          },
+          {
+            "name": "bass bus merge",
+            "kind": "merge",
+            "gain_db": 10.79,
+            "note": "3 feed(s) summed (uncorrelated); in phase the same feeds are +4.26 dBFS at the node"
+          },
+          {
+            "name": "output trim",
+            "kind": "trim",
+            "gain_db": 1.97,
+            "note": "DGain_6_0"
+          }
+        ],
+        "trim_db": 1.97,
+        "trim_element": "DGain_6_0",
+        "boost_db": 0.0,
+        "cut_db": -2.53,
+        "filters": 1,
+        "node_in_phase_dbfs": 4.26,
+        "node_uncorrelated_dbfs": 0.79,
+        "in_phase_dbfs": 6.23,
+        "uncorrelated_dbfs": 2.76,
+        "worst_case_dbfs": 2.76,
+        "program_dbfs": -17.24,
+        "margin_db": -2.76,
+        "risk": "clipping",
+        "adjustments": [
+          {
+            "output": 6,
+            "channel": "SubFront",
+            "kind": "lfe",
+            "element": "BM_DGain_6",
+            "delta_db": 6.02,
+            "why": "the LFE is mixed 10.0 dB low and this plan pays it 10.0 dB back before the summing node; not paying it is the single largest sub-head-room knob on a box like this",
+            "cost": "the LFE plays 10.0 dB low: MSO's alternative is to pay it in the trim instead, which costs the same head-room"
+          },
+          {
+            "output": 6,
+            "channel": "SubFront",
+            "kind": "trim",
+            "element": "DGain_6_0",
+            "delta_db": 2.8,
+            "why": "DGain_6_0 down by 2.8 dB (+2.0 to -0.8 dB) buys the rest",
+            "cost": "2.8 dB less at the seat, and the SPL trim has to be re-run because every other channel kept its level"
+          }
+        ]
+      },
+      {
+        "output": 7,
+        "channel": "SubBack",
+        "role": "sub",
+        "feeds": [
+          {
+            "name": "SubBack (own leg)",
+            "source": "channel",
+            "level_dbfs": -10.0
+          },
+          {
+            "name": "L bass",
+            "source": "redirect",
+            "level_dbfs": -10.0,
+            "output": 1
+          },
+          {
+            "name": "LFE",
+            "source": "lfe",
+            "level_dbfs": 0.0
+          }
+        ],
+        "stages": [
+          {
+            "name": "input",
+            "kind": "source",
+            "gain_db": 0.0,
+            "note": "worst-case level one source channel can present"
+          },
+          {
+            "name": "bass management",
+            "kind": "bass-management",
+            "gain_db": -10.0,
+            "note": "BM_DGain_7 on this output"
+          },
+          {
+            "name": "PEQ",
+            "kind": "peq",
+            "gain_db": 0.0,
+            "note": "0 boost(s) summed; -2.5 dB of cuts, which spend nothing"
+          },
+          {
+            "name": "bass bus merge",
+            "kind": "merge",
+            "gain_db": 10.79,
+            "note": "3 feed(s) summed (uncorrelated); in phase the same feeds are +4.26 dBFS at the node"
+          },
+          {
+            "name": "output trim",
+            "kind": "trim",
+            "gain_db": 2.03,
+            "note": "DGain_7_0"
+          }
+        ],
+        "trim_db": 2.03,
+        "trim_element": "DGain_7_0",
+        "boost_db": 0.0,
+        "cut_db": -2.53,
+        "filters": 1,
+        "node_in_phase_dbfs": 4.26,
+        "node_uncorrelated_dbfs": 0.79,
+        "in_phase_dbfs": 6.29,
+        "uncorrelated_dbfs": 2.82,
+        "worst_case_dbfs": 2.82,
+        "program_dbfs": -17.18,
+        "margin_db": -2.82,
+        "risk": "clipping",
+        "adjustments": [
+          {
+            "output": 7,
+            "channel": "SubBack",
+            "kind": "lfe",
+            "element": "BM_DGain_7",
+            "delta_db": 6.02,
+            "why": "the LFE is mixed 10.0 dB low and this plan pays it 10.0 dB back before the summing node; not paying it is the single largest sub-head-room knob on a box like this",
+            "cost": "the LFE plays 10.0 dB low: MSO's alternative is to pay it in the trim instead, which costs the same head-room"
+          },
+          {
+            "output": 7,
+            "channel": "SubBack",
+            "kind": "trim",
+            "element": "DGain_7_0",
+            "delta_db": 2.9,
+            "why": "DGain_7_0 down by 2.9 dB (+2.0 to -0.9 dB) buys the rest",
+            "cost": "2.9 dB less at the seat, and the SPL trim has to be re-run because every other channel kept its level"
+          }
+        ]
+      }
+    ],
+    "warnings": [
+      "output 6 (SubFront): worst case +2.76 dBFS is -2.76 dB of margin, under the 6.0 dB budget [uncorrelated; in phase +6.23 dBFS; at reference -17.24 dBFS]; first fix: output 6 SubFront: BM_DGain_6, 6.0 dB - the LFE is mixed 10.0 dB low and this plan pays it 10.0 dB back before the summing node; not paying it is the single largest sub-head-room knob on a box like this",
+      "output 7 (SubBack): worst case +2.82 dBFS is -2.82 dB of margin, under the 6.0 dB budget [uncorrelated; in phase +6.29 dBFS; at reference -17.18 dBFS]; first fix: output 7 SubBack: BM_DGain_7, 6.0 dB - the LFE is mixed 10.0 dB low and this plan pays it 10.0 dB back before the summing node; not paying it is the single largest sub-head-room knob on a box like this"
+    ],
+    "problems": [
+      "output 6 (SubFront): predicted +2.76 dBFS, -2.76 dB of margin",
+      "output 7 (SubBack): predicted +2.82 dBFS, -2.82 dB of margin"
+    ],
+    "adjustments": [
+      {
+        "output": 6,
+        "channel": "SubFront",
+        "kind": "lfe",
+        "element": "BM_DGain_6",
+        "delta_db": 6.02,
+        "why": "the LFE is mixed 10.0 dB low and this plan pays it 10.0 dB back before the summing node; not paying it is the single largest sub-head-room knob on a box like this",
+        "cost": "the LFE plays 10.0 dB low: MSO's alternative is to pay it in the trim instead, which costs the same head-room"
+      },
+      {
+        "output": 6,
+        "channel": "SubFront",
+        "kind": "trim",
+        "element": "DGain_6_0",
+        "delta_db": 2.8,
+        "why": "DGain_6_0 down by 2.8 dB (+2.0 to -0.8 dB) buys the rest",
+        "cost": "2.8 dB less at the seat, and the SPL trim has to be re-run because every other channel kept its level"
+      },
+      {
+        "output": 7,
+        "channel": "SubBack",
+        "kind": "lfe",
+        "element": "BM_DGain_7",
+        "delta_db": 6.02,
+        "why": "the LFE is mixed 10.0 dB low and this plan pays it 10.0 dB back before the summing node; not paying it is the single largest sub-head-room knob on a box like this",
+        "cost": "the LFE plays 10.0 dB low: MSO's alternative is to pay it in the trim instead, which costs the same head-room"
+      },
+      {
+        "output": 7,
+        "channel": "SubBack",
+        "kind": "trim",
+        "element": "DGain_7_0",
+        "delta_db": 2.9,
+        "why": "DGain_7_0 down by 2.9 dB (+2.0 to -0.9 dB) buys the rest",
+        "cost": "2.9 dB less at the seat, and the SPL trim has to be re-run because every other channel kept its level"
+      }
+    ],
+    "notes": [
+      "bass bus: 1 redirected feed(s) + the sub's own leg + an LFE paid +10.0 dB of its +10.0 dB offset land on output 6, 7",
+      "worst case is the uncorrelated sum at +0.0 dBFS per source channel; the other model is published with it, and a plan that clears one and not the other is a plan that works for music and not for a test tone",
+      "LFE is mixed 10.0 dB low; +10.0 dB of that is applied before the summing node (the bass-management stage pays it)",
+      "PEQ cuts buy nothing back in a worst case (a -6 dB bell is flat everywhere else): 3 output(s) sum -13.6 dB of cut and spend 0.0 dB of boost"
+    ]
   },
   "sub_consolidation": {
     "schema": "minirew-multisub/1",
@@ -1006,11 +1315,11 @@
             },
             {
               "path": "l-mlp/meta.json",
-              "sha256": "8b2697b3da85bd0ae797106407d89f4278048d7dfcaceced61014ad03b477f04",
+              "sha256": "9c41284c0aa3550d4c77202b1ce8f27214e269a73bad65f377b86780a5d5b7a4",
               "bytes": 2175
             }
           ],
-          "sha256": "83444e2d055af3ac12e5eccce3b8b72828552564d693129b08d4045eeac69d38",
+          "sha256": "92b6e493af9941b6bf186b9de1a7192127c2badb1f9d3730704122e98b4ed1f2",
           "warnings": []
         },
         {
@@ -1036,11 +1345,11 @@
             },
             {
               "path": "l-seat-2/meta.json",
-              "sha256": "6f8b83825dec5d286e1e3e9cbafc62b511fa9bba0058392b1d47374597d1db25",
+              "sha256": "b4373974972a10afd9b7cfdebee23c947b150d7bb05d9ca6d33bb111e2f57715",
               "bytes": 2192
             }
           ],
-          "sha256": "13cfe2f1d647e0aed33bf636b8e8be35e628fe146f15fa3cb1d532ae1cc3d868",
+          "sha256": "cccdeebbf271d211d55b7b42f0ebdc485f19cbc613d577a0d64cf8ffa6ba0cbc",
           "warnings": []
         }
       ],
@@ -2194,11 +2503,11 @@
             },
             {
               "path": "subfront-mlp/meta.json",
-              "sha256": "2fad4b77d69dacdcb3fd68a25124ce477382d10053f24bb55d7cd591bd7f644a",
+              "sha256": "beaf42e11fe319aa26c0f63d889f4c49f6965d32656e180e01e49ba9b119381c",
               "bytes": 2176
             }
           ],
-          "sha256": "de329d86afd367e0b76886038c1f6d8ced05974d40b28e5718f3009dc86fffa2",
+          "sha256": "803e682505aa1a0005bfbd806f361c9e7d4091b35766f0670657110ebf47707c",
           "warnings": []
         },
         {
@@ -2224,11 +2533,11 @@
             },
             {
               "path": "subfront-seat-2/meta.json",
-              "sha256": "9fc0f1ea2d0dcaea831cf114bb8538fbace4ab23ff35be42d0a578854d4f498f",
+              "sha256": "7980096cec56e0e7d14a10689bd5e3135f5bee5c27e2b31bc95dce7ea8c3b2ae",
               "bytes": 2187
             }
           ],
-          "sha256": "55af2efc30bbed19f310ad2c5a3d5d16333f2bec316625c3754eee81c9c3656f",
+          "sha256": "e2046124c3e23856c3cd6afc244459ce21ff61fe18288d633d6193e149c30e3f",
           "warnings": []
         }
       ],
@@ -2662,11 +2971,11 @@
             },
             {
               "path": "subback-mlp/meta.json",
-              "sha256": "2a4abee11d31db17606ba9659b9548a3cf25f2b0f5e50618f6432bedbb83d58a",
+              "sha256": "70ed905143b5face25a0e93b7f4cf1c8982005a60e31138787b9e5f2e5905de1",
               "bytes": 2175
             }
           ],
-          "sha256": "9c3b4482eee3bc0a759c5343ea2eaab0e47041f1b30ed44acb2cc3634eca1233",
+          "sha256": "ade719be57b0256824ccea6da50e176cc351a10d8fd45f4354adf9dff1b3c51e",
           "warnings": []
         },
         {
@@ -2692,11 +3001,11 @@
             },
             {
               "path": "subback-seat-2/meta.json",
-              "sha256": "1d2133bea72db723e2a55fbc30c2afe12a0cfa84383027e89658e88a4e4721f5",
+              "sha256": "7495b58a7dbc5b3c9ca7d82fc070ca1e26665fc74a6ac65ac776071adc964eea",
               "bytes": 2182
             }
           ],
-          "sha256": "5a73638e04ce080a0a09d3a37ea86aafb83e5a5ad197ea472e206cddaee7a2aa",
+          "sha256": "cccf1359f76454156f62a548bb2ac3d04f44e89b5d4b566f03b88db8382d4bbf",
           "warnings": []
         }
       ],
@@ -3111,6 +3420,8 @@
     "worst_rms_after_db": 3.895
   },
   "warnings": [
+    "output 6 (SubFront): worst case +2.76 dBFS is -2.76 dB of margin, under the 6.0 dB budget [uncorrelated; in phase +6.23 dBFS; at reference -17.24 dBFS]; first fix: output 6 SubFront: BM_DGain_6, 6.0 dB - the LFE is mixed 10.0 dB low and this plan pays it 10.0 dB back before the summing node; not paying it is the single largest sub-head-room knob on a box like this",
+    "output 7 (SubBack): worst case +2.82 dBFS is -2.82 dB of margin, under the 6.0 dB budget [uncorrelated; in phase +6.29 dBFS; at reference -17.18 dBFS]; first fix: output 7 SubBack: BM_DGain_7, 6.0 dB - the LFE is mixed 10.0 dB low and this plan pays it 10.0 dB back before the summing node; not paying it is the single largest sub-head-room knob on a box like this",
     "SubFront is the loudest measured sub, so it is the 0 dB / 0 ms reference; every other figure is relative to it",
     "the sum wanted +0.07 dB of boost on SubBack, which is not free: it is stated as a cut on the others and a +0.07 dB trim on the merged pair",
     "the next filter did not pay for itself (J 1.778 vs 1.701 dB\u00b2)",
