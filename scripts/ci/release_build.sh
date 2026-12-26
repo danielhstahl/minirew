@@ -59,7 +59,10 @@ if command -v uv >/dev/null 2>&1; then
   # rather than assume the box has the newest one.
   OUT_FLAG=--out
   uv build --help 2>&1 | grep -q -- "--out-dir" && OUT_FLAG=--out-dir
-  uv build "$OUT_FLAG" "$DIST_DIR"
+  # Build with the interpreter this script resolved, not whatever `uv` would pick: CI pins
+  # UV_PYTHON to a matrix row (and UV_PYTHON_DOWNLOADS=never), and the artefacts a release
+  # ships have to come from the interpreter that row is testing.
+  uv build "$OUT_FLAG" "$DIST_DIR" --python "$PY"
 elif "$PY" -c "import build" >/dev/null 2>&1; then
   echo "uv not on PATH: falling back to python -m build" >&2
   "$PY" -m build --outdir "$DIST_DIR"

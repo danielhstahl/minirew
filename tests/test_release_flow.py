@@ -848,7 +848,9 @@ def test_a_dry_run_tag_runs_the_release_workflow_and_publishes_nothing(
     Every ``run:`` step of the release job is executed here, on this repository, with the ref
     the workflow would see - including ``uv build`` - and the verdict is that the artefacts
     were built, the version was verified, and both publish steps were refused (``PyPI no``, and
-    the Actions-only steps reported skipped).  Marked ``slow`` because it really builds.
+    the Actions-only steps reported skipped).  Marked ``slow`` because it really builds - the
+    build backend has to be reachable, cached or not - and it clears ``UV_PYTHON`` so a matrix
+    pin from the caller cannot point the build at an interpreter this box does not have.
     """
     version = rc.pyproject_version(REPO) or "0.0.0"
     dist, notes = tmp_path / "dist", tmp_path / "notes.md"
@@ -856,6 +858,10 @@ def test_a_dry_run_tag_runs_the_release_workflow_and_publishes_nothing(
     monkeypatch.setenv("DIST", str(dist))
     monkeypatch.setenv("NOTES", str(notes))
     monkeypatch.setenv("PYPI_PUBLISH", "true")  # even an opted-in repo must not publish a dry run
+    # The CI test job pins UV_PYTHON to a matrix row with downloads off; a rehearsal must build
+    # with the interpreter that is actually here, which is what release_build.sh passes to uv.
+    monkeypatch.delenv("UV_PYTHON", raising=False)
+    monkeypatch.delenv("UV_PYTHON_DOWNLOADS", raising=False)
 
     rw = _load_runner()
     jobs = rw.load_jobs([WORKFLOW])

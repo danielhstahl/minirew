@@ -289,9 +289,10 @@ It fails (exit 1) when any of these is true, and says which:
 * **`docs/CHANGELOG.md` was not touched in the commits since the last tag** - the entry;
 * the tag being pushed does not name the version, or that version is already tagged elsewhere.
 
-The two bolded rules are the release-state rules, and they are the reason `ci.yml` runs
-`--consistency` (everything except those two) on every commit rather than the whole gate: an
-ordinary commit between two releases is *supposed* to be at the last released version.
+The bolded rules - and the tag ones - are the *release-state* rules: they are only true of a
+release commit, which is why `ci.yml` runs `--consistency` (everything else) on every commit
+instead of the whole gate.  An ordinary commit between two releases is *supposed* to be at the
+last released version, and demanding a bump there would make every green commit red.
 
 ### Cutting a release
 
