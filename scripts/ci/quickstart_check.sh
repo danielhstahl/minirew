@@ -51,12 +51,20 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# A second run of this script while one is already going used to destroy the first one's
+# work directory: the path was fixed, and the script opened by deleting it. That is not
+# hypothetical - the post-commit hook runs the whole CI workflow (`make ci`) while a manual
+# `bash scripts/ci/quickstart_check.sh` may still be replaying steps, and the loser died with
+# something like "sed: can't read /tmp/minirew-quickstart-check/last.log". So: a private
+# directory per run, kept only when somebody asked to look inside it.
 WORK="${TMPDIR:-/tmp}/minirew-quickstart-check"
 if [[ -n "$KEEP" ]]; then
   mkdir -p "$KEEP"
   WORK="$(cd "$KEEP" && pwd)"
+else
+  WORK="$(mktemp -d "${WORK}.XXXXXX")"
+  trap 'rm -rf "$WORK"' EXIT
 fi
-rm -rf "$WORK"
 mkdir -p "$WORK"
 
 # The vendored references for the two files a reader has to supply: a UMIK calibration and a
