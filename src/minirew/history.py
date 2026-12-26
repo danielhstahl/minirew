@@ -1263,6 +1263,65 @@ class PresetStore:
         self._index(preset, notes=notes)
         return {**record, "name": preset, "dropped": [i.get("file") for i in dropped]}
 
+    def set_labels(
+        self,
+        name: str,
+        *,
+        inputs: Mapping[int, str] | None = None,
+        outputs: Mapping[int, str] | None = None,
+        version: int | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        """Rename a stored preset's input/output labels, and keep the result as a new version.
+
+        The sixteen ``<label>`` elements are the only text a Flex HT preset holds, and they
+        are metadata rather than signal path: renaming ``Output1`` writes no ``hex`` word and
+        needs no device write (ADR 0004: the daemon's config body has no label field - a label
+        gets to the box when the *file* is loaded).  So this is a store operation, and the
+        store's rule is that a saved preset is only ever appended to: the rename lands as
+        version N+1 with a note saying what was renamed, and version N stays the record of
+        what the box was labelled before.
+
+        Nothing is written when no label actually changes, so pressing "save" twice on the
+        console does not fill the history with a no-op.
+        """
+        from .minidsp import config_io
+
+        source_version = int(version) if version else int(self.read_meta(name).get("latest") or 0)
+        text = self.path_for(name, version).read_text(encoding="utf-8")
+        config = config_io.loads(text.encode("utf-8"), source=f"preset {name} v{source_version}")
+        changes = config.set_labels(inputs=inputs, outputs=outputs)
+        labels = {
+            "input": list(config.input_labels),
+            "output": list(config.output_labels),
+        }
+        if not changes:
+            return {
+                "name": name,
+                "version": source_version,
+                "changed": [],
+                "unchanged": True,
+                "labels": labels,
+            }
+        config.refresh_lastsaved()
+        note = str(notes or "") or "labels: " + ", ".join(
+            f"{label} \u2192 {new}" if old else f"{label}: {new}" for label, old, new in changes
+        )
+        record = self.put(
+            name,
+            config.serialize().decode("utf-8"),
+            notes=note,
+            source={"operation": "labels", "from_version": source_version},
+        )
+        return {
+            "name": name,
+            "version": record.get("version"),
+            "changed": [{"name": n, "old": old, "new": new} for n, old, new in changes],
+            "unchanged": False,
+            "labels": labels,
+            "record": record,
+        }
+
     def delete_version(self, name: str, version: int) -> dict[str, Any]:
         """Drop one version (the newest may go too; the preset needs at least one left)."""
         meta = self.read_meta(name)

@@ -33,6 +33,7 @@ from minirew import device
 REPO = Path(__file__).resolve().parents[1]
 FLEX_HT_PRESET = REPO / "tests" / "fixtures" / "minidsp" / "Flex HTx-settings-2.xml"
 UPSTREAM_MAP = REPO / "data" / "upstream" / "minidsp-rs-flexhtx-codegen-config.xml"
+UPSTREAM_SOURCE = REPO / "data" / "upstream" / "minidsp-rs-source-mapping.rs"
 UPSTREAM_README = REPO / "data" / "upstream" / "README.md"
 ADR = REPO / "docs" / "adr" / "0004-minidsp-transport.md"
 ADR_TEXT = ADR.read_text(encoding="utf-8")
@@ -222,13 +223,19 @@ class TestTheTwoMapsAreOneMap:
 
 
 class TestTheVendoringIsHonest:
-    def test_the_recorded_hash_matches_the_file(self) -> None:
-        recorded = re.search(
-            r"sha256.*?`([0-9a-f]{64})`", UPSTREAM_README.read_text(encoding="utf-8")
+    def test_every_vendored_file_matches_its_recorded_hash(self) -> None:
+        """One section per file, one sha256 per section: a stale copy is a failing test."""
+        recorded = re.findall(
+            r"^## `([^`]+)`.*?sha256.*?`([0-9a-f]{64})`",
+            UPSTREAM_README.read_text(encoding="utf-8"),
+            flags=re.S | re.M,
         )
-        assert recorded, "data/upstream/README.md must record the sha256"
-        digest = hashlib.sha256(UPSTREAM_MAP.read_bytes()).hexdigest()
-        assert digest == recorded.group(1)
+        assert recorded, "data/upstream/README.md must record the sha256 of each file"
+        names = dict(recorded)
+        assert names[UPSTREAM_MAP.name] == hashlib.sha256(UPSTREAM_MAP.read_bytes()).hexdigest()
+        assert (
+            names[UPSTREAM_SOURCE.name] == hashlib.sha256(UPSTREAM_SOURCE.read_bytes()).hexdigest()
+        )
 
     def test_the_provenance_names_the_project_commit_and_licence(self) -> None:
         text = UPSTREAM_README.read_text(encoding="utf-8")
@@ -237,7 +244,146 @@ class TestTheVendoringIsHonest:
             "Apache-2.0",
             "8e987f9d16c580482eda1b52692b3238c18d7ab8",
         ):
-            assert needle in text, needle
+            assert text.count(needle) >= 2, f"{needle} should be credited for every vendored file"
+
+
+def _upstream_source_table(
+    text: str,
+) -> tuple[
+    dict[int, tuple[tuple[str, int], ...]],
+    dict[tuple[int, int], tuple[tuple[str, int], ...]],
+    dict[int, tuple[tuple[str, int], ...]],
+]:
+    """Parse ``Source::mapping`` into ``(by_hw_id, by_hw_id_and_dsp_version, by_other_condition)``.
+
+    Three buckets because upstream's match arms have three shapes: a plain ``hw_id`` (or a
+    ``1 | 4 | 5`` group), a ``10 if device_info.dsp_version == 100`` refinement, and a
+    ``40 if device_info.product_name == "DD Room EQ"`` refinement - the last keyed on a string
+    minirew does not have, so it is counted and left untranscribed.
+
+    Deliberately a parser of the real thing rather than a copy of the numbers: the point is that
+    upstream's file is the source of the table ``minirew.device`` ships, and that the match arms -
+    the multi-id arm ``1 | 4 | 5``, the ``10 if device_info.dsp_version == 100 || ...`` arm and the
+    ``_ =>`` fallback - survive the transcription.
+    """
+    body = text.split("pub fn mapping", 1)[1].split("pub fn from_id", 1)[0]
+    flat = " ".join(body.split())
+    parts = flat.split("=>")
+    by_hw_id: dict[int, tuple[tuple[str, int], ...]] = {}
+    by_pair: dict[tuple[int, int], tuple[tuple[str, int], ...]] = {}
+    conditioned: dict[int, tuple[tuple[str, int], ...]] = {}
+    for left, right in zip(parts[:-1], parts[1:], strict=False):
+        arm = left.split("]")[-1]
+        condition, _, tail = arm.partition(" if ")
+        hw_ids = [int(number) for number in re.findall(r"\d+", condition)]
+        entries = tuple(
+            (name.strip(), int(number.strip()))
+            for name, number in re.findall(r"(\w+)\s*,\s*(\d+)", right.split("]")[0])
+        )
+        if not hw_ids or not entries:
+            continue  # the `_ => [(NotInstalled, 0)]` arm, and the fn's own signature
+        versions = re.findall(r"dsp_version\s*==\s*(\d+)", tail)
+        if versions:
+            for dsp_version in versions:
+                by_pair[(hw_ids[0], int(dsp_version))] = entries
+        elif tail.strip():
+            conditioned[hw_ids[0]] = entries
+        else:
+            for hw_id in hw_ids:
+                by_hw_id[hw_id] = entries
+    return by_hw_id, by_pair, conditioned
+
+
+class TestTheSourceTableIsUpstreams:
+    """The input-source half of ADR 0004 Decision 4, recomputed from upstream's file.
+
+    This is what ``mini-pep.7``'s source control stands on: the Flex HTx (``hw_id`` 32) has five
+    sources, the Flex HT (``hw_id`` 31) has *no row at all*, and everything unmapped is
+    ``NotInstalled``.  If upstream ever adds a ``31`` row, the test that says "a Flex HT cannot
+    change source" starts failing here first - which is the moment the UI's source control should
+    stop being locked.
+    """
+
+    def test_the_transcription_matches_the_file(self) -> None:
+        by_hw_id, by_pair, conditioned = _upstream_source_table(
+            UPSTREAM_SOURCE.read_text(encoding="utf-8")
+        )
+        assert by_hw_id, "could not parse Source::mapping out of the vendored file"
+        for hw_id, entries in device.SOURCE_TABLES.items():
+            assert by_hw_id.get(hw_id, ()) == entries, f"hw_id {hw_id}"
+        for pair, entries in device.SOURCE_TABLE_EXCEPTIONS.items():
+            assert by_pair.get(pair, ()) == entries, pair
+        # and the rows minirew leaves out are exactly the ones it says it leaves out
+        assert set(by_hw_id) == set(device.SOURCE_TABLES), (
+            "the whole table is transcribed: a row minirew chose to drop would have to be"
+            " explained here, not merely absent"
+        )
+        assert set(device.SOURCE_TABLE_EXCEPTIONS) == set(by_pair)
+        assert conditioned == {}, (
+            "an arm keyed on a product_name string appeared upstream; minirew cannot match one"
+            " and its transcription must say what it does with it"
+        )
+
+    def test_the_upstream_rows_are_still_parsed(self) -> None:
+        """A parse that silently stopped finding rows would make the loop above vacuous."""
+        by_hw_id, by_pair, conditioned = _upstream_source_table(
+            UPSTREAM_SOURCE.read_text(encoding="utf-8")
+        )
+        assert len(by_hw_id) == 11 and len(by_pair) == 2 and conditioned == {}, (
+            list(by_hw_id),
+            list(by_pair),
+            list(conditioned),
+        )
+        assert by_hw_id[14] == (
+            ("Toslink", 0),
+            ("Spdif", 1),
+            ("Aesebu", 2),
+            ("Rca", 3),
+            ("Xlr", 4),
+            ("Usb", 5),
+            ("Lan", 6),
+        )
+        assert by_hw_id[1] == (("Spdif", 0), ("Toslink", 1), ("Aesebu", 2))  # the `1 | 4 | 5` arm
+        assert by_hw_id[18] == by_hw_id[17]  # and the `17 | 18` arm
+
+    def test_the_flex_htx_row_is_the_five_sources_upstream_lists(self) -> None:
+        assert device.source_names(device.DeviceIdentity(32, 115)) == (
+            "Analog",
+            "Toslink",
+            "Spdif",
+            "Usb",
+            "Hdmi",
+        )
+
+    def test_the_flex_ht_has_no_row_and_says_why(self) -> None:
+        flex_ht = device.DeviceIdentity(31, 113)
+        assert device.source_table(flex_ht) == ()
+        access = device.source_access(flex_ht)
+        assert access.changeable is False and access.readable is False
+        for needle in ("no source table", "NotInstalled", "#698"):
+            assert needle in access.reason
+
+    def test_the_unmapped_fallback_is_notinstalled(self) -> None:
+        """The arm that makes a Flex HT report ``NotInstalled``: ``_ => &[(NotInstalled, 0)]``."""
+        assert "NotInstalled, 0" in UPSTREAM_SOURCE.read_text(encoding="utf-8")
+        assert device.source_access(device.DeviceIdentity(99, 99)).selectable == ()
+
+    def test_forcing_the_definition_does_not_conjure_a_table(self) -> None:
+        """``--force-kind flexhtx`` changes the *definition*, not the probed ``hw_id``."""
+        verdict, _ = device.classify(device.DeviceIdentity(31, 113), "FlexHtx")
+        assert verdict == device.VERDICT_FLEX_HT_FORCED
+        assert device.source_names(device.DeviceIdentity(31, 113)) == ()
+
+    def test_the_names_are_the_ones_serde_writes(self) -> None:
+        """The enum variants, which is what the daemon's OpenAPI enum and its JSON both use."""
+        text = UPSTREAM_SOURCE.read_text(encoding="utf-8")
+        enum = text.split("pub enum Source {", 1)[1].split("}", 1)[0]
+        variants = tuple(line.strip(",").strip() for line in enum.splitlines() if line.strip())
+        assert variants == device.SOURCE_NAMES
+        for _, entries in device.SOURCE_TABLES.items():
+            for name, _ in entries:
+                assert name in variants, name
+        assert device.SOURCE_NOT_INSTALLED in variants
 
 
 class TestTheAdrQuotesThisData:

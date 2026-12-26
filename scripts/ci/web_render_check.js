@@ -148,6 +148,18 @@ function makeFetch(fixtures, posted) {
         ? respond({ summary: found, rig: read('profile-smoke-rig.json').rig })
         : respond({ error: { code: 'not_found', message: 'no profile ' + name, status: 404 } }, 404);
     }
+    // The box (mini-pep.7). The smoke server has no minidsp-rs daemon behind it, so these are
+    // recorded payloads: a Flex HT that reports its master state, refuses to be switched, and
+    // has a preset of record with sixteen names on it.
+    if (target === '/api/device' || target.startsWith('/api/device?')) {
+      return respond(read('device-status.json'));
+    }
+    if (target === '/api/device/presets') return respond(read('device-presets.json'));
+    if (target === '/api/device/labels') return respond(read('device-labels.json'));
+    if (method === 'PATCH' && target === '/api/device/master') {
+      // The gate is shut in every recorded build, and the refusal is the interesting answer.
+      return respond(read('device-refused.json'), 403);
+    }
     if (target === '/api/sessions') return respond(read('sessions.json'));
     if (target === '/api/plans') return respond(read('plans.json'));
     if (target === '/api/history' || target.startsWith('/api/history?')) return respond(read('history.json'));
@@ -477,6 +489,36 @@ async function main() {
     check('a note the operator wrote is on the row',
       noted.length === 0 || rows.some((row) => row.textContent.includes(noted[0].notes)),
       noted.length + ' noted entries');
+
+    // --- the box (mini-pep.7): what the device says, and the write that is refused
+    await until('the box panel said what is attached',
+      () => /hw_id 31/.test(doc.getElementById('device-identity').textContent));
+    check('it says writes are switched off',
+      /WRITES_ENABLED/.test(doc.getElementById('device-identity').textContent));
+    check('the slot list is the box\'s own',
+      doc.querySelectorAll('#device-preset option').length === 3,
+      doc.querySelectorAll('#device-preset option').length + ' slots');
+    check('the active slot is the one selected',
+      doc.getElementById('device-preset').value === '1',
+      doc.getElementById('device-preset').value);
+    equal('a box with no source table gets an empty source select',
+      doc.querySelectorAll('#device-source option').length, 0);
+    check('and the select is disabled, with upstream\'s reason beside it',
+      doc.getElementById('device-source').disabled === true &&
+        /no source table/.test(doc.getElementById('device-source-note').textContent),
+      doc.getElementById('device-source-note').textContent.slice(0, 60));
+    equal('the stored preset\'s labels render one row per port',
+      doc.querySelectorAll('#device-labels input').length, 16);
+    doc.getElementById('device-gain').value = '-20';
+    doc.getElementById('btn-device-gain').click();
+    await until('a refused write shows the server\'s sentence, not a bare failure',
+      () => /switched off/.test(doc.getElementById('device-note').textContent));
+    check('and what would have been sent',
+      /gain -- -20/.test(doc.getElementById('device-note').textContent),
+      doc.getElementById('device-note').textContent.slice(0, 90));
+    check('the chip still names the box',
+      /dB/.test(doc.getElementById('device-chip').textContent),
+      doc.getElementById('device-chip').textContent);
 
     // open a row: its detail block appears (the JSON the server chose for that kind)
     const open = doc.querySelector('#history-rows button.tiny');

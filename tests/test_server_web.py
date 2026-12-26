@@ -416,6 +416,70 @@ class TestConsoleData:
         assert listing["sessions"][-1]["session_id"] == started["session_id"]
 
 
+class TestTheDevicePanel:
+    """The box panel (`mini-pep.7`): five controls, no opinions of its own.
+
+    The console's rule has always been that it renders what the server has. On this panel that
+    rule is a safety property rather than a style rule: the source list, the slot list and the
+    refusal are all things only the server - and, behind it, upstream's tables - knows, and a
+    panel that guessed is exactly the thing ADR 0004 warns about: a control that writes a silent
+    zero because the browser thought it knew what the box could do.
+    """
+
+    def test_the_panel_lives_in_the_history_tab(self) -> None:
+        html = asset("index.html")
+        history = html.split('id="panel-history"', 1)[1]
+        assert 'id="device-fields"' in history.split("</section>", 1)[0], (
+            "the box panel belongs beside the store panel: both are 'what minirew knows right now'"
+        )
+
+    def test_every_control_it_wires_up_is_in_the_document(self) -> None:
+        script = asset("ui.js")
+        html = asset("index.html")
+        wanted = set(re.findall(r"#(?:btn-)?device-[a-z-]+", script))
+        assert len(wanted) >= 9, sorted(wanted)
+        made_by_js = set(re.findall(r"id: '([a-z-]+)'", script))
+        for selector in sorted(wanted):
+            if selector[1:] in made_by_js:
+                continue  # a node the panel renders itself (the labels table's save button)
+            assert f'id="{selector[1:]}"' in html, f"{selector} is wired but not in index.html"
+
+    def test_a_write_goes_through_the_one_function_that_shows_a_refusal(self) -> None:
+        """Every device write is a `deviceAsk`, so the gate's sentence always reaches the page."""
+        script = asset("ui.js")
+        body = script.split("function installDevicePanel()", 1)[1].split(
+            "async function deviceAsk", 1
+        )[0]
+        assert body.count("deviceAsk(") >= 6, "every button in the panel should route a write"
+        assert "api.patch" not in body and "api.post" not in body, (
+            "a device write that bypasses deviceAsk cannot show why it was refused"
+        )
+        assert "device_write_gated" in script, "the refusal is the interesting answer"
+        assert "cli_commands" in script, "and it shows what would have been sent"
+
+    def test_the_panel_invents_no_vocabulary(self) -> None:
+        """Source names come from the server - the browser has no list of its own."""
+        script = asset("ui.js")
+        for word in ("Toslink", "Spdif", "Hdmi", "Analog", "NotInstalled"):
+            assert word not in script, f"{word} belongs in minirew.device, not the browser"
+
+    def test_the_source_control_is_disabled_when_the_box_cannot_be_switched(self) -> None:
+        script = asset("ui.js")
+        assert "changeable" in script and "selectValues('#device-source'" in script
+
+    def test_the_labels_are_renamed_through_the_store_route(self, client: TestClient) -> None:
+        """The one write on this panel that needs no daemon, no gate and no permission."""
+        assert "/api/device/labels" in asset("ui.js")
+        assert {"get", "patch"} <= set(
+            client.get("/openapi.json").json()["paths"]["/api/device/labels"]
+        )
+
+    def test_the_html_says_writes_are_refused_by_default(self) -> None:
+        """Not a hidden danger: the panel says so where the operator reads it."""
+        html = asset("index.html").lower()
+        assert "refus" in html or "gated" in html
+
+
 def test_the_web_module_knows_its_own_package_data() -> None:
     """A wheel built without the static directory would 404 forever; say it here instead."""
     assert STATIC.is_dir()

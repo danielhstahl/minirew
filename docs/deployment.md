@@ -443,8 +443,10 @@ a second person.
 ## 5. The optional miniDSP sidecar (`minidspd`)
 
 `minirew` itself never touches a device node (ADR 0004 Decision 2: no `hidapi` import in the
-tree) - it is an HTTP client of the minidsp-rs daemon, over a unix socket. If you want
-`minirew device probe|push`, install the sidecar:
+tree) - it is an HTTP client of the minidsp-rs daemon, over a unix socket. Everything that talks
+to the box needs this sidecar: `minirew device probe|push`, the live controls (`device
+status|preset|source|master|label`), and the console's "the box" fieldset - which is why that
+fieldset says "no daemon" rather than guessing. Install it:
 
 ```bash
 sudo groupadd --system minidsp

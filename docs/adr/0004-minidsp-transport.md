@@ -238,7 +238,7 @@ different reason:
 | 2 | `minirew device push --plan … --dry-run` → reviewable JSON payload + the same commands as step 1 | this ticket; nothing is written | yes |
 | 3 | `minirew device push --apply` | the gate at the bottom of this ADR, run on a real Flex HT, and the checklist results pasted into issue-tracked notes | **no** - deliberately |
 | 4 | `minirew verify` drops `--preset-loaded` when a push confirmed the write, i.e. the closed loop closes itself | step 3, plus one honest answer to "is this volatile?" (checklist 1) | no, and this is the point |
-| 5 | on-device presets in the UI (`mini-pep.7`) | preset recall (`master_status.preset`) is available at step 2 already; source switching waits on issue #698 | partially - see Decision 4 |
+| 5 | the on-device controls in the CLI and the console: `device status/preset/source/master/label`, `/api/device/*`, the "the box" fieldset (`mini-pep.7`) | preset recall and master gain/mute are step-2 payloads with a front end on them; source switching still waits on issue #698, and the control says so on a Flex HT | yes, gated - and the label half needed no gate at all (see the amendment below) |
 
 And the way this stops being somebody else's gap: our vendored preset **is** the file format
 `devtools/src/codegen/flexht/` would consume - the same schema, the same `addr` space, one of the
@@ -248,6 +248,55 @@ therefore a concrete, small follow-up (a codegen config from `tests/fixtures/min
 input-PEQ hazard and the AI-generated fork in issue #698 in one commit. That is the recommended
 next act for this ticket's subject matter, and it belongs upstream rather than in this repo, because
 the device matrix is the part we do not want to maintain.
+
+## Amendments (`mini-pep.7`): what shipped, and three things the ticket had wrong
+
+The on-device control surface landed: `minirew device status|preset|source|master|label`, seven
+routes under `/api/device`, and the "the box" fieldset in the console's History tab. It is steps
+0-2 of the table above applied to master gain, mute, the active preset and the input source, which
+means it is a *review* of a write rather than a write until the gate at the bottom of this ADR is
+lifted, and that is what makes it safe to ship now. Three things turned out differently from the
+ticket's text, and each is recorded here rather than silently fixed, because two of them are claims
+about upstream that a reader would otherwise repeat.
+
+**One: "minidsp-rs' label semantics: renaming an output creates a new version" - there are no such
+semantics upstream.** The daemon's `DeviceConfig` (and `master_status`, and every schema in the
+`/openapi.json` an unrecognised device serves) has no label field at all: a Flex HT's input and
+output names exist only in the preset XML, which the *desktop app* reads when it exports and
+imports a file. minidsp-rs is given the file and never sees the names. So the versioning is
+minirew's own, in the place minirew already versions this exact file: renaming a port appends a
+**version** to the stored preset (`minirew.history.PresetStore.set_labels`) with a note naming
+every rename, keeps the previous version, and never sends a byte to the box. That is a better
+outcome than the ticket's phrasing, not a worse one - a label edit needs no daemon, no gate and no
+permission, and it lands in the same versioned, noted, diffable store as everything else - but the
+route says `PATCH /api/device/labels` while the thing it patches is the store, and `docs/api.md`
+says so plainly.
+
+**Two: the ticket's identity note ("`hw_id` 8 is a Flex HT") is wrong, and Decision 4 was already
+right.** `hw_id` 8 is the 2x4HD (`4x4 HD` family in the same table). The Flex HT is `(31, 113)`
+and the Flex HTx `(32, 115)`; every source/slot decision on this surface keys on those numbers, and
+`data/upstream/minidsp-rs-source-mapping.rs` is vendored so a test can re-parse upstream's table
+instead of trusting this sentence.
+
+**Three: an input source on a Flex HT has no transport, so the control says so instead of existing.**
+Upstream's `Source::mapping(device_info)` has no row for `hw_id` 31 - everything unmapped falls
+through to `&[(NotInstalled, 0)]`, and `to_id` answers an unknown name with `0` - which is the
+mechanical form of what upstream itself reports about a Flex HT ("source is always listed
+`NotInstalled` and can't be changed", issue #698). A UI that offered Analog/Toslink/Spdif/Usb for
+a Flex HT would therefore not be a control that fails loudly; it would be a control that *succeeds*
+and selects nothing. So `/api/device/sources` answers `readable: false, changeable: false` with
+the reason, `PATCH` is refused with `device_unsupported` even with the gate open, and the browser's
+select is disabled with that sentence beside it. A Flex HTx gets a working select (Analog, Toslink,
+Spdif, Usb, Hdmi, sent as the serde enum names `Usb`/`Hdmi`) - that is the row upstream actually
+has, and `tests/test_minidsp_transport_evidence.py` re-derives it from the vendored file, so the
+day upstream grows a `flexht` definition the test says so.
+
+**And the budget footnote `mini-pep.7` owes Decision 3:** the four new web-console controls are
+amended in [ADR 0003](0003-scope-and-settings-budget.md) (43 -> 47), and the CLI's flag count did
+not move - not because the CLI grew nothing, but because `cli_flags()` counts long flags per
+*top-level* subcommand and `minirew device` grew sub-subcommands under a command that already
+existed. A gate that cannot see a change says nothing about it either way, so the sentence is here
+instead of being quietly absent.
 
 ## Consequences
 

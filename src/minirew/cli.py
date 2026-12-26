@@ -50,6 +50,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -65,12 +66,21 @@ from .delay import ARRIVAL_MODES, MeasuredIR, SubMerge, distance_from_positions,
 from .device import (
     DEFAULT_DAEMON_SOCKET,
     ENV_DAEMON_URL,
+    WRITES_ENABLED,
     DaemonClient,
     apply_push,
     probe,
     push_for_command,
+    resolve_daemon_url,
 )
-from .errors import ConfigError, MinirewError
+from .device_control import (
+    apply_control,
+    build_master_change,
+    build_preset_select,
+    build_source_select,
+    read_status,
+)
+from .errors import ConfigError, DeviceWriteGated, MinirewError
 from .fake import fake_backend_for
 from .hardware_smoke import run_smoke
 from .history import RetentionPolicy
@@ -78,6 +88,7 @@ from .identify import IdentificationAssistant, IdentificationReview
 from .kinds import cli_kinds, rig_for_kinds
 from .logging import ENV_LOG_FORMAT, ENV_LOG_LEVEL, ENV_LOG_LEVEL_ALT, get_logger, setup_logging
 from .merge import merge_measurements, merge_report
+from .minidsp import config_io
 from .minidsp.config_write import WriteLimits, write_plan
 from .minidsp.headroom import replace_policy
 from .minidsp.inspection import (
@@ -125,6 +136,11 @@ NOT_IMPLEMENTED_EXIT = 4
 #: command itself refused (bad option, unreachable server, a plan that would clip), because a
 #: calibration loop wants to tell "the room is wrong" from "I typed it wrong".
 RESULT_FAILED_EXIT = 1
+#: Exit code of a command that refused to act: a bad option, an unreachable server, or a
+#: deliberate policy refusal such as ADR 0004's write gate.  It was already what ``main``
+#: returned for a :class:`~minirew.errors.MinirewError`; naming it is so that the device
+#: commands can refuse *with a payload to show* rather than raising past the handler.
+RESULT_REFUSED_EXIT = 2
 
 #: What ``xml diff`` suppresses unless told otherwise, for the help text.
 DEFAULT_IGNORE_TEXT = ", ".join(DEFAULT_IGNORE)
@@ -1342,6 +1358,247 @@ def cmd_device_push(args: argparse.Namespace) -> int:
     if args.out:
         Path(args.out).write_text(dumps(push.as_mapping(), indent=2) + "\n", encoding="utf-8")
     return _emit(push.as_mapping(), args.json, push.text())
+
+
+# ---------------------------------------------------------------------------------
+# device status / preset / source / master / label: the on-device controls (mini-pep.7)
+#
+# The same five intents as ``/api/device``, straight to the daemon: the phone gets the console and
+# the operator with a shell gets these, and neither is a second implementation - both go through
+# :mod:`minirew.device_control`.  Writes are gated by the same constant ``device push`` obeys, and a
+# refusal prints the body it would have sent plus the upstream command that says the same thing.
+#
+# Nothing here renumbers the box either.  The preset number ``status`` prints is the number
+# ``preset`` takes, because a tool that quietly added 1 to a device index is a tool nobody can
+# script twice.
+# ---------------------------------------------------------------------------------
+
+
+def _device_book(args: argparse.Namespace) -> Any:
+    """The operator's book of names, from ``--data-dir`` (the store ``history`` reads)."""
+    from .device_control import DeviceBook
+    from .history import StoreRoots
+
+    roots = StoreRoots.resolve(
+        root=getattr(args, "root", None) or None,
+        data_dir=getattr(args, "data_dir", None) or None,
+    )
+    return DeviceBook(roots.data.root)
+
+
+def _refused_to_write(exc: BaseException, plan: Any) -> int:
+    """One refusal line on stderr, plus what would have been sent (exit 2, like every refusal here)."""
+    print(f"minirew: {type(exc).__name__}: {exc}", file=sys.stderr)
+    if plan is not None and getattr(plan, "body", None):
+        print(f"  would POST {plan.endpoint}: {dumps(plan.body)}", file=sys.stderr)
+        for command in plan.cli_commands:
+            print(f"  or run:      {command}", file=sys.stderr)
+    return RESULT_REFUSED_EXIT
+
+
+def cmd_device_status(args: argparse.Namespace) -> int:
+    """``minirew device status``: what the box says about itself right now.
+
+    A read, like ``probe`` - and the honest half of what a remote control can know: master gain,
+    master mute, the active preset and the active source are the four things upstream says stay
+    visible after a change, so they are what this prints.  Per-output state is not readable over
+    this transport at all (ADR 0004); ``minirew xml inspect`` prints it from the file that holds it.
+    Exits ``1`` when the daemon is unreachable or has no such device, so a script can branch on it.
+    """
+    report = read_status(DaemonClient.connect(args.url), args.device_index)
+    return _emit_as(
+        report.to_mapping(), args.json, report.text(), 0 if report.ok else RESULT_FAILED_EXIT
+    )
+
+
+def cmd_device_preset(args: argparse.Namespace) -> int:
+    """``minirew device preset``: list the slots, name one, or recall one.
+
+    Naming is a local write - the box knows its presets by number and nothing else - so it works
+    whatever the gate says.  Recalling is a device write and is gated like any other, and the
+    refusal carries the ``minidsp config N`` line that does it today.
+    """
+    book = _device_book(args)
+    if args.preset_of_record:
+        book.set_preset(args.preset_of_record)
+        return _emit(
+            {"preset": args.preset_of_record},
+            args.json,
+            f"preset of record: {args.preset_of_record}",
+        )
+    if args.slot is None or args.name is not None:
+        report = read_status(DaemonClient.connect(args.url), args.device_index)
+        names = book.slot_names()
+        active = None if report.master is None else report.master.preset
+        if args.slot is not None and args.name is not None:
+            result = book.name_slot(args.slot, args.name)
+            return _emit(
+                result, args.json, f"slot {result['slot']}: {result['name'] or '(unnamed)'}"
+            )
+        slots = sorted(set(names) | ({active} if active is not None else set()))
+        rows = [["*" if slot == active else "", slot, names.get(slot) or ""] for slot in slots]
+        text = (
+            format_table(["", "preset", "name"], rows, align="^^<")
+            if rows
+            else "no preset slots named yet (and the daemon reported no active preset)"
+        )
+        payload = {
+            "active": active,
+            "slots": [{"slot": slot, "name": names.get(slot)} for slot in slots],
+            "daemon_url": report.daemon_url,
+            "reachable": report.error is None,
+            "error": report.error,
+            "writes_enabled": WRITES_ENABLED,
+            "book": book.describe(),
+        }
+        return _emit_as(payload, args.json, text, 0 if report.error is None else RESULT_FAILED_EXIT)
+    try:
+        plan = build_preset_select(int(args.slot), daemon_url=resolve_daemon_url(args.url))
+    except ValueError as exc:  # a slot outside the daemon's u8, say
+        raise ConfigError(str(exc)) from exc
+    try:
+        apply_control(DaemonClient.connect(args.url), plan)
+    except DeviceWriteGated as exc:
+        return _refused_to_write(exc, plan)
+    return _emit(plan.as_mapping(), args.json, plan.text())
+
+
+def cmd_device_source(args: argparse.Namespace) -> int:
+    """``minirew device source``: what input is live, what this box can switch to, or switch it.
+
+    The list is upstream's own table for this box's ``hw_id`` - which for a Flex HT is *no* table,
+    so the command says why instead of offering names that would write ``0`` and call it success.
+    """
+    client = DaemonClient.connect(args.url)
+    report = read_status(client, args.device_index)
+    sources = report.sources or {}
+    if args.name is None:
+        payload = {**sources, "daemon_url": report.daemon_url, "error": report.error}
+        lines = [f"active  {payload.get('active') or 'unreported'}"]
+        if sources.get("selectable"):
+            lines.append("offers  " + ", ".join(str(name) for name in sources["selectable"]))
+        else:
+            lines.append("cannot  " + str(sources.get("reason") or "this box has no source table"))
+        return _emit_as(
+            payload, args.json, "\n".join(lines), 0 if report.error is None else RESULT_FAILED_EXIT
+        )
+    plan = build_source_select(
+        args.name, None if report.device is None else report.device.identity, daemon_url=client.url
+    )
+    try:
+        apply_control(client, plan, device=report.device)
+    except DeviceWriteGated as exc:
+        return _refused_to_write(exc, plan)
+    return _emit(plan.as_mapping(), args.json, plan.text())
+
+
+def cmd_device_master(args: argparse.Namespace) -> int:
+    """``minirew device master``: the master volume and mute (gated, like every live write)."""
+    mute: bool | None = True if args.mute else (False if args.unmute else None)
+    if args.gain is None and mute is None:
+        raise ConfigError("nothing to do: --gain DB, --mute or --unmute")
+    try:
+        gain = None if args.gain is None else float(args.gain)
+    except ValueError as exc:
+        raise ConfigError(f"--gain wants a number of dB, got {args.gain!r}") from exc
+    try:
+        plan = build_master_change(gain_db=gain, mute=mute, daemon_url=resolve_daemon_url(args.url))
+    except ValueError as exc:  # outside the daemon's -127..0, mostly
+        raise ConfigError(str(exc)) from exc
+    try:
+        apply_control(DaemonClient.connect(args.url), plan)
+    except DeviceWriteGated as exc:
+        return _refused_to_write(exc, plan)
+    return _emit(plan.as_mapping(), args.json, plan.text())
+
+
+def cmd_device_label(args: argparse.Namespace) -> int:
+    """``minirew device label``: the preset's sixteen names, read or renamed.
+
+    A rename is a new *version* of the stored preset, with a note saying what was renamed - not a
+    device write: the daemon's config body has no label field, so a name reaches the box when the
+    file is loaded, exactly as it does through the desktop app.  That is why this is the one device
+    command that needs no daemon, no gate and no permissions, and why renaming a label cannot make
+    the room louder.
+    """
+    store = history_store_for(args)
+    book = _device_book(args)
+    name = args.preset or book.preset_name
+    if not name:
+        known = store.presets.names()
+        if len(known) == 1:
+            name = known[0]
+        else:
+            listed = (
+                ", ".join(known)
+                if known
+                else ("none - store one with `minirew history` or POST /api/history/preset")
+            )
+            raise ConfigError(f"which preset? pass --preset NAME (stored: {listed})")
+    parsed = _label_pairs(args.set or [])
+    if not parsed:
+        detail = store.presets.detail(name)
+        text = store.presets.path_for(name, args.version).read_text(encoding="utf-8")
+        config = config_io.loads(text.encode("utf-8"), source=name)
+        rows = [[f"Input{n}", label] for n, label in enumerate(config.input_labels, 1)] + [
+            [f"Output{n}", label] for n, label in enumerate(config.output_labels, 1)
+        ]
+        payload = {
+            "preset": name,
+            "version": detail.get("latest"),
+            "input": list(config.input_labels),
+            "output": list(config.output_labels),
+        }
+        table = format_table(["label", "text"], rows, align="<<")
+        return _emit(payload, args.json, f"{name} v{detail.get('latest')}\n{table}")
+    result = store.presets.set_labels(
+        name,
+        inputs=parsed.get("input"),
+        outputs=parsed.get("output"),
+        version=args.version,
+        notes=args.note,
+    )
+    book.set_preset(name)
+    if result["changed"]:
+        text = "\n".join(
+            f"{row['name']}: {row['old'] or '(empty)'} -> {row['new']}" for row in result["changed"]
+        )
+        text += f"\n{result['name']} v{result['version']} written"
+    else:
+        text = f"{name}: nothing to rename"
+    return _emit(result, args.json, text)
+
+
+_LABEL_SET_RE = re.compile(r"\s*([A-Za-z]+)?[ _-]*(\d+)\s*$")
+
+
+def _label_pairs(pairs: list[str]) -> dict[str, dict[int, str]]:
+    """``Output3=LFE`` (or ``in 3=LFE``, or a bare ``3=LFE`` for an output) to ``{"output": {3: ...}}``.
+
+    The one bit of parsing kept here rather than in the codec, because the spelling is a CLI
+    convenience: what the codec insists on is a kind and a port, and it says so in its own words
+    when this hands it something odd.
+    """
+    out: dict[str, dict[int, str]] = {}
+    for pair in pairs:
+        left, sep, right = pair.partition("=")
+        match = _LABEL_SET_RE.fullmatch(left) if sep else None
+        if match is None:
+            raise ConfigError(
+                f"--set wants NAME=TEXT like `Output3=LFE` or `Input1=L-Front`, got {pair!r}"
+            )
+        kind = (match.group(1) or "out").strip().lower()
+        if kind in ("i", "in", "input"):
+            kind = "input"
+        elif kind in ("o", "out", "output"):
+            kind = "output"
+        else:
+            raise ConfigError(f"--set: {pair!r} - a label is an Input or an Output of the Flex HT")
+        port = int(match.group(2))
+        if not 1 <= port <= 8:
+            raise ConfigError(f"--set: {pair!r} - a Flex HT has ports 1..8")
+        out.setdefault(kind, {})[port] = right
+    return out
 
 
 # ---------------------------------------------------------------------------------
@@ -3051,6 +3308,115 @@ def build_parser() -> argparse.ArgumentParser:
         help="write the payloads as JSON to this path, for review or a git-tracked record",
     )
     device_push.set_defaults(func=cmd_device_push)
+
+    # ... and the four live controls (mini-pep.7): status, preset, source, master, labels.
+    def _daemon_target(parser: argparse.ArgumentParser) -> None:
+        """The two flags every daemon-addressing subcommand needs (same meaning as ``probe``)."""
+        parser.add_argument(
+            "--url",
+            help="the daemon to address (same spellings as `device probe --url`,"
+            f" default ${ENV_DAEMON_URL} or {DEFAULT_DAEMON_SOCKET})",
+        )
+        parser.add_argument(
+            "--device-index",
+            type=int,
+            default=0,
+            help="which device on the daemon (its 0-based index, as `device probe` prints it)",
+        )
+
+    def _book_target(parser: argparse.ArgumentParser) -> None:
+        """The store flags, for the subcommands that write minirew's own book rather than the box."""
+        parser.add_argument(
+            "--data-dir",
+            dest="data_dir",
+            help="the store that holds the presets and the book of names (default:"
+            " $MINIREW_DATA_DIR or ~/.local/share/minirew)",
+        )
+        parser.add_argument(
+            "--root",
+            help="the run root that the store's default data dir sits beside",
+        )
+
+    device_status = device_sub.add_parser(
+        "status",
+        help="what the box says about itself: master gain/mute, active preset and source",
+    )
+    _daemon_target(device_status)
+    device_status.set_defaults(func=cmd_device_status)
+
+    device_preset = device_sub.add_parser(
+        "preset",
+        help="list the preset slots, name one, or recall one (recall is gated, naming is not)",
+    )
+    device_preset.add_argument(
+        "slot",
+        type=int,
+        nargs="?",
+        help="the preset number the box reports (0-based, unrenumbered) to recall or name",
+    )
+    device_preset.add_argument(
+        "--name",
+        help="what to call this slot in minirew's book (empty to forget it); the box itself"
+        " has no names, only numbers",
+    )
+    device_preset.add_argument(
+        "--preset-of-record",
+        dest="preset_of_record",
+        help="record which stored preset stands for the box (labels and the output table are"
+        " read from it)",
+    )
+    _daemon_target(device_preset)
+    _book_target(device_preset)
+    device_preset.set_defaults(func=cmd_device_preset)
+
+    device_source = device_sub.add_parser(
+        "source",
+        help="which input is live, what this box can be switched to, or switch it",
+    )
+    device_source.add_argument(
+        "name",
+        nargs="?",
+        help="source to select (Analog, Toslink, Spdif, Usb, ...); with no name, report",
+    )
+    _daemon_target(device_source)
+    device_source.set_defaults(func=cmd_device_source)
+
+    device_master = device_sub.add_parser(
+        "master",
+        help="master gain and mute (gated, like every live write)",
+    )
+    device_master.add_argument(
+        "--gain",
+        metavar="DB",
+        help="master volume in dB, -127..0 - a negative value needs the equals sign,"
+        " `--gain=-20` (the same argparse rule every negative number meets)",
+    )
+    device_master.add_argument(
+        "--mute", action="store_true", help="mute the whole device (refused while a session runs)"
+    )
+    device_master.add_argument("--unmute", action="store_true", help="unmute the whole device")
+    _daemon_target(device_master)
+    device_master.set_defaults(func=cmd_device_master)
+
+    device_label = device_sub.add_parser(
+        "label",
+        help="the preset's input/output names: read them, or rename them into a new version",
+    )
+    device_label.add_argument(
+        "--set",
+        action="append",
+        metavar="NAME=TEXT",
+        help="rename one port, repeatable: `--set Output1=L-Front --set Input3=LFE`",
+    )
+    device_label.add_argument(
+        "--preset", help="which stored preset to read or rename (default: the preset of record)"
+    )
+    device_label.add_argument(
+        "--version", type=int, help="which version of it to rename from (default: the newest)"
+    )
+    device_label.add_argument("--note", help="a note for the new version, beside the auto one")
+    _book_target(device_label)
+    device_label.set_defaults(func=cmd_device_label)
 
     # --- serve: the control API (implemented in mini-pep.1) --------------------
     p = sub.add_parser(

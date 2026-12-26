@@ -46,6 +46,8 @@ from ..errors import (
     ConfigError,
     DelayExtractionError,
     DeviceNotFoundError,
+    DeviceTransportError,
+    DeviceWriteGated,
     HeadroomExceededError,
     MeasurementFailed,
     MinirewError,
@@ -86,6 +88,11 @@ ERROR_MAP: tuple[tuple[type[BaseException], int, str], ...] = (
     (TargetCurveError, 400, "invalid_target_curve"),
     (CalibrationError, 400, "invalid_calibration"),
     (ConfigError, 400, "invalid_config"),
+    # The minidsp-rs transport (`mini-yyl.6`, `mini-pep.7`): "the daemon is not there" is a
+    # service being down, and "this build will not write" is a policy refusal - a client has to
+    # be able to tell those apart from a bug, and the second one comes with a checklist.
+    (DeviceTransportError, 503, "device_unreachable"),
+    (DeviceWriteGated, 403, "device_write_gated"),
     (SchemaVersionError, 503, "store_unavailable"),
     (HistoryError, 400, "invalid_history"),
     (PlanningError, 400, "invalid_plan"),

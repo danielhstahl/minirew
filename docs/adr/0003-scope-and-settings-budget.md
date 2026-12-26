@@ -50,9 +50,9 @@ commit the user-facing surface is:
 | server settings (`ServerSettings`, the `serve` surface; the retained `config`/`config_path` and the global `--backend` are not counted) | **9** | same |
 | rig-document keys (`Rig`'s own fields; `[[positions]]`/`[[channels]]` count once each) | **29** | same |
 | `minirew` subcommands | **24** | same (`build_parser()`) |
-| long CLI flags, summed over subcommands | **258** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6`, `mini-pep.4` and `mini-lu3` amendments under Decision 3) |
+| long CLI flags, summed over subcommands | **258** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6`, `mini-pep.4` and `mini-lu3` amendments under Decision 3; `mini-pep.7` added none, because its subcommands are one level below what this counts) |
 | `MINIREW_*` environment variables | **12** | same (grep of `src/`) |
-| controls in the web console's static shell (`<input>` + `<select>`) | **43** | same |
+| controls in the web console's static shell (`<input>` + `<select>`) | **47** | same (see the `mini-pep.7` amendment under Decision 3) |
 
 Those numbers are a ratchet, not a quota: being under them is not a reason to spend them.
 
@@ -402,6 +402,52 @@ reproduces the recorded delay table, which is what
 
 **Which step of Decision 1's sentence needs it.** *"per-channel delays and gains"* - the clause
 whose numbers are meaningless until something says what they are relative to.
+
+### Amendment (`mini-pep.7`) - four controls for the box itself
+
+`mini-pep.7` spends **four web-console controls** (43 -> **47**), and nothing else: the two
+numbers that could have moved and did not - CLI flags and environment variables - are explained
+below, because "the count did not move" is itself a fact worth recording.
+
+The ticket is the on-device control surface: master gain and mute, preset recall, the active
+preset's name, the input source, and the preset's input/output labels. [ADR
+0004](0004-minidsp-transport.md) Decision 6 already required the API endpoints and asked that
+every mutating one be mirrored in the CLI; this spends the *last* rung of the placement order on
+the same five things, and only on five things.
+
+| new surface | why no lower surface could carry it |
+| --- | --- |
+| `#device-gain` (number, -127..0) | the live master gain is not a house convention and has no default to improve: it is the value the box reports right now, and the only way to hold it at a lower rung would be a config key that silently fights the remote. `minirew device master --gain=` is its twin, as the flag row above has argued for every pair before |
+| `#device-preset` (select) | the slot list comes from the box, so it cannot be typed into a file; the select *is* the evidence - on a Flex HT it holds the slots `GET /devices/{i}` reports and nothing else |
+| `#device-preset-name` (text) | the box has no names, only numbers, so the name is minirew's own book (`data/device.json`'s slot map). Nothing lower can carry it: it is not a default, it is a label for one slot of one box |
+| `#device-source` (select) | the selectable list is upstream's `Source::mapping` row, which is empty for a Flex HT - and the disabled select with the reason beside it is the point of the control, not an absence of one |
+
+**What it costs.** One fieldset in `index.html` and a section of `ui.js` that makes three GETs
+(`/api/device`, `/api/device/presets`, `/api/device/labels`) and four PATCHes (`master`,
+`presets`, `sources`, `labels`) and no decisions of its own; one method on the API client
+(`api.patch`, which the browser needed and `minirew.remote` did not); the rule that a refusal is
+shown as the server's own sentence plus the command it would have sent, which is what the 403
+carries. No second code path: the panel calls the same endpoints `tests/test_server_device.py`
+already pins against the fake daemon.
+
+**What it defaults or replaces.** Nothing, and it does not need to: a live device read is not a
+setting, and none of the four holds a value between page loads. Zero config keys, zero serve
+settings, zero rig keys, zero commands, zero environment variables. **The CLI flag count does not
+move**, because `cli_flags()` counts long flags per top-level subcommand and `minirew device`
+grew sub-*sub*commands (`device status`, `device preset`, `device source`, `device master`,
+`device label`) under a command that already existed - which is also why five new subcommands left
+the command count at 24. The 258 is honest at its own level of measurement, and this paragraph is
+the record that the device surface lives one level below it.
+
+**Which step of Decision 1's sentence needs it.** The last clause - *"...and the box it lands
+on"*. Every other panel in the console is about files minirew made; this is the only one about
+what the hardware says back, and ADR 0004's whole argument is that minirew must say that plainly
+(including "I cannot change your input") rather than offer a control that writes a silent zero.
+
+Decision 6's rule that the UI "grows no knobs of its own" is kept in the strict sense: every
+control writes a field the daemon's own JSON already names - `master_status.volume`, `.mute`,
+`.preset`, `.source` - or a field of the stored preset file (its labels), which is minirew's own
+data and the one rename that needs no box, no gate and no permission.
 
 ## Decision 4 — the shipped defaults, and where each one comes from
 

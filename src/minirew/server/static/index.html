@@ -351,6 +351,45 @@
 
   <!-- ================= history: everything this store holds ================= -->
   <section id="panel-history" class="panel hidden" role="tabpanel" aria-labelledby="tab-history">
+    <fieldset id="device-fields">
+      <legend>the box &#8212; live controls on the minidsp</legend>
+      <div class="row wrap sticky-actions">
+        <button id="btn-device-refresh" class="primary"
+                title="ask the minidsp-rs daemon what is attached">read the box</button>
+        <span id="device-chip" class="chip"></span>
+      </div>
+      <div id="device-identity" class="cards"></div>
+      <div class="row wrap">
+        <label class="field">master gain
+          <input id="device-gain" type="number" min="-127" max="0" step="0.5"
+                 title="dB, -127 to 0"></label>
+        dB
+        <button id="btn-device-gain">set gain</button>
+        <button id="btn-device-mute" title="the whole device, not one output">mute</button>
+        <button id="btn-device-unmute">unmute</button>
+      </div>
+      <div class="row wrap">
+        <label class="field">preset slot
+          <select id="device-preset" title="the preset number the box reports, 0-based"></select></label>
+        <button id="btn-device-preset-recall"
+                title="a live write: refused while ADR 0004 Decision 5's gate is shut">recall</button>
+        <label class="field">call this slot
+          <input id="device-preset-name" type="text" spellcheck="false"
+                 autocapitalize="off" placeholder="Night, Movie, ..."
+                 title="minirew's own name for the slot; the box has numbers"></label>
+        <button id="btn-device-preset-name">name it</button>
+      </div>
+      <div class="row wrap">
+        <label class="field">input source
+          <select id="device-source" title="what this box can be switched to"></select></label>
+        <button id="btn-device-source">select</button>
+        <span id="device-source-note" class="note"></span>
+      </div>
+      <div id="device-labels" class="cards"></div>
+      <p id="device-note" class="note" role="status">Nothing read yet: a live read of the box is
+        a daemon call, so it waits until you ask.</p>
+    </fieldset>
+
     <fieldset id="history-fields">
       <legend>history &#8212; sessions, plans, presets, calibrations and curves</legend>
       <div class="row wrap sticky-actions">

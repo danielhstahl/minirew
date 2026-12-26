@@ -57,7 +57,9 @@
     planSession: null,
     /** the history panel: the listing, the picked row, what the compare dropdowns pair */
     history: { entries: [], picked: null, dataDir: '', loaded: false },
-    historyPicked: 'session'
+    historyPicked: 'session',
+    /** the box: whatever the daemon last said, plus the labels that came with it (mini-pep.7) */
+    device: { loaded: false, status: null }
   };
 
   // ------------------------------------------------------------------ tiny DOM
@@ -146,6 +148,7 @@
     installResultsButtons();
     installPlanButtons();
     installHistoryButtons();
+    installDevicePanel();
     installKeyboard();
     installHelp();
     global.setInterval(pollHealth, HEALTH_POLL_MS);
@@ -1449,6 +1452,221 @@
   // (`/api/history`, `/api/history/diff`, `/api/history/prune`), so a row here is a row the
   // CLI prints too.
 
+  // ----------------------------------------------------- the box: live controls (mini-pep.7)
+  //
+  //  Every control here is one call to one endpoint on `minirew.server.device`, and the server is
+  //  the only place a decision is made: which slots the box reports, which inputs it can be
+  //  switched between, whether a write is allowed at all.  The panel says back what the server
+  //  said - including "refused", which with ADR 0004 Decision 5's gate shut is the honest answer
+  //  to three of the four writes, and which is shown in full (with the command that names what
+  //  would have gone over the wire) instead of being flattened into a generic failure.
+  //
+  //  Nothing is read on page load: a status read is a daemon call, so it waits for the tab, like
+  //  the store listing beside it.
+
+  function installDevicePanel() {
+    on('#btn-device-refresh', 'click', function () { loadDevice(); });
+    on('#btn-device-gain', 'click', function () {
+      const gain = value('#device-gain', '');
+      if (gain === '') { toast('a gain in dB first', 'bad'); return; }
+      deviceAsk('patch', '/api/device/master', { gain_db: Number(gain) }, 'gain ' + gain + ' dB');
+    });
+    on('#btn-device-mute', 'click', function () {
+      deviceAsk('patch', '/api/device/master', { mute: true }, 'mute');
+    });
+    on('#btn-device-unmute', 'click', function () {
+      deviceAsk('patch', '/api/device/master', { mute: false }, 'unmute');
+    });
+    on('#btn-device-preset-recall', 'click', function () {
+      const slot = value('#device-preset', '');
+      if (slot === '') { toast('pick a slot first', 'bad'); return; }
+      deviceAsk('patch', '/api/device/presets', { active: Number(slot) }, 'recall slot ' + slot);
+    });
+    on('#btn-device-preset-name', 'click', function () {
+      const slot = value('#device-preset', '');
+      if (slot === '') { toast('pick a slot first', 'bad'); return; }
+      const names = {};
+      names[slot] = value('#device-preset-name', '');
+      deviceAsk('patch', '/api/device/presets', { names: names }, 'slot ' + slot + ' named');
+    });
+    on('#btn-device-source', 'click', function () {
+      const source = value('#device-source', '');
+      if (!source) { toast('pick a source first', 'bad'); return; }
+      deviceAsk('patch', '/api/device/sources', { source: source }, 'source ' + source);
+    });
+  }
+
+  /** One device write, and the two possible endings: it went, or it was refused and said why. */
+  async function deviceAsk(method, path, body, label) {
+    try {
+      const payload = await api[method](path, body);
+      setChip('#device-chip', label + ' sent', 'ok');
+      $('#device-note').textContent = payload.note || '';
+      await loadDevice();
+      return payload;
+    } catch (error) {
+      if (error && error.code === 'device_write_gated') {
+        const commands = (error.details && error.details.cli_commands) || [];
+        setChip('#device-chip', 'refused: ' + label, 'bad');
+        $('#device-note').textContent = R.describe(error) +
+          (commands.length ? '  \u00b7  would send: ' + commands.join(' ; ') : '');
+        return null;
+      }
+      fail(error);
+      return null;
+    }
+  }
+
+  async function loadDevice() {
+    setChip('#device-chip', 'asking the daemon...', '');
+    let status;
+    try {
+      status = await api.get('/api/device');
+    } catch (error) {
+      setChip('#device-chip', 'the server did not answer', 'bad');
+      fail(error);
+      return;
+    }
+    state.device.status = status;
+    if (!status.reachable) {
+      setChip('#device-chip', 'no daemon', 'bad');
+      $('#device-note').textContent = status.error || 'the minidsp-rs daemon is not answering';
+      clear($('#device-identity'));
+      return;
+    }
+    // The slots and the labels are separate calls because they are separate questions: the
+    // first needs the box, the second only the store. Either may fail on its own, and the
+    // panel says which one did rather than going blank.
+    let slots = null;
+    try { slots = await api.get('/api/device/presets'); } catch (error) { slots = null; }
+    let labels = null;
+    try {
+      labels = await api.get('/api/device/labels');
+    } catch (error) {
+      labels = { problem: R.describe(error) };
+    }
+    renderDevice(status, slots, labels);
+  }
+
+  function renderDevice(status, slots, labels) {
+    const dev = status.device || {};
+    const master = status.master || {};
+    const sources = status.sources || {};
+    const identity = dev.identity || {};
+    setChip(
+      '#device-chip',
+      (dev.product_name || 'a device') + ' \u00b7 ' +
+      (master.gain_db === null || master.gain_db === undefined
+        ? 'gain unreadable' : master.gain_db + ' dB') +
+      (master.mute ? ' \u00b7 muted' : ''),
+      master.mute ? 'busy' : 'ok'
+    );
+    $('#device-note').textContent = (status.notes || []).join(' ');
+    const card = el('div', { class: 'card' }, [
+      el('h4', {
+        text: (dev.product_name || 'a device') + ' \u00b7 slot ' + master.preset +
+          ' \u00b7 ' + (master.source || 'no source')
+      }),
+      el('p', {
+        class: 'note',
+        text: 'hw_id ' + identity.hw_id + ' / dsp_version ' + identity.dsp_version +
+          (identity.serial === undefined ? '' : ' \u00b7 serial ' + identity.serial) +
+          ' \u00b7 ' + (dev.verdict || '?')
+      }),
+      el('p', {
+        class: 'note',
+        text: status.writes_enabled
+          ? 'this server has device writes enabled'
+          : 'writes are refused: WRITES_ENABLED is off, ADR 0004 Decision 5'
+      })
+    ]);
+    (dev.notes || []).forEach(function (line) {
+      card.appendChild(el('p', { class: 'note', text: line }));
+    });
+    clear($('#device-identity')).appendChild(card);
+    if (master.gain_db !== null && master.gain_db !== undefined) {
+      setValue('#device-gain', master.gain_db);
+    }
+    const rows = (slots && slots.slots) || [];
+    const named = {};
+    rows.forEach(function (row) { named[String(row.slot)] = row.name || ''; });
+    selectValues('#device-preset', rows.map(function (row) { return String(row.slot); }),
+      String(master.preset));
+    $('#device-preset').disabled = !rows.length;
+    $('#device-preset-name').value = named[String(master.preset)] || '';
+    $('#device-preset-name').placeholder = 'name slot ' + master.preset + ' (minirew only)';
+    const changeable = sources.changeable && (sources.selectable || []).length > 0;
+    selectValues('#device-source', sources.selectable || [], sources.active);
+    $('#device-source').disabled = !changeable;
+    $('#btn-device-source').disabled = !changeable;
+    $('#device-source-note').textContent = changeable
+      ? 'live: ' + sources.active
+      : (sources.reason || '');
+    renderDeviceLabels(labels);
+  }
+
+  /**
+   * The preset's port names, renamed into a new **version** of the stored preset.
+   *
+   * No daemon and no gate: a Flex HT's labels live in the XML file the desktop app exports, and
+   * renaming one is a store write (`minirew.history.PresetStore.set_labels`), so the six gains and
+   * delays the box cannot report stay labelled as the file's numbers rather than implied live.
+   */
+  function renderDeviceLabels(labels) {
+    const host = clear($('#device-labels'));
+    if (!labels) return;
+    if (labels.problem) {
+      host.appendChild(el('p', { class: 'note', text: labels.problem }));
+      return;
+    }
+    const rows = [['output', labels.output || {}], ['input', labels.input || {}]];
+    const body = el('tbody');
+    rows.forEach(function (pair) {
+      Object.keys(pair[1]).sort(function (a, b) { return Number(a) - Number(b); })
+        .forEach(function (port) {
+          body.appendChild(el('tr', {}, [
+            el('td', { text: pair[0] + ' ' + port }),
+            el('td', { text: pair[1][port] || '(unnamed)' }),
+            el('td', {}, [el('input', {
+              type: 'text', spellcheck: 'false', 'data-kind': pair[0], 'data-port': port,
+              value: pair[1][port] || ''
+            })])
+          ]));
+        });
+    });
+    const table = el('table', { class: 'grid-table' }, [
+      el('thead', {}, [el('tr', {}, [
+        el('th', { text: 'port' }), el('th', { text: 'as stored' }), el('th', { text: 'rename to' })
+      ])])
+    ]);
+    table.appendChild(body);
+    host.appendChild(el('div', { class: 'card' }, [
+      el('h4', { text: 'labels \u00b7 ' + labels.preset + ' v' + labels.version }),
+      table,
+      el('div', { class: 'row wrap' }, [
+        el('button', { id: 'btn-device-labels-save', text: 'save as a new version' }),
+        el('span', {
+          class: 'note',
+          text: 'a rename writes the store, never the box: the daemon has no label field'
+        })
+      ])
+    ]));
+    on('#btn-device-labels-save', 'click', function () {
+      const changed = { output: {}, input: {} };
+      $$('#device-labels input').forEach(function (node) {
+        const kind = node.getAttribute('data-kind');
+        const port = node.getAttribute('data-port');
+        if (node.value !== (labels[kind][port] || '')) changed[kind][port] = node.value;
+      });
+      if (!Object.keys(changed.output).length && !Object.keys(changed.input).length) {
+        toast('nothing renamed', 'bad');
+        return;
+      }
+      deviceAsk('patch', '/api/device/labels',
+        Object.assign({ preset: labels.preset }, changed), 'labels');
+    });
+  }
+
   function historyQuery() {
     const query = {};
     const kind = value('#history-kind', '');
@@ -1707,6 +1925,12 @@
     if (name === 'history' && !state.history.loaded) {
       state.history.loaded = true;
       loadHistory();
+    }
+    // A live read of the box is a daemon call, so it waits for the tab like the store listing
+    // does - and unlike every other panel, it says so in the panel rather than guessing.
+    if (name === 'history' && !state.device.loaded) {
+      state.device.loaded = true;
+      loadDevice();
     }
   }
 

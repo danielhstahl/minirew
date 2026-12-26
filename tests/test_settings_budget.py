@@ -61,7 +61,7 @@ MAX_RIG_KEYS = 29
 MAX_CLI_COMMANDS = 24
 MAX_CLI_FLAGS = 258
 MAX_ENV_VARS = 12
-MAX_UI_CONTROLS = 43
+MAX_UI_CONTROLS = 47
 
 RULE = (
     "a new user-facing setting must replace or default an existing one "

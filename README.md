@@ -105,7 +105,7 @@ carry it (better default → rig key → config key → flag → API field → U
 [`docs/adr/0003-scope-and-settings-budget.md`](docs/adr/0003-scope-and-settings-budget.md) is the
 full decision: the one-sentence scope, the non-goals table, the settings rule with its current
 budget (**85 config keys, 9 serve settings, 29 rig keys, 24 commands,
-258 flags, 12 environment variables, 43 web-console controls**), **the defaults table** with
+258 flags, 12 environment variables, 47 web-console controls**), **the defaults table** with
 where each number comes from in the recorded
 reference rig, the five places our default deliberately differs from that rig, and the power-user
 escape hatch (profile JSON, plan TOML, config file, API - no new knobs). The numbers and the

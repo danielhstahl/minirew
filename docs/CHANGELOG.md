@@ -29,6 +29,28 @@ tag.
 
 ### Added
 
+* **The box itself: gain, mute, presets, source and labels (`mini-pep.7`).** `minirew device`
+  grew `status`, `preset`, `source`, `master` and `label`, and `/api/device` grew to nine calls over seven
+  paths, which is what the console's new "the box" fieldset drives - `GET /api/device` (identity, verdict, master state,
+  sources, the preset of record and its labels in one call), `GET|PATCH /api/device/presets`,
+  `GET|PATCH /api/device/sources`, `PATCH /api/device/master`, `GET|PATCH /api/device/labels` and
+  `PUT /api/device/preset-of-record`. What the box cannot report stays unreported rather than zero:
+  per-output gain, mute and delay are not in the daemon's device list, so they are served from the
+  preset of record and labelled `read_from: "preset"`, a box that reports no meters says
+  `meters_reported: false`, and an input source on a Flex HT is answered with upstream's own
+  reason (`Source::mapping` has no row for `hw_id` 31, so a write would select `NotInstalled`
+  silently) instead of a control that would lie. Renaming a port is the one write that needs no
+  box, no gate and no permission: it appends a **version** to the stored preset
+  (`minirew.history.PresetStore.set_labels`) with a note naming every rename, which is what makes
+  a port rename a maintenance-log entry rather than a silent overwrite of a file. Device writes
+  remain gated: a refusal is a `403 device_write_gated` carrying `would_post`, the daemon endpoint
+  and the `minidsp ...` command, the CLI exits `2` and prints the same, and a write attempted while
+  a session is running is the `409 device_busy` the audio lock already uses.
+  [ADR 0004](adr/0004-minidsp-transport.md) carries two amendments (the label decision, the budget
+  sentence), `data/upstream/` now vendors `protocol/src/source.rs` so the source table is evidence
+  rather than a transcription, and [docs/api.md](api.md) / [docs/cli.md](cli.md) /
+  [docs/web-ui.md](web-ui.md) document the surface.
+
 * **One delay convention for the plan and the delay table (`mini-lu3`, the epic close).**
   `minirew optimize` now takes `--delay-reference CHANNEL` and `--delay-headroom-ms MS`, the twins
   of `delays --reference`/`--headroom-ms`, and both fall back to a new `[delays]` config section

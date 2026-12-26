@@ -158,7 +158,42 @@ measurements behind a preset somebody may flash.
 The panel adds no settings of its own; the policy fields are the two numbers of the documented
 retention policy (§ [data-store.md](data-store.md#retention)).
 
-## 7. Files, and why there is no build step
+## 7. The box: what the minidsp says about itself
+
+The History tab carries a second fieldset, above the store listing, for the **device**: master
+gain and mute, the preset slot that is live, which input is selected, and the stored preset's
+input and output names. It is there rather than in its own tab because it answers the same question
+the tab answers - *what do we know right now* - with the box added to the store.
+
+Unlike every other panel it reads nothing until you ask: the first call is a live daemon call, so
+the fieldset says *"Nothing read yet"* until you press **read the box**. What comes back is
+`GET /api/device` whole - identity and verdict, master state, whether the box reports levels at
+all, the book's preset of record and that preset's outputs and labels - and the panel adds no
+opinions to it. Which slots exist, which inputs a box can be switched between, and whether a write
+is allowed at all are the server's answers (and, behind it, upstream's tables); the browser holds
+no list of source names, because a browser that guessed is how a control ends up writing a silent
+zero.
+
+Four writes, and they are deliberately uneven:
+
+| control | endpoint | does it reach the box? |
+| --- | --- | --- |
+| **set gain** / **mute** / **unmute** | `PATCH /api/device/master` | yes, when the gate is open |
+| **recall** a slot | `PATCH /api/device/presets` | yes, when the gate is open |
+| **select** a source | `PATCH /api/device/sources` | only on a box with a source table - the select is *disabled* on a Flex HT, with upstream's reason beside it |
+| **save as a new version** (labels) | `PATCH /api/device/labels` | never: a rename writes the store, the daemon has no label field |
+
+Three of the four are refused while [ADR 0004](adr/0004-minidsp-transport.md) Decision 5's gate is
+shut, and the refusal is shown as the server wrote it - the sentence, and the `minidsp ...` command
+that names what would have been sent - not as a toast that says *failed*. That is the point of the
+panel while the hardware checklist is unrun: it is a review of the write, not the write.
+
+The input-source select is the control to read first on a Flex HT. It is empty and greyed, and the
+sentence next to it explains that upstream has no source table for that box and that a switch would
+silently select `NotInstalled`; the ticket that changes it is #664, and this page changes the day
+it lands.
+
+## 8. Files, and why there is no build step
 
 ```
 src/minirew/server/web.py        routes: /ui, /ui/, /ui/{name}, and / → /ui (302)
@@ -181,7 +216,7 @@ work on a lab machine with no route outside, and it has to be debuggable with th
 own view-source. `tests/test_server_web.py` asserts the document references only assets that
 ship beside it and contains no external URL.
 
-## 8. Checking it in CI
+## 9. Checking it in CI
 
 ```bash
 make web-check                       # what the CI test job runs
@@ -200,7 +235,7 @@ jsdom is optional (`scripts/ci/jsdom_install.sh`, best effort): with it the rend
 runs, without it the check reports SKIP. A runner with no network must not turn red over an
 npm install.
 
-## 9. Gotchas
+## 10. Gotchas
 
 * **The token query parameter on the stream is not sloppiness.** `EventSource` cannot send
   headers, so `/events` accepts `?access_token=` and `auth_scheme = "query-token"`

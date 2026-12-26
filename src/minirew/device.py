@@ -73,12 +73,16 @@ __all__ = [
     "DeviceIdentity",
     "ProbeReport",
     "PushPlan",
+    "SourceAccess",
     "apply_push",
     "build_push",
     "classify",
     "duration_of_samples",
     "probe",
     "resolve_daemon_url",
+    "source_access",
+    "source_names",
+    "source_table",
 ]
 
 # --------------------------------------------------------------------------------------------
@@ -136,6 +140,147 @@ VERDICT_FLEX_HT_FORCED = "flex_ht_forced_as_flexhtx"
 VERDICT_FLEX_HT_NEEDS_FORCE = "flex_ht_needs_force_kind"
 VERDICT_FLEX_HTX = "flex_htx"
 VERDICT_OTHER = "not_a_flex_ht"
+
+# --------------------------------------------------------------------------------------------
+# input sources: the one table upstream owns
+# --------------------------------------------------------------------------------------------
+
+#: Every name upstream's ``Source`` enum can serialise (``protocol/src/source.rs``, vendored at
+#: ``data/upstream/minidsp-rs-source-mapping.rs``).  The spelling is the *variant* name, which is
+#: what ``serde`` writes into JSON and what the daemon's own OpenAPI enum lists - the CLI's
+#: lowercase form (``minidsp input toslink``) is ``strum``'s ``FromStr``, a different surface.
+SOURCE_NAMES: tuple[str, ...] = (
+    "NotInstalled",
+    "Analog",
+    "Toslink",
+    "Spdif",
+    "Usb",
+    "Aesebu",
+    "Rca",
+    "Xlr",
+    "Lan",
+    "I2S",
+    "Bluetooth",
+    "Hdmi",
+)
+
+#: ``hw_id`` -> the ``(name, id)`` pairs upstream's ``Source::mapping`` returns for that box,
+#: transcribed from the vendored file and checked against it by
+#: ``tests/test_minidsp_transport_evidence.py``.  **There is no row for hw_id 31**, the Flex HT
+#: this repo is built around, because upstream has none: everything unmapped falls through to
+#: ``&[(NotInstalled, 0)]`` and ``to_id`` answers a name it does not know with ``0``.  That is
+#: the mechanical reason ADR 0004 Decision 4 says a Flex HT cannot change source - it is not a
+#: firmware limit somebody observed, it is a missing table row, which is also why the fix is
+#: upstream's (issue #664/#698) and not ours.
+SOURCE_TABLES: dict[int, tuple[tuple[str, int], ...]] = {
+    1: (("Spdif", 0), ("Toslink", 1), ("Aesebu", 2)),
+    2: (("Toslink", 0), ("Spdif", 1)),
+    4: (("Spdif", 0), ("Toslink", 1), ("Aesebu", 2)),
+    5: (("Spdif", 0), ("Toslink", 1), ("Aesebu", 2)),
+    10: (("I2S", 0), ("Toslink", 1), ("Usb", 2)),
+    11: (("Toslink", 0), ("Spdif", 1)),
+    14: (
+        ("Toslink", 0),
+        ("Spdif", 1),
+        ("Aesebu", 2),
+        ("Rca", 3),
+        ("Xlr", 4),
+        ("Usb", 5),
+        ("Lan", 6),
+    ),
+    17: (("Toslink", 0), ("Spdif", 1), ("Aesebu", 2), ("Usb", 3), ("Lan", 4)),
+    18: (("Toslink", 0), ("Spdif", 1), ("Aesebu", 2), ("Usb", 3), ("Lan", 4)),
+    27: (("Analog", 0), ("Toslink", 1), ("Spdif", 2), ("Usb", 3), ("Bluetooth", 4)),
+    32: (("Analog", 0), ("Toslink", 1), ("Spdif", 2), ("Usb", 3), ("Hdmi", 4)),
+}
+
+#: The ``hw_id`` 10 rows that disagree (2x4HD at dsp_version 100/101 has an analog input, a newer
+#: one does not).  Kept because the vendored file says so and the test recomputes it; minirew
+#: still refuses to plan for anything that is not the Flex family.
+SOURCE_TABLE_EXCEPTIONS: dict[tuple[int, int], tuple[tuple[str, int], ...]] = {
+    (10, 100): (("Analog", 0), ("Toslink", 1), ("Usb", 2)),
+    (10, 101): (("Analog", 0), ("Toslink", 1), ("Usb", 2)),
+}
+
+#: What a box with no source table reports as its active source (ADR 0004 E4/E5: "source is always
+#: listed NotInstalled and can't be changed").
+SOURCE_NOT_INSTALLED = "NotInstalled"
+
+
+def source_table(identity: DeviceIdentity) -> tuple[tuple[str, int], ...]:
+    """The ``(name, id)`` pairs this box can be switched between, as upstream defines them.
+
+    Empty for a box upstream has no table for - which includes the Flex HT (``hw_id`` 31).  The
+    ``--force-kind flexhtx`` workaround does **not** change this: the table is keyed on the
+    *probed* ``hw_id``, not on the definition the daemon was told to drive the box with, which is
+    why issue #698's reporter found source unchangeable even with the force in use.
+    """
+    exception = SOURCE_TABLE_EXCEPTIONS.get((identity.hw_id, identity.dsp_version))
+    table = exception or SOURCE_TABLES.get(identity.hw_id, ())
+    return tuple(pair for pair in table if pair[0] != SOURCE_NOT_INSTALLED)
+
+
+def source_names(identity: DeviceIdentity) -> tuple[str, ...]:
+    """Just the names of :func:`source_table`, in the daemon's own order."""
+    return tuple(name for name, _ in source_table(identity))
+
+
+@dataclass(frozen=True, slots=True)
+class SourceAccess:
+    """Whether *this* box can be told to change input, and what it may be told.
+
+    Three answers, because they are three different sentences: ``selectable`` (what the box's own
+    table offers), ``readable`` (whether a reported source name means anything - a tableless box
+    answers ``NotInstalled`` for everything), and ``reason`` (the sentence a UI shows and a log
+    keeps when the answer is no).
+    """
+
+    selectable: tuple[str, ...] = ()
+    readable: bool = True
+    reason: str = ""
+
+    @property
+    def changeable(self) -> bool:
+        return bool(self.selectable)
+
+    def as_mapping(self) -> dict[str, Any]:
+        return {
+            "selectable": list(self.selectable),
+            "readable": self.readable,
+            "changeable": self.changeable,
+            "reason": self.reason,
+        }
+
+
+def source_access(identity: DeviceIdentity) -> SourceAccess:
+    """The source-control verdict for one box (ADR 0004 Decision 4, limit 1)."""
+    names = source_names(identity)
+    if names:
+        return SourceAccess(selectable=names, reason="")
+    if (identity.hw_id, identity.dsp_version) == (FLEX_HT_HW_ID, FLEX_HT_DSP_VERSION):
+        return SourceAccess(
+            readable=False,
+            reason=(
+                "a Flex HT (hw_id 31) has no source table upstream: "
+                "`Source::mapping` falls through to `[(NotInstalled, 0)]` for it, and "
+                "`to_id` answers an unknown name with 0 - so a switch would silently select "
+                "nothing rather than fail. Upstream's own report of a Flex HT says the same "
+                "(" + FORCE_SOURCE_NOTE + "). This is a missing row, not a firmware limit: "
+                "it closes when minidsp-rs has a flexht definition (issues #664/#698), and "
+                "until then the source on a Flex HT is set on the desktop app or the remote."
+            ),
+        )
+    return SourceAccess(
+        readable=False,
+        reason=(
+            f"upstream's `Source::mapping` has no row for hw_id {identity.hw_id}, so this box "
+            "reports NotInstalled for its input and cannot be switched by name"
+        ),
+    )
+
+
+#: Issue #698's own words, quoted once (ADR 0004 E5).
+FORCE_SOURCE_NOTE = "source is always listed NotInstalled and can't be changed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,8 +340,9 @@ class DaemonDevice:
 #: Things that are true of a Flex HT driven by the HTx definition, from ADR 0004 E4/E5/E7.  Named
 #: once here so `probe`, `push` and the tests quote the same three sentences.
 FORCE_KIND_NOTES = (
-    "source selection reports NotInstalled and cannot be changed, so an input-source control has no"
-    " transport here (mini-pep.7 stays preset-only until upstream has a flexht definition)",
+    f"source selection reports {SOURCE_NOT_INSTALLED} and cannot be changed - upstream has no "
+    f"source table for hw_id {FLEX_HT_HW_ID} - so an input-source control has no transport on a "
+    f"Flex HT ({FORCE_SOURCE_NOTE}); preset recall and master gain/mute do",
     "the input PEQ bank is not writable - upstream puts it at words 1656..2055, outside a Flex HT"
     " preset's whole word space (0..1655) - so a payload carries outputs only, never inputs",
     "level meters come back only when the device is recognised; a Generic Flex HT reports none, and"

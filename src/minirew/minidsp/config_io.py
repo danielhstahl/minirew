@@ -42,7 +42,7 @@ from __future__ import annotations
 import math
 import re
 import struct
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -67,6 +67,8 @@ __all__ = [
     "FAMILY_BY_PATTERN",
     "IDENTITY_SECTION",
     "KNOWN_FILTER_TYPES",
+    "LABEL_KINDS",
+    "LABEL_MAX_CHARS",
     "PEQ_SLOTS_PER_OUTPUT",
     "WORD_COUNT",
     "BassManagement",
@@ -82,7 +84,9 @@ __all__ = [
     "MixerRow",
     "RawEntry",
     "SettingsDocument",
+    "clean_label_text",
     "dumps",
+    "escape_attribute",
     "f32hex",
     "find_family",
     "hexf32",
@@ -199,6 +203,66 @@ def _decode_dec_values(text: str, *, where: str) -> tuple[str, ...]:
         except ValueError as exc:
             raise MalformedSettingsError(f"{where}: {entry!r} is not a number") from exc
     return entries
+
+
+def escape_attribute(value: str) -> str:
+    """Escape a value that goes inside a **quoted attribute** (doc §1's labels do).
+
+    :func:`xml.sax.saxutils.escape` only covers element text; a double quote in an
+    attribute would close it early, so ``"`` joins ``& < >`` here.  This is the one place
+    the difference is handled, so a writer cannot forget it.
+    """
+    return escape(str(value), {'"': "&quot;", "'": "&apos;"})
+
+
+#: How long a channel label may be.  The desktop app's own field is short and every label
+#: in the three reference presets is 11 characters or fewer (``L-Surround``); a longer
+#: string is a paste mistake, and a label that does not fit the column is a lie by
+#: truncation.  Named here because the UI, the CLI and the API all refuse the same way.
+LABEL_MAX_CHARS = 32
+
+#: The two kinds of label a Flex HT preset holds (doc §1: sixteen ``<label>`` elements).
+LABEL_KINDS = ("input", "output")
+
+
+def _label_kind(kind: str) -> str:
+    """``input``/``output``, accepting the shorthands a human types (``in``, ``out``, ``o``)."""
+    text = str(kind).strip().lower().rstrip("s")
+    if text in ("i", "in", "input"):
+        return "input"
+    if text in ("o", "out", "output"):
+        return "output"
+    raise MalformedSettingsError(
+        f"a label is an input or an output, not {kind!r}; say `Input3` or `Output7`"
+    )
+
+
+def clean_label_text(text: str, *, where: str = "label") -> str:
+    """Trim and check one label's text, refusing what the validator would only warn about.
+
+    Doc §9's reader rule flags an *empty* label as a finding, so refusing one here is the
+    stricter half of the same rule rather than a new rule: a rename that produced an empty
+    label would leave a preset that ``xml validate`` complains about.
+    """
+    value = " ".join(str(text).split())
+    if not value:
+        raise MalformedSettingsError(f"{where}: a label needs some text to rename it to")
+    if len(value) > LABEL_MAX_CHARS:
+        raise MalformedSettingsError(
+            f"{where}: {len(value)} characters is longer than a Flex HT label holds"
+            f" ({LABEL_MAX_CHARS}); the desktop app's field is short, and a name that gets"
+            " truncated on screen is a name nobody trusts"
+        )
+    if any(ord(char) < 32 for char in value):
+        raise MalformedSettingsError(f"{where}: a label has no control characters in it")
+    return value
+
+
+def _replace_at(items: tuple[str, ...], index: int, value: str) -> tuple[str, ...]:
+    """One immutable-tuple write, checked (a label that lands past the end is a bug)."""
+    if not 0 <= index < len(items):
+        raise MalformedSettingsError(f"no label {index + 1}: there are {len(items)}")
+    return (*items[:index], value, *items[index + 1 :])
 
 
 # =================================================================================
@@ -1118,8 +1182,10 @@ class RawEntry:
 class _OtherElement:
     """A direct child of ``<setting>`` that is not an item or a filter (label, link, scalar).
 
-    It is only ever rewritten by :meth:`DeviceConfig.refresh_lastsaved`, which drops the
-    verbatim bytes and lets :meth:`render` re-emit the element in the canonical layout.
+    Two things rewrite one: :meth:`DeviceConfig.refresh_lastsaved` (a prologue scalar) and
+    :meth:`DeviceConfig.set_label` (a ``<label>``'s ``text`` attribute).  Both drop the
+    verbatim bytes and let :meth:`render` re-emit the element in the canonical layout -
+    attributes in their original order for a label, element text for a scalar.
     """
 
     tag: str
@@ -1129,11 +1195,36 @@ class _OtherElement:
     text: str = ""
     attrs: tuple[tuple[str, str], ...] = ()
 
+    def attribute(self, name: str, default: str = "") -> str:
+        """One attribute's value (``""`` when the element does not carry it)."""
+        for key, value in self.attrs:
+            if key == name:
+                return value
+        return default
+
+    def set_attribute(self, name: str, value: str) -> None:
+        """Replace one attribute and mark the element re-renderable.
+
+        The element's own attribute order is kept (a preset writes
+        ``name,text,immutable`` and a rewritten label should not look different from one
+        the desktop app saved); an attribute the element does not carry yet is appended.
+        """
+        names = [key for key, _ in self.attrs]
+        if name in names:
+            self.attrs = tuple((key, value if key == name else held) for key, held in self.attrs)
+        else:
+            self.attrs = (*self.attrs, (name, value))
+        self.verbatim = None
+
     def render(self) -> bytes:
         if self.verbatim is not None:
             return self.verbatim
-        if not self.text and self.tag not in PROLOGUE_SCALARS:  # pragma: no cover
-            return f"<{self.tag}/>".encode()  # only a rewritten label or link would land here
+        if self.attrs:
+            # A label (or any other attribute-only element): self-closing, same order.
+            pairs = " ".join(f'{key}="{escape_attribute(value)}"' for key, value in self.attrs)
+            return f"<{self.tag} {pairs}/>".encode()
+        if not self.text and self.tag not in PROLOGUE_SCALARS:
+            return f"<{self.tag}/>".encode()  # a rewritten <link>, and nothing else
         return f"<{self.tag}>{escape(self.text)}</{self.tag}>".encode()
 
 
@@ -1369,6 +1460,74 @@ class DeviceConfig:
             hex_text=u32hex(samples),
         )
         channel.delay_samples = samples
+
+    # ---------------------------------------------------------------- labels
+    def set_label(self, kind: str, number: int, text: str) -> tuple[str, str]:
+        """Rename one ``<label>`` (the desktop app's input/output name) and return old/new.
+
+        The sixteen labels are the only human-readable text a preset holds, and they are
+        pure metadata: they are ``<label name="Output1" text="..."/>`` children of
+        ``<setting>``, not words in the address space, so renaming one changes no signal
+        path and no ``hex`` word (ADR 0004: the daemon's config body has no label field -
+        a label reaches the box when the *file* is loaded, not when a word is written).
+
+        The element keeps its own attribute order, and the file stays byte-identical
+        everywhere else - the same ``verbatim``-or-rerender split every other writer here
+        uses.
+        """
+        kind = _label_kind(kind)
+        name = f"{kind.title()}{int(number)}"
+        wanted = clean_label_text(text, where=name)
+        part = self._label_element(name)
+        old = part.attribute("text")
+        if old != wanted:
+            part.set_attribute("text", wanted)
+        if kind == "input":
+            self.input_labels = _replace_at(self.input_labels, int(number) - 1, wanted)
+        else:
+            self.output_labels = _replace_at(self.output_labels, int(number) - 1, wanted)
+        return (old, wanted)
+
+    def set_labels(
+        self,
+        *,
+        inputs: Mapping[int, str] | None = None,
+        outputs: Mapping[int, str] | None = None,
+    ) -> tuple[tuple[str, str, str], ...]:
+        """Rename several labels in one pass; returns ``(name, old, new)`` for what changed.
+
+        Everything is validated before anything is written, so a bad name in the third row
+        does not leave the first two renamed - a label edit is a version of the preset, and
+        half a version is worse than none.
+        """
+        wanted: list[tuple[str, int, str]] = [
+            (_label_kind(kind), number, text)
+            for kind, group in (("input", inputs), ("output", outputs))
+            for number, text in (group or {}).items()
+        ]
+        for kind, number, text in wanted:
+            self._label_element(f"{kind.title()}{int(number)}")
+            clean_label_text(text, where=f"{kind} {number}")
+        changes: list[tuple[str, str, str]] = []
+        for kind, number, text in wanted:
+            name = f"{kind.title()}{int(number)}"
+            old, new = self.set_label(kind, number, text)
+            if old != new:
+                changes.append((name, old, new))
+        return tuple(changes)
+
+    def _label_element(self, name: str) -> _OtherElement:
+        """The ``<label name="...">`` element itself (not its text)."""
+        for part in self.document.parts:
+            if (
+                isinstance(part, _OtherElement)
+                and part.tag == "label"
+                and part.attribute("name") == name
+            ):
+                return part
+        raise MalformedSettingsError(
+            f"{self.document.source}: no <label name={name!r}> element to rename"
+        )
 
     def refresh_timestamp(self, step: int = 1) -> None:
         """Bump ``<timestamp>``, the device's own counter, keeping "newer is bigger" mod 2³².

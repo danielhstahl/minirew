@@ -42,6 +42,8 @@ from ..rig import CHANNEL_KINDS
 from ..transfer import SMOOTHING_FRACTIONS
 from ..util import Duration
 from .auth import get_hub, require_token
+from .device import DeviceBook, install_device_state
+from .device import router as device_router
 from .errors import DOCUMENTED_ERRORS, install_error_handlers
 from .history import router as history_router
 from .plans import PLAN_ARTIFACTS, VERIFY_VERDICTS, PlanStore
@@ -67,6 +69,11 @@ TAGS_METADATA: list[dict[str, str]] = [
     {"name": "optimizer", "description": "POST /api/optimize and the plans it writes"},
     {"name": "profiles", "description": "rig profiles a session can be started from"},
     {
+        "name": "device",
+        "description": "the Flex HT itself through the minidsp-rs daemon: status, presets, input"
+        " source, master gain/mute, channel labels (writes are gated, see ADR 0004)",
+    },
+    {
         "name": "history",
         "description": "the store: list, get, annotate, diff and prune every artefact, plus "
         "stored calibrations, target curves and preset versions",
@@ -88,6 +95,8 @@ def create_app(
     hub: SessionHub | None = None,
     plans: PlanStore | None = None,
     history: HistoryStore | None = None,
+    device_client_factory: Any = None,
+    device_book: DeviceBook | None = None,
 ) -> FastAPI:
     """Build the API app.  Every hardware-facing collaborator is injectable."""
     resolved = settings or ServerSettings.resolve()
@@ -131,6 +140,16 @@ def create_app(
     # for the same reason the hub is: a test (or a second deployment) may keep its history
     # somewhere else than where its runs live.
     app.state.history = history or HistoryStore(resolved.store_roots)
+    # The live box (`mini-pep.7`): a daemon-client factory and the book of names the operator
+    # gives the preset slots.  Both injectable, because CI has no daemon on the default socket -
+    # the tests run every /api/device route against a fake one, and a deployment that keeps the
+    # daemon somewhere unusual points the factory there instead of at $MINIREW_MINIDSP_URL.
+    install_device_state(
+        app,
+        settings=resolved,
+        client_factory=device_client_factory,
+        book=device_book,
+    )
     app.state.started_at = time.time()
 
     install_error_handlers(app)
@@ -138,7 +157,14 @@ def create_app(
     install_system_routes(app)
     # Every guarded route documents the envelope it refuses with (see DOCUMENTED_ERRORS):
     # a client switches on error.code, so the codes belong in the OpenAPI document.
-    for router in (profiles_router, sessions_router, plots_router, plans_router, history_router):
+    for router in (
+        profiles_router,
+        sessions_router,
+        plots_router,
+        plans_router,
+        history_router,
+        device_router,
+    ):
         app.include_router(router, responses=DOCUMENTED_ERRORS)
     if resolved.ui:
         # The console is public like /docs (its API calls still carry the token), and

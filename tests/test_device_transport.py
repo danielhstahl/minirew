@@ -192,6 +192,20 @@ class FakeDaemon:
         self._thread.join(timeout=5)
 
 
+def start_daemon(*entries: dict[str, Any], status: dict[str, Any] | None = None) -> FakeDaemon:
+    """A fake daemon on a loopback port, serving ``entries``.
+
+    ``mini-pep.7`` runs the whole ``/api/device`` surface against this same double, so "device
+    interaction is mocked in tests" is one mock rather than two that can disagree about the JSON.
+    """
+    server = _TcpDaemon(("127.0.0.1", 0), _Handler)
+    server.devices = [dict(e) for e in entries] or [dict(FLEX_HT_ENTRY)]  # type: ignore[attr-defined]
+    server.posts = []  # type: ignore[attr-defined]
+    server.failure = None  # type: ignore[attr-defined]
+    server.status = dict(STATUS_SUMMARY if status is None else status)  # type: ignore[attr-defined]
+    return FakeDaemon(server, f"http://127.0.0.1:{server.server_address[1]}")
+
+
 @pytest.fixture
 def tcp_daemon() -> Any:
     server = _TcpDaemon(("127.0.0.1", 0), _Handler)

@@ -506,6 +506,44 @@ the end of that ADR. A plan that also asks for bass management or a crossover sa
 live on the input side of the matrix, which a forced HTx definition must not write - and would be
 refused as a partial write even after the gate opens.
 
+
+### The five live controls
+
+`probe` and `push` are about a plan. These five are about the box as it stands right now, and they
+are the same five the web console's "the box" panel offers ([ADR 0004](adr/0004-minidsp-transport.md)
+Decision 6 asked for the two surfaces to be mirrors of one set of decisions, so they are):
+
+| command | what it does | writes to the box |
+| --- | --- | --- |
+| `device status` | what the box says about itself: master gain and mute, the active preset slot, the active input, whether it reports levels at all, and what it is (identity, verdict, notes) | never |
+| `device preset` | list the slots with minirew's names for them; `device preset 3` recalls slot 3; `--name` records what to call a slot; `--preset-of-record NAME` says which stored preset stands for this box | recall **yes** (gated); naming no |
+| `device source` | which input is live, which inputs this box can be switched between, and `device source usb` to switch | only where upstream has a source table - a Flex HT has none |
+| `device master` | `--gain=-20`, `--mute`, `--unmute` | **yes** (gated) |
+| `device label` | the preset's eight input and eight output names; `--set Output1=L-Front --set Input3=LFE` renames them into a new **version** of the stored preset | never: it writes the store, not the box |
+
+Each takes `--url`/`--device-index` in the same spellings `probe` accepts (see above), and each
+refuses loudly rather than quietly:
+
+```console
+$ minirew device master --gain=-20
+refused: writing to the device is switched off in this build: WRITES_ENABLED is False ...
+would POST POST /devices/0/config  {"master_status": {"volume": -20.0}}
+  minidsp --url ... gain -- -20
+$ echo $?
+2
+```
+
+Exit `2` is a refusal of any kind - a bad option, an unreachable daemon, or the write gate - and
+the line after it is the payload and the upstream command that would have been sent, on stderr.
+`--gain=-20` needs the equals sign because argparse reads a bare `-20` as a flag, which is an
+argparse rule rather than a minirew one. `device label` never touches the box at all: a Flex HT's
+port names live in the XML file the desktop app exports, so renaming one is a store write
+(`minirew history`, `--keep` and all) that works with the gate shut, no daemon running and no
+permission nobody gave. That is also why the preset of record matters: the box cannot report its
+own per-output gains, mutes or delays over this transport, so the numbers a panel shows beside a
+label are the stored file's, and `device status` says so in its notes rather than implying they
+were read from the hardware.
+
 The same intent, with no minirew involvement at all, is documented in the ADR and printed by
 `--dry-run`: `minidsp output N peq all import peq/<channel>.rew.txt` for the filters (minirew's
 REW text export is that format, `Output: N` header and all), `minidsp output N gain -- -2.2` and

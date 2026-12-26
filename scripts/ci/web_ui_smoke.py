@@ -631,6 +631,108 @@ def write_history_fixtures(
     print(f"wrote history fixtures to {directory}")
 
 
+#: The box payloads for the render check (`mini-pep.7`). CI has no minidsp-rs daemon and no Flex
+#: HT, so the panel cannot be shown a live box; these are the bodies a daemon answers a real Flex
+#: HT with - master state present, source unreadable and unchangeable (no source table upstream),
+#: a preset of record with its sixteen labels - shaped exactly as `/api/device` shapes them, and
+#: the render check asserts what the console does with each, including the gated refusal.
+DEVICE_STATUS: dict[str, Any] = {
+    "daemon_url": "http://127.0.0.1:5471",
+    "reachable": True,
+    "ok": True,
+    "writes_enabled": False,
+    "error": None,
+    "device": {
+        "index": 0,
+        "product_name": "Generic",
+        "url": "usb:3-1%3A1.3?vid=2752&pid=004b",
+        "identity": {"hw_id": 31, "dsp_version": 113, "serial": 901173},
+        "verdict": "flex_ht_needs_force_kind",
+        "notes": [
+            "upstream's probe table maps (31, 113) to Generic, which can change master gain, "
+            "mute and the active preset but nothing else",
+        ],
+    },
+    "master": {
+        "gain_db": -18.0,
+        "mute": False,
+        "preset": 1,
+        "source": "Toslink",
+        "dirac": None,
+        "missing": [],
+    },
+    "meters_reported": True,
+    "sources": {
+        "selectable": [],
+        "readable": False,
+        "changeable": False,
+        "reason": "a Flex HT (hw_id 31) has no source table upstream",
+        "active": "Toslink",
+    },
+    "notes": ["per-output gain/mute/delay are not readable over this transport"],
+    "device_index": 0,
+    "book": {"path": "data/device.json", "preset": "den", "updated_at": None, "slots": []},
+    "active_session": None,
+    "preset": {"name": "den", "version": 1, "read_from": "preset"},
+}
+
+DEVICE_PRESETS: dict[str, Any] = {
+    "daemon_url": "http://127.0.0.1:5471",
+    "reachable": True,
+    "error": None,
+    "active": 1,
+    "slots": [
+        {"slot": 0, "name": None, "active": False, "named": False},
+        {"slot": 1, "name": "Film", "active": True, "named": True},
+        {"slot": 2, "name": None, "active": False, "named": False},
+    ],
+    "writes_enabled": False,
+    "store": [{"name": "den", "latest": 1}],
+    "book": {"path": "data/device.json", "preset": "den", "updated_at": None, "slots": []},
+}
+
+DEVICE_LABELS: dict[str, Any] = {
+    "preset": "den",
+    "version": 1,
+    "input": {
+        "1": "L-Front",
+        "2": "R-Front",
+        "3": "LFE",
+        "4": "Center",
+        "5": "L-Surround",
+        "6": "R-Surround",
+        "7": "L-Back",
+        "8": "R-Back",
+    },
+    "output": {
+        "1": "Sat Left",
+        "2": "Sat Right",
+        "3": "Output 3",
+        "4": "Sat C",
+        "5": "Sat SL",
+        "6": "Sat SR",
+        "7": "SubFront",
+        "8": "SubBack",
+    },
+}
+
+#: The 403 body a gated build answers with, so the render check can assert the refusal reaches
+#: the page in the server's own words rather than as "failed".
+DEVICE_REFUSED: dict[str, Any] = {
+    "error": {
+        "code": "device_write_gated",
+        "message": "writing to the device is switched off in this build: WRITES_ENABLED is False",
+        "status": 403,
+        "details": {
+            "writes_enabled": False,
+            "would_post": {"master_status": {"volume": -20.0}},
+            "endpoint": "POST /devices/0/config",
+            "cli_commands": ["minidsp --url http://127.0.0.1:5471 gain -- -20"],
+        },
+    }
+}
+
+
 def write_fixtures(
     directory: Path,
     client: httpx.Client,
@@ -660,6 +762,10 @@ def write_fixtures(
         "session.json": session,
         "events.json": [{"type": e["event"], "data": e["data"]} for e in events],
         "new-session.json": {"session_id": session_id, "status": "running", "profile": "smoke-rig"},
+        "device-status.json": DEVICE_STATUS,
+        "device-presets.json": DEVICE_PRESETS,
+        "device-labels.json": DEVICE_LABELS,
+        "device-refused.json": DEVICE_REFUSED,
     }
     for name, payload in dumps.items():
         (directory / name).write_text(json.dumps(payload, indent=1), encoding="utf-8")

@@ -346,6 +346,60 @@ appeared or vanished. `POST /api/sessions` also grew `calibration`, the id of a 
 calibration to measure through instead of the one the profile names; the run's manifest records
 the file, so an SPL figure says which mic file produced it.
 
+## The box: device controls
+
+Seven paths - nine calls - talk to the minidsp itself through a running **minidsp-rs daemon**
+(`$MINIREW_MINIDSP_URL`: the daemon's unix socket `/tmp/minidsp.sock` when that file exists, else
+`http://127.0.0.1:5380`), the local service that owns the USB stick - not to the sound card,
+which is what `/api/devices` is about ([ADR 0004](adr/0004-minidsp-transport.md) Decision 1). They
+are what the console's "the box" panel drives, and they are the same five decisions
+`minirew device status|preset|source|master|label` makes from a shell; the page says which is which.
+
+| route | what it does |
+| --- | --- |
+| `GET /api/device?device_index=&preset=` | everything in one call: identity and verdict, master gain/mute/preset/source, whether the box reports levels, which inputs it can be switched between, the book's preset of record, and that preset's outputs and labels |
+| `GET /api/device/presets` | the slots the box reports, minirew's name for each, and which stored presets exist |
+| `PATCH /api/device/presets` | `{"active": 2}` recalls a slot (**gated**); `{"names": {"3": "Night"}}` records names - minirew's own, the box has numbers only |
+| `GET /api/device/sources` | the active input plus the selectable list, with `readable`/`changeable` and the reason when they are false |
+| `PATCH /api/device/sources` | `{"source": "Usb"}` - enum name as serde writes it; refused on a box with no source table |
+| `PATCH /api/device/master` | `{"gain_db": -20, "mute": true}`; the pair is a **single** `master_status` body |
+| `GET /api/device/labels` / `PATCH /api/device/labels` | the preset's eight input and eight output names, and a rename that lands as a new **version** of the stored preset |
+| `PUT /api/device/preset-of-record` | `{"preset": "den"}` - the pointer the labels and the output table are read from |
+
+Every one of them requires the bearer token; there is no weaker "device" auth and no unauthenticated
+status route. Three of the four writes are **gated** while [ADR 0004](adr/0004-minidsp-transport.md)
+Decision 5's hardware checklist is unrun, and a refusal is a `403 device_write_gated` that shows its
+work rather than a bare no:
+
+```console
+$ curl -s -X PATCH -H "Authorization: Bearer $MINIREW_API_TOKEN" \
+       -H 'content-type: application/json' -d '{"gain_db": -20}' \
+       http://localhost:8033/api/device/master
+{"error":{"code":"device_write_gated","message":"writing to the device is switched off in this build:
+ WRITES_ENABLED is False ...","status":403,"details":{"writes_enabled":false,
+ "would_post":{"master_status":{"volume":-20.0}},
+ "endpoint":"POST /devices/0/config",
+ "cli_commands":["minidsp --url unix:///tmp/minidsp.sock gain -- -20"]}}}
+```
+
+`would_post` is the exact body the daemon would have received and `cli_commands` the same act in
+`minidsp-rs`' own CLI, so a refusal is reviewable. `active_session` in the status payload is
+non-null while a measurement is running, and a device write then is the same `409 device_busy`
+the audio lock already returns - a sweep in flight and a gain change from the browser are not a
+combination anyone should get to try.
+
+What the box cannot report is answered as *unreported*, never as a zero: per-output gain, mute and
+delay are not in the daemon's device list at all, so they come from the preset of record and are
+labelled as the file's numbers (`read_from: "preset"`), and a box that reports no level meters
+says `meters_reported: false` instead of showing silence. An input source on a Flex HT is the
+honest no of the whole surface: upstream has no `Source::mapping` row for `hw_id` 31, so a write
+would select `NotInstalled` silently rather than fail, and the API says so (`sources.reason`)
+instead of offering the control.
+
+`tests/test_server_device.py` runs all of this against a fake daemon that answers with
+minidsp-rs' own JSON bodies, including the gate open, a Flex HTx with a real source table, and a
+live session holding the box.
+
 ## The console
 
 `GET /ui` serves a build-free single page out of the package - the profile editor, the run
