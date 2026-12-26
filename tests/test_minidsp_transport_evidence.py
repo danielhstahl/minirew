@@ -12,9 +12,9 @@ It also pins the numbers the ADR quotes, so the document cannot drift from the d
 
 The rule the 200 elements line up under, restated for the reader who arrives here first: the Flex
 HTx is the 16-wide member of the family and names an output's controls ``..._<n + 8>_...`` where the
-Flex HT names the same word ``..._<n>_...``.  ``DGain_1_0`` ↔ ``DGain_9_0``, ``Delay_1_0`` ↔
-``Delay_9_0``, ``COMP_1_0_ratio`` ↔ ``COMP_9_0_ratio``, ``Meter_Out_1`` ↔ ``Meter_Out_9``,
-``PEQ_1_1`` ↔ ``PEQ_9_1`` - all at word 136, 784, … , 816, 838 respectively.
+Flex HT names the same word ``..._<n>_...``:  ``DGain_1_0`` ↔ ``DGain_9_0`` at word 826,
+``COMP_1_0_ratio`` ↔ ``COMP_9_0_ratio`` at 829, ``Delay_1_0`` ↔ ``Delay_9_0`` at 833,
+``Meter_Out_1`` ↔ ``Meter_Out_9`` at 816, ``PEQ_1_1`` ↔ ``PEQ_9_1`` at 838.
 """
 
 from __future__ import annotations
@@ -127,6 +127,26 @@ class TestTheTwoMapsAreOneMap:
         assert len(shifted) == 200, "the ADR quotes this number"
         assert len(exact) + len(shifted) == len(ours) == 690
 
+    def test_the_addresses_the_adr_quotes_are_the_addresses_in_the_files(
+        self, ours: dict[str, int], upstream: dict[str, int]
+    ) -> None:
+        """ADR 0004 E6 quotes five pairs by word address; here they are, from the files.
+
+        This exists because the first draft of the ADR had them wrong (136/784/816, from memory
+        instead of from the map) - which is exactly the kind of thing a decision document then
+        carries for years after nobody remembers to re-check it.
+        """
+        quoted = {
+            "DGain_1_0": ("DGain_9_0", 826),
+            "COMP_1_0_ratio": ("COMP_9_0_ratio", 829),
+            "Delay_1_0": ("Delay_9_0", 833),
+            "Meter_Out_1": ("Meter_Out_9", 816),
+            "PEQ_1_1": ("PEQ_9_1", 838),
+        }
+        for our_name, (their_name, word) in quoted.items():
+            assert ours[our_name] == word, our_name
+            assert upstream[their_name] == word, their_name
+
     def test_the_shift_only_ever_applies_to_the_eight_output_side_families(
         self, ours: dict[str, int], upstream: dict[str, int]
     ) -> None:
@@ -172,6 +192,7 @@ class TestTheTwoMapsAreOneMap:
         }
         assert len(input_peqs) == 80, "eight input banks of ten slots, and nothing else outside"
         assert min(input_peqs.values()) == word_space["words"]
+        assert max(input_peqs.values()) == 2_051, "PEQ_8_10 starts here; its slot ends at 2055"
         assert not any(addr < word_space["words"] for addr in input_peqs.values())
 
     def test_the_upstream_map_holds_nothing_else_that_our_preset_lacks(

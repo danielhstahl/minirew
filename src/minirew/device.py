@@ -198,7 +198,7 @@ FORCE_KIND_NOTES = (
     "source selection reports NotInstalled and cannot be changed, so an input-source control has no"
     " transport here (mini-pep.7 stays preset-only until upstream has a flexht definition)",
     "the input PEQ bank is not writable - upstream puts it at words 1656..2055, outside a Flex HT"
-    " preset's whole word space (0..1656) - so a payload carries outputs only, never inputs",
+    " preset's whole word space (0..1655) - so a payload carries outputs only, never inputs",
     "level meters come back only when the device is recognised; a Generic Flex HT reports none, and"
     " minirew does not read levels at all rather than reporting silence as zero",
 )
@@ -480,11 +480,6 @@ class ChannelPayload:
     delay_samples: int | None = None
     peq: tuple[dict[str, Any], ...] = ()
 
-    @property
-    def peq_owned(self) -> bool:
-        """True when the plan owns this output's PEQ block, so the payload clears the leftovers."""
-        return bool(self.peq)
-
     def as_mapping(self) -> dict[str, Any]:
         body: dict[str, Any] = {"index": self.index}
         if self.gain_db is not None:
@@ -531,10 +526,6 @@ class PushPlan:
         review of the file is a review of one output at a time.
         """
         return [channel.as_mapping() for channel in self.channels]
-
-    @property
-    def empty(self) -> bool:
-        return not self.channels
 
     def as_mapping(self) -> dict[str, Any]:
         return {

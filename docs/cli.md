@@ -434,7 +434,7 @@ live writes        disabled (ADR 0004 gate)
      - source selection reports NotInstalled and cannot be changed, so an input-source control has
        no transport here (mini-pep.7 stays preset-only until upstream has a flexht definition)
      - the input PEQ bank is not writable - upstream puts it at words 1656..2055, outside a Flex HT
-       preset's whole word space (0..1656) - so a payload carries outputs only, never inputs
+       preset's whole word space (0..1655) - so a payload carries outputs only, never inputs
      - level meters come back only when the device is recognised; a Generic Flex HT reports none,
        and minirew does not read levels at all rather than reporting silence as zero
 ```
