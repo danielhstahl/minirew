@@ -4,7 +4,7 @@
 # +y towards the front wall, +z up.  Edit them to match your room - the delay-based
 # speaker identification and the level term in `minirew identify` use them.
 #
-# Levels follow the workflow of record (see docs/acquisition.md): -20 dBFS sweeps,
+# Levels follow the workflow of record (see docs/quickstart.md): -20 dBFS sweeps,
 # 75 dB SPL at the listening position, satellites swept 100 Hz - 20 kHz and
 # subwoofers 10 - 150 Hz.
 

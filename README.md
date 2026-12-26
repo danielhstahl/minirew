@@ -50,6 +50,13 @@ minirew smoke                          # UMIK-2 + Flex HT loopback self-test
 minirew measure --rig rigs/ht52.toml --backend alsa --channels L,R,C --resume demo
 ```
 
+That is the shape of the pipeline. The **runbook for a room** - probe the rig, load the UMIK
+calibration, SPL-level the seven outputs, sweep each of them, plan, load the preset into the
+Flex HT, and verify it by re-measuring, with the REW-sized physical notes (mic at ear height
+pointed at the ceiling, -20 dBFS at 75 dB SPL, one output at a time, subs after the satellites)
+is [`docs/quickstart.md`](docs/quickstart.md); `make quickstart-check` replays it on the
+simulated rig.
+
 ## Configuration
 
 `minirew` reads one config file - TOML, YAML or JSON - for everything that is not a
@@ -475,6 +482,7 @@ lifting it is the last section of ADR 0004.
 | `tests/fixtures/` | vendored reference data from a real 5.2 Flex HT rig (presets, UMIK calibration, MSO exports) + `expected.json`, the known-good outcomes transcribed from it |
 | `tests/golden/` | this repo's own expected output - a write plan and the preset it generates - byte-compared by the tests, and deliberately outside `tests/fixtures/` so the manifest keeps claiming only upstream data |
 | `tests/validation/` | the optimiser validation corpus (`mini-lu3.7`): five seeded synthetic rooms, the measurement path, the quality floors (improvement, prediction honesty, runtime), the end-to-end preset check and the closed-loop acceptance runs (`mini-lu3.8`) - the same corpus the `optimiser_validation_corpus` benchmark case fits (§ [tests/validation/README.md](tests/validation/README.md)) |
+| `docs/quickstart.md` | the runbook: a fresh Linux box with a UMIK-2 and a Flex HT to a verified preset - one numbered path, replayed by `make quickstart-check` |
 | `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only |
 | `docs/api.md` | the control API contract: settings and their precedence, bearer auth, the error envelope and its codes, the session lifecycle, the SSE event stream, profiles, devices and plans |
 | `docs/deployment.md` | the box as a service: systemd unit, dedicated user in `audio`, `EnvironmentFile` + token policy, udev rules for the UMIK-2 and the Flex HT, LAN access (bearer header, TLS proxy, tunnel, firewall), the USB sample-rate/latency gotchas, the OCI image |
@@ -520,6 +528,7 @@ make fixtures-fetch       # re-pull the fixtures from the pinned upstream commit
 make addrmap              # regenerate data/minidsp_addr_map.json from the Flex HT presets
 make spike                # re-derive every numeric claim in docs/minidsp-xml.md
 make snapshots            # re-record the three `xml inspect|diff|validate` tables
+make quickstart-check     # replay docs/quickstart.md - the whole runbook - on the fake backend
 make install / make sync  # pip -e '.[dev]' / uv sync
 ```
 

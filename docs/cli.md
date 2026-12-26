@@ -63,8 +63,8 @@ Exit codes are the contract a shell loop branches on:
 | `merge` | merge or average a run's positions, with coherence; `--rew-out DIR` writes the merged curves back as REW measurement exports | no - analyse a fetched run |
 | `identify` | which output drives which speaker | no |
 | `smoke` | the hardware smoke test (UMIK-2 + Flex HT) | no - it is the local hardware test |
-| `rig show/save/validate` | show, write or validate a rig definition | no |
-| `config show/save` | the resolved configuration | no |
+| `rig` | show the rig definition (`--rig FILE`), or write one (`--out PATH`; with no `--rig` that is the built-in 5.2 rig, which is how you start a rig file). Loading a file *is* the validation: a bad key or a bad coordinate is one line on stderr. | no |
+| `config` | the resolved configuration, TOML on stdout (`--format`, `--out` to write it) | no |
 | `xml write/inspect/diff/validate` | the Flex HT preset codec (§ [docs/minidsp-xml.md](minidsp-xml.md)) | no - it is a file tool |
 | `device probe/push` | the box itself, through the minidsp-rs daemon: what is attached and what a plan would send (nothing is written; § [below](#talking-to-the-box)) | no - it talks to USB, not to the control API |
 | `optimize` | a session in, a plan out: `plan.json`, report, REW text, preset - or a folder of REW exports with `--from-rew DIR` (§ [importing a REW measurement](#importing-a-rew-measurement)) | yes (`--remote-session ID`) |

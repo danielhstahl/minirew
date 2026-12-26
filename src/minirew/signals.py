@@ -10,7 +10,7 @@ headroom management lives here:
   signal that would clip either the D/A or the A/d;
 * :class:`SweepSpec` carries the sweep parameters used by a measurement channel,
   including the defaults taken from the reference workflow (see
-  ``docs/acquisition.md``): ``-20 dBFS``, 100 Hz - 20 kHz for satellites and
+  ``docs/quickstart.md``): ``-20 dBFS``, 100 Hz - 20 kHz for satellites and
   10 - 150 Hz for subwoofers.
 
 Sweeps are exponential ("log") sine sweeps in the Farina sense; the *exact*
@@ -31,7 +31,7 @@ from scipy import signal as sps
 
 from .util import db_to_lin, fft_len, lin_to_db, rms, seconds_to_samples
 
-#: Sweep defaults taken from the reference REW workflow (see docs/acquisition.md).
+#: Sweep defaults taken from the reference REW workflow (see docs/quickstart.md).
 DEFAULT_SWEEPS: dict[str, SweepSpec] = {}
 
 

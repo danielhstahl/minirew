@@ -44,6 +44,12 @@ input_latency_correction_s = 0.0
 
 # --------------------------------------------------------------------------
 # [mic] the measuring microphone: calibration file and how levels are read.
+#
+# Where this section is read from: a local `minirew measure` takes the microphone
+# from the rig file (`calibration_file`, `mic_capsule`, `spl_weighting`, ...) or
+# from a stored profile, and this section is what `minirew serve` builds its own
+# rig from when no profile is named - see docs/quickstart.md §4 (deviation 3).
+# Set both the same way and nothing can disagree.
 # --------------------------------------------------------------------------
 [mic]
 # The file that came with the mic, e.g. "cal/umik-7103798.txt" (UMIK .txt or REW .cal).

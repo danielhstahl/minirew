@@ -183,7 +183,7 @@ make test          # scripts/ci/test.sh --no-lint: floor guard, pytest --cov at 
 make bench         # scripts/ci/bench.sh --compare against benchmarks/baseline.json
 ```
 
-The test job runs three more scripts after `test.sh`, and they are the only steps in either
+The test job runs four more scripts after `test.sh`, and they are the only steps in either
 workflow that exercise an installed console script rather than the library:
 
 * `make optimize-check` (`scripts/ci/optimize_check.sh`) measures a synthetic room on the
@@ -208,6 +208,17 @@ workflow that exercise an installed console script rather than the library:
   best-effort step (`scripts/ci/jsdom_install.sh`, always exit 0); with no network the render
   check reports SKIP rather than failing the build. See
   [`docs/web-ui.md`](web-ui.md) §6.
+* `make quickstart-check` (`scripts/ci/quickstart_check.sh`) replays
+  [`docs/quickstart.md`](quickstart.md) - the runbook from a fresh install to a verified Flex
+  HT preset - as the operator types it, on the fake backend: probe, rig file, the calibration
+  refusal and the calibration recorded in the manifest, the SPL run and the trim solve, the
+  `off-level` gate as exit 1, the measurement run, `quality-checks`, merge, delays, `optimize`
+  onto a vendored template, `report --check` / `xml validate` / `xml inspect` / `xml diff`, the
+  `minidsp-rs` payload review (and `--apply`'s refusal), the re-measure and `verify`, and a
+  real `minirew serve` driven over `--remote` including the artefact download. It ends
+  `quickstart: PASS - N documented steps replayed …` and prints, as step 17, the hardware-only
+  steps it could not fake. `--keep DIR` leaves the artefacts, `--verbose` keeps every command's
+  output.
 
 The same `--workflow` idea reaches act itself: `act push --workflow
 .github/workflows/benchmark.yml`, or `-j benchmark` for a single job.

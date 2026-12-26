@@ -2,12 +2,12 @@
 
 Date: 2026-12-25
 Deciders: mini-e39.3 (decision), over the candidate list `mini-e39.2` left in
-[`docs/parity.md`](parity.md)'s `deliberately not` column
+[`docs/parity.md`](../parity.md)'s `deliberately not` column
 Evidence: `configs/minirew.example.toml`, `src/minirew/config.py`, `src/minirew/signals.py`,
 `src/minirew/rig.py`, `rigs/ht52.toml`, `src/minirew/server/static/index.html`,
 [`tests/fixtures/expected.json`](../../tests/fixtures/expected.json) (the recorded rig's own
 choices), [`tests/fixtures/README.md`](../../tests/fixtures/README.md),
-[`docs/parity.md`](parity.md)
+[`docs/parity.md`](../parity.md)
 Relates to: `mini-e39` (epic: "the project has an explicit non-goals list so *much simpler than
 REW* stays true as it grows"), `mini-e39.2` (the parity matrix this ADR turns into a policy),
 ADR [0001](0001-flex-ht-settings-xml-schema.md) (what the device format is *known* to be),
@@ -79,7 +79,7 @@ rather than discovered by somebody whose regression test fails.
 > verify the result by re-measuring.
 
 Everything that is a step in that sentence is in scope, has a command, and is graded in
-[docs/parity.md](parity.md). Everything that is not is out until a ticket makes it in
+[docs/parity.md](../parity.md). Everything that is not is out until a ticket makes it in
 through Decision 6. The sentence is deliberately narrow in each of its qualifiers, and each
 qualifier is a non-goal in disguise:
 
@@ -116,9 +116,9 @@ not have to be had from scratch in six months.
 **Not in that table, on purpose:** the head-room *calculator* (`mini-lu3.10`), on-device preset
 management (`mini-pep.7`), the control path (`mini-yyl.6`). Measurement history in the UI
 (`mini-pep.4`) was in that sentence until it landed as the store - the index, the presets, the
-diff and the retention policy in [docs/data-store.md](../docs/data-store.md).
+diff and the retention policy in [docs/data-store.md](../data-store.md).
 Those are open work with tickets, not non-goals; the distinction is the one
-[docs/parity.md §5](parity.md) already draws between `open` and `deliberately not`.  REW-
+[docs/parity.md §5](../parity.md) already draws between `open` and `deliberately not`.  REW-
 measurement import was in that sentence until `mini-lu3.9` landed it as
 `minirew optimize --from-rew`: reading somebody's measurements is scope, and now it is built.
 
@@ -159,7 +159,7 @@ check). A knob with no assertion is a knob that rots.
 fails when one grows, printing this ADR's path and the three options - so "we did not really add a
 setting" is not available: the number moves or the rule is followed. The same file checks that the
 ADR states the counts it is enforcing, that its defaults table is the live defaults, and that every
-`deliberately not` row in [docs/parity.md](parity.md) is argued for here. Being under the number is
+`deliberately not` row in [docs/parity.md](../parity.md) is argued for here. Being under the number is
 fine and expected - most features should add **zero**, and a feature that nets *minus* one is the
 kind this project wants.
 
@@ -183,7 +183,7 @@ plateau. The local half needed ten flags:
 
 **What it costs.** A second path in `cmd_verify` (local loop vs `--remote`), `src/minirew/verify.py`
 as a module, `tests/test_verify.py` for the parts, `tests/validation/test_closed_loop.py` for the
-loop on corpus rooms, and a section of [docs/cli.md](../docs/cli.md).
+loop on corpus rooms, and a section of [docs/cli.md](../cli.md).
 
 **What it defaults or replaces.** No new config keys and no new rig keys: every acceptance number
 comes from `[optimizer]` already (`target_tolerance_db`, `null_max_hz`, `null_max_depth_db`,
@@ -212,7 +212,7 @@ used REW - had to re-measure to get a plan. Four flags:
 writer), a REW-import path beside `plan_from_session` in `src/minirew/report.py`, four branches
 in `cmd_optimize`/`cmd_merge`, `tests/test_parsers_rew.py` and `tests/test_optimizer_from_rew.py`,
 a REW step in `scripts/ci/optimize_check.sh`, and sections of
-[docs/cli.md](../docs/cli.md) and [docs/optimizer-report.md](../docs/optimizer-report.md).
+[docs/cli.md](../cli.md) and [docs/optimizer-report.md](../optimizer-report.md).
 
 **What it defaults or replaces.** No config keys and no rig keys: smoothing, the fit bounds, the
 crossover and the sub-pair search all come from `[optimizer]` and the rig as already written, and
@@ -243,7 +243,7 @@ of them:
 write gate), two error types, two subcommands in `cli.py`, a fake daemon and three test modules
 (`tests/test_device_transport.py`, `tests/test_device_payload.py`,
 `tests/test_minidsp_transport_evidence.py`), a vendored upstream map in `data/upstream/`, and a
-section here and in [docs/cli.md](../docs/cli.md).
+section here and in [docs/cli.md](../cli.md).
 
 **What it defaults or replaces.** Zero config keys, zero rig keys and zero web controls. The counted
 flag total moves **249 → 254** and every one of those five is an inherited global
@@ -353,8 +353,8 @@ rather than a new flag.
 | --- | --- | --- | --- | --- |
 | `bass_management.center_hz` | 100 Hz in the calibrated preset (80 Hz survives in the earlier `channel_and_bm.xml`) | **80 Hz** | a 80 Hz centre corner is the more common arrangement, a mixed corner is *warned about* rather than hidden, and the shipped value reproduces a documented stage of the rig instead of inventing a third | `center_hz = 100.0` |
 | `layout.speakers[].spl_target_db` | **68 dB SPL** reference (`68 − measured SPL` is their trim rule), subs measured 73.3/73.8 dB | **75.0 dB** for every speaker | an absolute SPL is a property of the monitor gain and the room, not of the tool; 75 dB is a safe reference for the UMIK-2 + Flex HT pairing this repo is built around, and the *rule* - `reference − measured` - is what is reproduced, not the number | `spl_target_db = 68.0` per channel (`--target SubFront=78` style overrides exist for the subs) |
-| sweep play level | **−10 dBFS pink**, Flex HT at −34 dB, for the gain stage | **−20 dBFS peak** log sweep | one notch of peak headroom keeps the sub cascade out of the clip verdict at the SPL the reference rig ran at, and clip-retry exists precisely because a level can be wrong | `--level -10` (and the Flex HT at −34 dB), as [docs/parity.md §3/§4](parity.md) spell out |
-| no PEQ on the satellites | their `doingpeq.txt` is a decision to leave the satellites alone - head-room over accuracy | cut-only PEQ designed on **every** class, within the budget | designing cuts *is* the product, and a bounded cut is a better result than no correction; the difference is one flag, not a rebuild | `minirew optimize --channel SubFront --channel SubBack` - plan the subs only, so the satellites get trims, delays and crossovers and no PEQ (this is the worked version in [docs/parity.md §4](parity.md); `--max-filters` is global and is *not* how you silence one class) |
+| sweep play level | **−10 dBFS pink**, Flex HT at −34 dB, for the gain stage | **−20 dBFS peak** log sweep | one notch of peak headroom keeps the sub cascade out of the clip verdict at the SPL the reference rig ran at, and clip-retry exists precisely because a level can be wrong | `--level -10` (and the Flex HT at −34 dB), as [docs/parity.md §3/§4](../parity.md) spell out |
+| no PEQ on the satellites | their `doingpeq.txt` is a decision to leave the satellites alone - head-room over accuracy | cut-only PEQ designed on **every** class, within the budget | designing cuts *is* the product, and a bounded cut is a better result than no correction; the difference is one flag, not a rebuild | `minirew optimize --channel SubFront --channel SubBack` - plan the subs only, so the satellites get trims, delays and crossovers and no PEQ (this is the worked version in [docs/parity.md §4](../parity.md); `--max-filters` is global and is *not* how you silence one class) |
 
 The same table is the answer to "does the default match what the user did?" - yes for
 the crossover topology and corner, the target curve, the cut-only policy, the delay reserve, the

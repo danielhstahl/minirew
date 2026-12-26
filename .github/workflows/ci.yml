@@ -109,6 +109,13 @@ jobs:
       # sound card, no node, nothing to skip.
       - name: Headless CLI check (minirew --remote end to end)
         run: bash scripts/ci/headless_check.sh
+      # The quickstart runbook (mini-e39.1): docs/quickstart.md is a promise that the steps work
+      # in order on a fresh box, so the page is replayed here - install artefacts aside, every
+      # documented command, in order, on the fake backend, through the console script, with the
+      # documented exit codes asserted. The script's last step is the list of what it could not
+      # fake (a real UMIK-2, a real Flex HT, a real room).
+      - name: Quickstart runbook replay (docs/quickstart.md, no hardware)
+        run: bash scripts/ci/quickstart_check.sh
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v4
