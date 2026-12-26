@@ -56,6 +56,7 @@ from ..errors import (
     SettingsXmlError,
     TargetCurveError,
 )
+from ..history import HistoryError, SchemaVersionError
 from ..logging import get_logger, log_with_fields
 
 #: Reason phrases for the plain HTTP exceptions FastAPI raises itself (unknown route,
@@ -85,6 +86,8 @@ ERROR_MAP: tuple[tuple[type[BaseException], int, str], ...] = (
     (TargetCurveError, 400, "invalid_target_curve"),
     (CalibrationError, 400, "invalid_calibration"),
     (ConfigError, 400, "invalid_config"),
+    (SchemaVersionError, 503, "store_unavailable"),
+    (HistoryError, 400, "invalid_history"),
     (PlanningError, 400, "invalid_plan"),
     (DeviceNotFoundError, 503, "device_not_found"),
     (BackendError, 503, "backend_unavailable"),

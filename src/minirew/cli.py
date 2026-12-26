@@ -59,6 +59,7 @@ from typing import Any
 
 from . import __version__
 from .audio_io import get_backend
+from .compare import compare_plans, compare_sessions, plan_diff_table, session_diff_table
 from .config import AppConfig, load_config
 from .delay import ARRIVAL_MODES, MeasuredIR, SubMerge, distance_from_positions, extract_delays
 from .device import (
@@ -72,6 +73,7 @@ from .device import (
 from .errors import ConfigError, MinirewError
 from .fake import fake_backend_for
 from .hardware_smoke import run_smoke
+from .history import RetentionPolicy
 from .identify import IdentificationAssistant, IdentificationReview
 from .kinds import cli_kinds, rig_for_kinds
 from .logging import ENV_LOG_FORMAT, ENV_LOG_LEVEL, ENV_LOG_LEVEL_ALT, get_logger, setup_logging
@@ -945,6 +947,259 @@ def cmd_profiles(args: argparse.Namespace) -> int:
     raise ConfigError(f"unknown profiles subcommand {action!r}")
 
 
+# ---------------------------------------------------------------------------------
+# history: the store's own command (``mini-pep.4``)
+#
+# Everything the API can list, delete, annotate, diff and prune, from a shell - on the local
+# directories or over ``--remote``, with the same JSON either way.  The reason this is not
+# "just use curl" is the same reason `minirew sessions` exists: the operator standing in front
+# of the rig has a shell and a deadline, and a prune that only exists behind an HTTPS call is
+# a prune that happens by hand at midnight.
+# ---------------------------------------------------------------------------------
+
+
+def history_store_for(args: argparse.Namespace) -> Any:
+    """The store for ``--root``/``--data-dir`` (imported lazily: no fastapi, no sqlite cost up front)."""
+    from .history import HistoryStore, StoreRoots
+
+    roots = StoreRoots.resolve(
+        root=getattr(args, "root", None) or None, data_dir=getattr(args, "data_dir", None) or None
+    )
+    return HistoryStore(roots)
+
+
+def history_rows(args: argparse.Namespace) -> list[dict[str, Any]]:
+    """The listing as plain rows, whether it came from the local store or from a server."""
+    if remote_url_of(args):
+        client = remote_client(args)
+        payload = client.get("/api/history", **_history_query(args))
+        return list(payload.get("entries") or [])
+    store = history_store_for(args)
+    return [
+        entry.to_json_dict()
+        for entry in store.rows(
+            getattr(args, "kind", None),
+            since=getattr(args, "since", None),
+            until=getattr(args, "until", None),
+            search=getattr(args, "search", None),
+            limit=getattr(args, "limit", None),
+        )
+    ]
+
+
+def _history_query(args: argparse.Namespace) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in {
+            "kind": getattr(args, "kind", None),
+            "since": getattr(args, "since", None),
+            "until": getattr(args, "until", None),
+            "search": getattr(args, "search", None),
+            "limit": getattr(args, "limit", None),
+        }.items()
+        if value is not None
+    }
+
+
+HISTORY_COLUMNS = ["kind", "id", "created", "size", "inputs", "note"]
+
+
+def history_table(rows: Sequence[Mapping[str, Any]]) -> str:
+    """The one table shape ``history list`` prints locally and remotely."""
+    return format_table(
+        list(HISTORY_COLUMNS),
+        [
+            [
+                str(row.get("kind") or ""),
+                str(row.get("id") or ""),
+                str(row.get("created_at") or ""),
+                f"{int(row.get('size_bytes') or 0) / 1024.0:.0f}k"
+                if row.get("size_bytes")
+                else "-",
+                str(row.get("inputs_hash") or "")[:12] or "-",
+                str(row.get("notes") or ""),
+            ]
+            for row in rows
+        ],
+        align="<<<<<^",
+    )
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    """``minirew history``: list, show, annotate, diff and prune everything that is stored."""
+    action = str(args.history_command)
+    if action == "list":
+        rows = history_rows(args)
+        text = history_table(rows) or "nothing stored yet"
+        return _emit(
+            {"count": len(rows), "entries": rows},
+            args.json,
+            text,
+        )
+    if action == "stats":
+        if remote_url_of(args):
+            payload = remote_client(args).get("/api/history/stats")
+        else:
+            payload = history_store_for(args).stats()
+        kinds = payload.get("kinds") or {}
+        text = format_table(
+            ["kind", "count", "size", "first", "last"],
+            [
+                [
+                    kind,
+                    str(row.get("count")),
+                    f"{int(row.get('size_bytes') or 0) / 1024.0:.0f}k",
+                    str(row.get("first_at") or "-"),
+                    str(row.get("last_at") or "-"),
+                ]
+                for kind, row in kinds.items()
+            ],
+            align="<<>>>",
+        )
+        header = (
+            f"data dir {payload['data_dir']}  (schema v{payload['schema_version']}, "
+            f"{payload['total_count']} entries, {payload['total_bytes'] / 1048576.0:.1f} MiB)\n"
+            f"runs     {payload['roots']['runs']}"
+        )
+        return _emit(payload, args.json, f"{header}\n{text}")
+    if action == "show":
+        kind, ident = str(args.kind), str(args.id)
+        if remote_url_of(args):
+            payload = remote_client(args).get(f"/api/history/{kind}/{ident}")
+        else:
+            entry = history_store_for(args).entry(kind, ident)
+            payload = entry.to_json_dict()
+        return _emit(payload, args.json, str(payload.get("path") or entry_path_text(payload)))
+    if action == "note":
+        kind, ident = str(args.kind), str(args.id)
+        note = "" if args.clear else str(args.note or "")
+        if remote_url_of(args):
+            payload = remote_client(args).put(f"/api/history/{kind}/{ident}/notes", {"note": note})
+        else:
+            payload = history_store_for(args).note(kind, ident, note).to_json_dict()
+        return _emit(payload, args.json, f"{kind} {ident}: {payload.get('notes') or '(no note)'}")
+    if action == "diff":
+        return cmd_history_diff(args)
+    if action == "prune":
+        return cmd_history_prune(args)
+    raise ConfigError(f"unknown history subcommand {action!r}")
+
+
+def entry_path_text(payload: Mapping[str, Any]) -> str:
+    """One line about an entry for the text output (kind, when, and the note)."""
+    return (
+        f"{payload.get('kind')} {payload.get('id')}  {payload.get('created_at')}"
+        f"  inputs {(payload.get('inputs_hash') or '')[:12]}\n"
+        f"note: {payload.get('notes') or '(none)'}"
+    )
+
+
+def cmd_history_diff(args: argparse.Namespace) -> int:
+    """``minirew history diff LEFT RIGHT``: what changed between two sessions or two plans."""
+    kind = str(getattr(args, "kind", None) or "session")
+    if kind not in ("session", "plan"):
+        raise ConfigError("history diff compares a session or a plan (default: session)")
+    if remote_url_of(args):
+        payload = remote_client(args).get(
+            "/api/history/diff",
+            kind=kind,
+            left=args.left,
+            right=args.right,
+            **({"band": args.band} if args.band else {}),
+        )
+    else:
+        if kind == "session":
+            left, right = _local_run(args, args.left), _local_run(args, args.right)
+            payload = compare_sessions(left, right, band=args.band or "1/6")
+        else:
+            left = _local_plan(args, args.left)
+            right = _local_plan(args, args.right)
+            payload = compare_plans(left, right)
+    text = (
+        session_diff_table(payload, only_changed=bool(args.only_changed))
+        if kind == "session"
+        else plan_diff_table(payload)
+    )
+    summary = payload.get("summary") or {}
+    head = (
+        f"{kind} {args.left} -> {args.right}: {summary.get('verdict')}"
+        f" ({', '.join(f'{k}={v}' for k, v in (summary.get('counts') or {}).items() if v)})"
+    )
+    code = 0
+    if args.fail_on_change and str(summary.get("verdict") or "same") != "same":
+        code = RESULT_FAILED_EXIT
+    return _emit_as(payload, args.json, f"{head}\n{text}", code)
+
+
+def _local_run(args: argparse.Namespace, run_id: str) -> Path:
+    root = Path(getattr(args, "root", None) or "runs")
+    directory = root / run_id
+    if not (directory / "manifest.json").is_file():
+        raise ConfigError(f"no session {run_id!r} in {root} (see `minirew sessions`)")
+    return directory
+
+
+def _local_plan(args: argparse.Namespace, plan_id: str) -> Path:
+    root = Path(getattr(args, "root", None) or "runs")
+    directory = root / "plans" / plan_id
+    if not (directory / "plan.json").is_file():
+        raise ConfigError(f"no plan {plan_id!r} in {root / 'plans'} (see `minirew optimize`)")
+    return directory
+
+
+def history_policy_args(args: argparse.Namespace) -> dict[str, Any]:
+    """The retention policy as a mapping (shared by the local and remote prune paths)."""
+    return {
+        "keep_last": int(args.keep_last),
+        "keep_days": None if not args.keep_days else int(args.keep_days),
+        "kinds": list(args.kinds) if args.kinds else None,
+        "protect_noted": not args.no_protect_noted,
+        "protect_referenced": not args.no_protect_referenced,
+        "protect_unfinished": not args.no_protect_unfinished,
+        "dry_run": not bool(args.apply),
+        "force": bool(args.force),
+    }
+
+
+def cmd_history_prune(args: argparse.Namespace) -> int:
+    """``minirew history prune``: apply the retention policy (a dry run unless ``--apply``)."""
+    policy = history_policy_args(args)
+    if remote_url_of(args):
+        payload = remote_client(args).post("/api/history/prune", policy)
+    else:
+        store = history_store_for(args)
+        plan = store.prune(
+            RetentionPolicy.from_mapping(policy),
+            dry_run=bool(policy["dry_run"]),
+            force=bool(policy["force"]),
+        )
+        payload = plan.as_dict()
+    rows = payload.get("prune") or []
+    deleted = payload.get("deleted") or []
+    failed = payload.get("failed") or []
+    text = "\n".join(
+        [
+            f"{policy['keep_last']} kept per kind"
+            + (f", up to {policy['keep_days']} days old" if policy["keep_days"] else "")
+            + (
+                f": would delete {len(rows)} entries"
+                f" ({int(payload.get('size_bytes') or 0) / 1048576.0:.1f} MiB)"
+                if policy["dry_run"]
+                else f": deleted {len(deleted)} entries"
+                + (f", refused {len(failed)}" if failed else "")
+            ),
+            history_table(rows) if rows else "nothing to delete",
+        ]
+        + [f"  refused {row['kind']} {row['id']}: {row['error']}" for row in failed]
+    )
+    return _emit(payload, args.json, text)
+
+
+def remote_history(args: argparse.Namespace, client: RemoteClient) -> int:
+    """``--remote`` history: the same commands against a running server."""
+    return cmd_history(args)
+
+
 def _plan_stamp(text: str | None) -> datetime | None:
     """Parse ``--stamp``: an ISO-8601 date-time to write into ``<lastsaved>``.
 
@@ -1322,6 +1577,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         token=args.token,
         root=args.root,
         backend=args.backend,
+        data_dir=getattr(args, "data_dir", None),
         allow_unauthenticated=bool(getattr(args, "allow_unauthenticated", False)),
         ui=getattr(args, "ui", None),
     )
@@ -1890,6 +2146,7 @@ REMOTE_COMMANDS: dict[str, Any] = {
     "summary": remote_summary,
     "quality-checks": remote_quality_checks,
     "profiles": remote_profiles,
+    "history": remote_history,
     "fetch": remote_fetch,
     "optimize": remote_optimize,
     "report": remote_report,
@@ -2359,6 +2616,125 @@ def build_parser() -> argparse.ArgumentParser:
     _add_remote_options(pr)
     pr.set_defaults(func=cmd_profiles)
 
+    # --- history: everything the store holds (``mini-pep.4``) -------------------
+    p = sub.add_parser(
+        "history",
+        help="the store: list, show, annotate, diff and prune every artefact",
+    )
+    history_sub = p.add_subparsers(dest="history_command", required=True)
+
+    def _history_store_args(parser: argparse.ArgumentParser) -> None:
+        """The two directories a history command reads (both are optional, both have defaults)."""
+        parser.add_argument(
+            "--root",
+            default=None,
+            help="run store (sessions live here, with profiles/ and plans/ beside them)",
+        )
+        parser.add_argument(
+            "--data-dir",
+            dest="data_dir",
+            default=None,
+            help="history store: the SQLite index, calibrations, targets, presets"
+            " (default $MINIREW_DATA_DIR or ~/.local/share/minirew)",
+        )
+
+    h = history_sub.add_parser("list", help="what is stored, newest first")
+    _history_store_args(h)
+    h.add_argument(
+        "--kind",
+        help="one kind, or comma-separated (profile, calibration, target, preset, session, plan)",
+    )
+    h.add_argument("--since", metavar="WHEN", help="only from this date or date-time (inclusive)")
+    h.add_argument("--until", metavar="WHEN", help="only up to this date or date-time (inclusive)")
+    h.add_argument("--search", help="substring of id, title, note or inputs hash")
+    h.add_argument("--limit", type=int, help="newest N")
+    _add_remote_options(h)
+    h.set_defaults(func=cmd_history)
+
+    h = history_sub.add_parser("show", help="one entry, with what its kind can say about itself")
+    _history_store_args(h)
+    h.add_argument("kind", help="profile, calibration, target, preset, session or plan")
+    h.add_argument("id", help="the entry's id (a run id, a plan id, a file name)")
+    _add_remote_options(h)
+    h.set_defaults(func=cmd_history)
+
+    h = history_sub.add_parser("note", help="annotate an entry (what was changed, why it was kept)")
+    _history_store_args(h)
+    h.add_argument("kind", help="profile, calibration, target, preset, session or plan")
+    h.add_argument("id", help="the entry's id")
+    h.add_argument("--note", help="the sentence to attach to it")
+    h.add_argument("--clear", action="store_true", help="remove the note instead")
+    _add_remote_options(h)
+    h.set_defaults(func=cmd_history)
+
+    h = history_sub.add_parser(
+        "diff", help="compare two sessions or two plans (last month vs today)"
+    )
+    _history_store_args(h)
+    h.add_argument("left", help="the older id")
+    h.add_argument("right", help="the newer id")
+    h.add_argument("--kind", default="session", help="session (default) or plan")
+    h.add_argument("--band", help="smoothing band to compare the response at (default 1/6)")
+    h.add_argument(
+        "--only-changed", action="store_true", help="print only the rows that are not the same"
+    )
+    h.add_argument(
+        "--fail-on-change",
+        dest="fail_on_change",
+        action="store_true",
+        help="exit 1 unless every row is the same (a gate for a nightly check)",
+    )
+    _add_remote_options(h)
+    h.set_defaults(func=cmd_history)
+
+    h = history_sub.add_parser("prune", help="apply a retention policy (dry run unless --apply)")
+    _history_store_args(h)
+    h.add_argument(
+        "--keep-last",
+        dest="keep_last",
+        type=int,
+        default=10,
+        metavar="N",
+        help="always keep the newest N per kind (default 10)",
+    )
+    h.add_argument(
+        "--keep-days",
+        dest="keep_days",
+        type=int,
+        metavar="DAYS",
+        help="keep anything younger than this many days; older goes (beyond --keep-last)",
+    )
+    h.add_argument(
+        "--kind", dest="kinds", action="append", help="restrict the prune to this kind (repeatable)"
+    )
+    h.add_argument(
+        "--no-protect-noted",
+        dest="no_protect_noted",
+        action="store_true",
+        help="delete entries that carry a note too",
+    )
+    h.add_argument(
+        "--no-protect-referenced",
+        dest="no_protect_referenced",
+        action="store_true",
+        help="delete a session even though a stored plan was fitted to it",
+    )
+    h.add_argument(
+        "--no-protect-unfinished",
+        dest="no_protect_unfinished",
+        action="store_true",
+        help="delete a run whose journal says it is not finished",
+    )
+    h.add_argument("--apply", action="store_true", help="actually delete (default: report only)")
+    h.add_argument("--force", action="store_true", help="with --apply, override the protections")
+    _add_remote_options(h)
+    h.set_defaults(func=cmd_history)
+
+    h = history_sub.add_parser("stats", help="counts, sizes and where the store lives")
+    _history_store_args(h)
+    _add_remote_options(h)
+    h.set_defaults(func=cmd_history)
+
     p = sub.add_parser(
         "fetch",
         help="download a remote session's artefacts so the local commands can read them",
@@ -2654,6 +3030,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--root",
         default=None,
         help="store root: run directories, profiles and plans (default: runs_root)",
+    )
+    p.add_argument(
+        "--data-dir",
+        dest="data_dir",
+        default=None,
+        help="history store: the SQLite index, mic calibrations, target curves and preset"
+        " versions (default: $MINIREW_DATA_DIR, else ~/.local/share/minirew); setting it"
+        " without --root also puts the run directories under it",
     )
     p.add_argument(
         "--allow-unauthenticated",

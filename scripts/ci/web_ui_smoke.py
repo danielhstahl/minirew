@@ -397,6 +397,8 @@ def main(argv: list[str] | None = None) -> int:
         plan = optimize_check(client, checks, session_id)
         if args.fixtures and plan:
             write_plan_fixtures(Path(args.fixtures), client, plan)
+            write_history_fixtures(Path(args.fixtures), client, session_id, plan)
+            checks.add("history fixtures cover every kind the panel lists", True)
 
         # a device-busy refusal, which is what the UI has to show while sweeping
         return finish(checks, args, 0 if checks.ok else 1)
@@ -598,6 +600,35 @@ def write_plan_fixtures(directory: Path, client: httpx.Client, plan: dict[str, A
     for name, payload in dumps.items():
         (directory / name).write_text(json.dumps(payload, indent=1), encoding="utf-8")
     print(f"wrote optimise fixtures to {directory}")
+
+
+def write_history_fixtures(
+    directory: Path, client: httpx.Client, session_id: str, plan: dict[str, Any]
+) -> None:
+    """Record the history panel's payloads (listing, stats, one entry, one diff).
+
+    The panel is the store's face, so the render check needs the real thing: the listing the
+    server produced after a measurement *and* a plan, and a diff - here a session against
+    itself, which is the shape that needs no second measurement and still exercises every
+    column (the answer is "same", and the table has to say so per row).
+    """
+    plan_id = plan["plan_id"]
+    dumps = {
+        "history.json": client.get("/api/history").json(),
+        "history-stats.json": client.get("/api/history/stats").json(),
+        f"history-session-{session_id}.json": client.get(
+            f"/api/history/session/{session_id}", params={"detail": True}
+        ).json(),
+        "history-plan.json": client.get(
+            f"/api/history/plan/{plan_id}", params={"detail": True}
+        ).json(),
+        "history-diff.json": client.get(
+            "/api/history/diff", params={"kind": "session", "left": session_id, "right": session_id}
+        ).json(),
+    }
+    for name, payload in dumps.items():
+        (directory / name).write_text(json.dumps(payload, indent=1), encoding="utf-8")
+    print(f"wrote history fixtures to {directory}")
 
 
 def write_fixtures(

@@ -36,6 +36,7 @@ The settings behind all of this (root, bind, port, token, `ui`) are in
 | **Measure** | Pick positions and start runs; watch sweeps arrive live; read the results | `a` all, `1`..`7` one output, `p` mlp, `s` subs, `g` then `m` |
 | **Help** | The reference for the QC verdicts, without leaving the page | - |
 | **Optimise** | Fit the finished run, choose the constraints, download the plan / reports / preset / REW texts, and verify the result against the room | `5` with `Shift` |
+| **History** | Everything the store holds (sessions, plans, presets, calibrations, target curves, profiles): read a row, annotate it, compare two of them, prune what is stale | `6` with `Shift` |
 
 `Esc` closes the toast tray. The shortcuts deliberately do nothing while a field has focus -
 `1` has to be able to type a `1`.
@@ -126,12 +127,40 @@ The arithmetic (what a totals row means, which artefacts count as downloads, wha
 word maps to) is in `planview.js`, which touches no DOM so `scripts/dev/web_js_checks.js`
 can assert it against the real JSON the server writes.
 
-## 6. Files, and why there is no build step
+## 6. History: comparing this month with last month
+
+The History panel is the store's face: one table of everything (`GET /api/history`), filtered
+by kind, by date and by free text, each row carrying the timestamp, the size, the **inputs hash**
+and the **note**. Per row: **open** reads the entry with its detail (a session's journal and QC
+table, a plan's metadata and verifications, a preset's whole version list), **delete** removes
+the artefact and its index row, and the note field writes the sentence only you know -
+"moved the sub forward 10 cm", which is the difference between a stack of timestamps and a
+maintenance log.
+
+**Compare** takes two sessions (or two plans, and the dropdowns only offer the pairing that
+matches the kind you are listing - a session with a session, a plan with a plan) and renders
+the diff per job: level, arrival and response deltas with a `same` / `drift` / `changed` badge
+and the reasons in words - `arrival +0.72 ms (+25 cm of path)` is a speaker that has been
+nudged, `level -2.7 dB` with a response that dropped at the top end is a driver on its way out.
+Every row stays on the table, including the ones that say `same`, because "nothing moved in the
+three months since" is the answer you wanted. The same numbers are in `minirew history diff` and
+in `GET /api/history/diff`, so the page, the CLI and a script agree.
+
+**The store** fieldset is retention: the keep-last / keep-days policy, and two buttons - *prune
+(dry run)* lists what would go and what is protected (noted, referenced by a plan, unfinished),
+*apply it* deletes that list. Dry run first is not decoration: the entries it names are the
+measurements behind a preset somebody may flash.
+
+The panel adds no settings of its own; the policy fields are the two numbers of the documented
+retention policy (§ [data-store.md](data-store.md#retention)).
+
+## 7. Files, and why there is no build step
 
 ```
 src/minirew/server/web.py        routes: /ui, /ui/, /ui/{name}, and / → /ui (302)
 src/minirew/server/plots.py      GET /api/sessions/{id}/plots/{job}
 src/minirew/server/plans.py      POST /api/optimize, the plans and their downloads, verify
+src/minirew/server/history.py    /api/history: the store's list/get/diff/prune + asset uploads
 src/minirew/server/quality.py    the QC verdict rules (shared with the CLI)
 src/minirew/server/static/index.html   the document: rig editor, measure and optimise panels
                               api.js      token, JSON envelope, SSE client
@@ -148,7 +177,7 @@ work on a lab machine with no route outside, and it has to be debuggable with th
 own view-source. `tests/test_server_web.py` asserts the document references only assets that
 ship beside it and contains no external URL.
 
-## 7. Checking it in CI
+## 8. Checking it in CI
 
 ```bash
 make web-check                       # what the CI test job runs
@@ -167,7 +196,7 @@ jsdom is optional (`scripts/ci/jsdom_install.sh`, best effort): with it the rend
 runs, without it the check reports SKIP. A runner with no network must not turn red over an
 npm install.
 
-## 8. Gotchas
+## 9. Gotchas
 
 * **The token query parameter on the stream is not sloppiness.** `EventSource` cannot send
   headers, so `/events` accepts `?access_token=` and `auth_scheme = "query-token"`

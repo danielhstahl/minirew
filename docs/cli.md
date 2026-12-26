@@ -70,6 +70,7 @@ Exit codes are the contract a shell loop branches on:
 | `optimize` | a session in, a plan out: `plan.json`, report, REW text, preset - or a folder of REW exports with `--from-rew DIR` (§ [importing a REW measurement](#importing-a-rew-measurement)) | yes (`--remote-session ID`) |
 | `report` | re-render a stored plan, `--check` a directory of artefacts | yes (`--list`, `--plan-id`) |
 | `verify` | the closed loop: apply the plan, re-measure, score it, refine until the gains plateau (§ below) | yes (`--plan-id`, `--session`) - and locally without `--remote` |
+| `history list/show/note/diff/prune/stats` | the store: every session, plan, preset, calibration, target curve and profile, with notes, a two-session diff and the retention policy (§ [docs/data-store.md](data-store.md)) | yes |
 | `serve` | host the control API (§ [docs/api.md](api.md)) | it *is* the server |
 
 The `no` rows are a rule, not a gap: a command that never touches a sound card has no reason

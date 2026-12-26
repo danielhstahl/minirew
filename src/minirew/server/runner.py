@@ -37,7 +37,7 @@ import json
 import threading
 import uuid
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -353,10 +353,15 @@ class SessionHub:
         run_id: str | None = None,
         resume: bool = False,
         request: dict[str, Any] | None = None,
+        calibration_file: str | None = None,
     ) -> SessionRecord:
         """Validate the request, take the device, start the run thread, return the record."""
         resolved_kinds = resolve_kinds(kinds)
         base_rig = self._rig_for(profile, rig)
+        if calibration_file:
+            # A stored mic calibration (mini-pep.4) is just the rig's own field, set here: one
+            # place where a calibration reaches a measurement, whichever door started the run.
+            base_rig = replace(base_rig, calibration_file=str(calibration_file))
         selected_channels = base_rig.select_channels(None if not channels else list(channels))
         selected_positions = base_rig.select_positions(None if not positions else list(positions))
         session_id = self._new_session_id(run_id)
@@ -407,6 +412,22 @@ class SessionHub:
         if thread is not None:
             thread.join(timeout)
         return self.get(session_id)
+
+    def forget(self, session_id: str) -> None:
+        """Drop a session this process will never speak of again (after its directory is gone).
+
+        The run directory is the journal, so :meth:`get` can rebuild a record from disk; a
+        deleted run must not keep answering from the in-memory copy, which is what
+        ``DELETE /api/history/session/{id}`` calls this for.
+        """
+        with self._lock:
+            if self._active == session_id:
+                return
+            self._records.pop(session_id, None)
+            self._logs.pop(session_id, None)
+            self._cancels.pop(session_id, None)
+            self._threads.pop(session_id, None)
+            self._options.pop(session_id, None)
 
     # -- artefacts ----------------------------------------------------------
 
@@ -800,13 +821,18 @@ def _disk_status(counts: dict[str, int]) -> str:
 
 
 def _run_directories(root: Path) -> list[Path]:
-    """Run directories under ``root`` (those that carry a manifest)."""
+    """Run directories under ``root`` (those that carry a manifest).
+
+    A dot-directory is skipped: ``.history`` is where the store puts itself when its data dir
+    is not writable (see :func:`minirew.history.ensure_roots`), and it carries a
+    ``manifest.json`` of its own - which is a schema version, not a measurement.
+    """
     if not root.is_dir():
         return []
     return [
         path
         for path in sorted(root.iterdir())
-        if path.is_dir() and (path / "manifest.json").is_file()
+        if path.is_dir() and not path.name.startswith(".") and (path / "manifest.json").is_file()
     ]
 
 

@@ -22,10 +22,11 @@ headless.  This module adds the three things an HTTP front end needs and nothing
   and read back *measured vs target vs predicted-post-EQ* per channel, so the promise in the
   report can be checked against the room.
 
-The Flex HT template is supplied two ways and neither needs a new store: ``template_xml``
-carries the operator's current preset export inline, and ``template`` names a file the
-server can already see.  A preset *store* with history is ``mini-pep.4``'s job, not this
-one's.
+The Flex HT template is supplied three ways and none of them needs a path from the client:
+``template_xml`` carries the operator's current preset export inline, ``template`` names a
+file the server can already see, and ``template_preset`` names a version in the preset store
+(:mod:`minirew.history`, ``mini-pep.4``) - which is what lets a plan say "preserve whatever is
+in the box now" without anybody pasting a megabyte of XML.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..config import AppConfig
+from ..history import HistoryError
 from ..logging import get_logger, log_with_fields
 from ..report import plan_from_session, write_artifacts
 from ..util import iso_now
@@ -132,6 +134,12 @@ class OptimizeRequest(BaseModel):
     template_xml: str | None = None
     #: ...or a path to such a file, readable by the server process.
     template: str | None = None
+    #: ...or the name it was saved under in the preset store (``GET /api/history/preset``),
+    #: which is how "plan from the preset the box is actually running" is said over HTTP
+    #: without anybody pasting a path or a megabyte of XML (``mini-pep.4``).
+    template_preset: str | None = None
+    #: Which stored version of it (default: the newest).
+    template_version: int | None = Field(default=None, ge=1)
     #: Ask for a specific plan id (must not exist yet).
     plan_id: str | None = None
 
@@ -803,7 +811,72 @@ def optimize(body: OptimizeRequest, request: Request) -> dict[str, Any]:
     """
     hub = get_hub(request)
     store: PlanStore = get_plans(request)
+    if body.template_preset and not body.template:
+        body = _with_stored_template(body, request)
+    if body.target:
+        body = _with_stored_target(body, request)
     return store.optimize(body, runs_dir=hub.runs_dir)
+
+
+#: The `[target] kind` words the config understands (``config.TargetKind``).
+TARGET_KIND_WORDS = ("flat", "harman", "points", "file")
+
+
+def _with_stored_target(body: OptimizeRequest, request: Request) -> OptimizeRequest:
+    """Resolve ``target`` against the stored target curves, or leave a known word alone.
+
+    ``target`` has always been able to name a curve *file*; this makes it able to name a curve
+    that was uploaded to the store (`GET /api/history/target`), which is how "fit it to the
+    curve I measured the room with last month" is said without a path. Anything that is neither
+    a config word, a readable file nor a stored id is refused here rather than reaching
+    :meth:`TargetConfig.base_points`, which falls through to the Harman table for an unknown
+    kind - and a plan fitted to a curve nobody asked for is a silent wrong answer.
+    """
+    from .history import get_history
+
+    text = str(body.target or "").strip()
+    if not text or text.lower() in TARGET_KIND_WORDS or Path(text).is_file():
+        return body
+    store = get_history(request)
+    try:
+        entry = store.entry("target", text, resync=True)
+    except HistoryError as exc:
+        raise ApiError.not_found(
+            f"target {text!r}: not a stored curve, a config word"
+            f" ({', '.join(TARGET_KIND_WORDS)}) or a readable file",
+            target=text,
+            stored=[row.id for row in store.targets.rows()],
+        ) from exc
+    return body.model_copy(update={"target": str(Path(entry.path))})
+
+
+def _with_stored_template(body: OptimizeRequest, request: Request) -> OptimizeRequest:
+    """Point ``template`` at a stored preset version's file (the preset store is a file store).
+
+    ``PlanStore`` already reads ``template`` as a path, so the store is resolved here rather
+    than given a second code path: the preset *is* a file, and the plan keeps the provenance
+    of which version of it it was fitted onto (both the name in the request and the copy the
+    plan writes beside itself).
+    """
+    from .history import get_history
+
+    store = get_history(request)
+    name = str(body.template_preset or "")
+    try:
+        path = store.presets.path_for(name, body.template_version)
+    except (HistoryError, ValueError) as exc:
+        known = (
+            [item["version"] for item in store.presets.versions(name)]
+            if store.presets.has(name)
+            else []
+        )
+        raise ApiError.not_found(
+            f"stored preset {name!r}"
+            + (f" version {body.template_version}" if body.template_version else ""),
+            preset=name,
+            versions=known,
+        ) from exc
+    return body.model_copy(update={"template": str(path)})
 
 
 @router.get("/api/plans", summary="list plans")

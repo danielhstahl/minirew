@@ -150,6 +150,16 @@ function makeFetch(fixtures, posted) {
     }
     if (target === '/api/sessions') return respond(read('sessions.json'));
     if (target === '/api/plans') return respond(read('plans.json'));
+    if (target === '/api/history' || target.startsWith('/api/history?')) return respond(read('history.json'));
+    if (target === '/api/history/stats') return respond(read('history-stats.json'));
+    if (target.startsWith('/api/history/diff')) return respond(read('history-diff.json'));
+    const stored = /^\/api\/history\/([a-z]+)\/([^/?]+)(?:\?.*)?$/.exec(target);
+    if (stored && fs.existsSync(path.join(fixtures, 'history-' + stored[1] + '-' + stored[2] + '.json'))) {
+      return respond(read('history-' + stored[1] + '-' + stored[2] + '.json'));
+    }
+    if (stored && fs.existsSync(path.join(fixtures, 'history-plan.json'))) {
+      return respond(read('history-plan.json'));
+    }
     if (/^\/api\/plans\/[^/]+\/verification$/.test(target)) return respond(read('plan-verification.json'));
     if (/^\/api\/plans\/[^/]+\/artifacts$/.test(target)) return respond(read('plan-artifacts.json'));
     if (/^\/api\/plans\/[^/]+$/.test(target)) return respond(read('plan.json'));
@@ -440,6 +450,83 @@ async function main() {
       { key: '5', shiftKey: true, bubbles: true }));
     equal('Shift+5 reaches the optimise panel',
       doc.getElementById('panel-plan').classList.contains('hidden'), false);
+  }
+
+  // 10 - the history panel: the store's listing, a note, a diff ------------------
+  const historyJson = fs.existsSync(path.join(fixtureDir, 'history.json'))
+    ? JSON.parse(fs.readFileSync(path.join(fixtureDir, 'history.json'), 'utf8')) : null;
+  if (!historyJson) {
+    console.log('  SKIP  the history panel (no history.json fixture; run web_ui_smoke.py --fixtures)');
+  } else {
+    doc.querySelector('.tab[data-tab="history"]').click();
+    equal('the history panel is shown',
+      doc.getElementById('panel-history').classList.contains('hidden'), false);
+    await until('the store listed itself',
+      () => doc.querySelectorAll('#history-rows tr').length > 0);
+    const rows = Array.from(doc.querySelectorAll('#history-rows tr'));
+    equal('one row per stored artefact', rows.length, (historyJson.entries || []).length);
+    const kinds = Array.from(doc.querySelectorAll('#history-rows tr td:first-child'))
+      .map((cell) => cell.textContent.trim());
+    check('every row says what kind of thing it is',
+      kinds.length > 0 && kinds.every((kind) => kind.length > 0), kinds.join(','));
+    const firstRow = rows[0].textContent;
+    check('a row carries the date, the size and the inputs hash it is found by',
+      /\d{4}-\d{2}-\d{2}/.test(firstRow) && /[\d.]+\s*[kMG]?B/.test(firstRow),
+      firstRow.slice(0, 120));
+    const noted = (historyJson.entries || []).filter((row) => row.notes);
+    check('a note the operator wrote is on the row',
+      noted.length === 0 || rows.some((row) => row.textContent.includes(noted[0].notes)),
+      noted.length + ' noted entries');
+
+    // open a row: its detail block appears (the JSON the server chose for that kind)
+    const open = doc.querySelector('#history-rows button.tiny');
+    check('each row can be opened', !!open);
+    if (open) {
+      open.click();
+      await until('the opened entry rendered its detail',
+        () => doc.querySelector('#history-detail pre.dump'));
+      check('the detail block is a readable dump, not "[object Object]"',
+        (doc.querySelector('#history-detail pre.dump') || {}).textContent
+          ? JSON.parse(doc.querySelector('#history-detail pre.dump').textContent) && true : false,
+        ((doc.querySelector('#history-detail pre.dump') || {}).textContent || '')
+          .trim().replace(/\s+/g, ' ').slice(0, 60));
+      check('picking a row names it (path, inputs, kind)',
+        (doc.getElementById('history-note').textContent || '').length > 10,
+        (doc.getElementById('history-note').textContent || '').slice(0, 90));
+    }
+
+    // the compare dropdowns are paired: two sessions, never a session and a plan
+    const left = doc.querySelectorAll('#history-left option').length;
+    const right = doc.querySelectorAll('#history-right option').length;
+    check('the compare dropdowns offer the pairs the server can diff',
+      left > 1 && right > 1, (left - 1) + ' x ' + (right - 1));
+    const diffFixture = fs.existsSync(path.join(fixtureDir, 'history-diff.json'))
+      ? JSON.parse(fs.readFileSync(path.join(fixtureDir, 'history-diff.json'), 'utf8')) : null;
+    if (diffFixture) {
+      doc.getElementById('history-left').value = diffFixture.left;
+      doc.getElementById('history-right').value = diffFixture.right;
+      doc.getElementById('btn-history-diff').click();
+      await until('the comparison rendered',
+        () => doc.querySelectorAll('#history-diff .grid-table tr').length > 1);
+      const diffRows = doc.querySelectorAll('#history-diff tbody tr');
+      equal('the diff has one row per job the two runs share',
+        diffRows.length, (diffFixture.rows || []).length);
+      const cells = Array.from((diffRows[0] || { querySelectorAll: () => [] }).querySelectorAll('td'))
+        .map((cell) => cell.textContent.trim());
+      check('each row shows level, arrival and response deltas with a verdict',
+        cells.length >= 5 && /same|drift|changed|missing/.test(cells.join(' ')),
+        cells.join(' | ').slice(0, 150));
+      check('the chip names the overall verdict',
+        /same|drift|changed|missing/.test(doc.getElementById('history-diff-chip').textContent),
+        doc.getElementById('history-diff-chip').textContent);
+    }
+
+    // retention: the two numbers are the policy, and the dry run is the default button
+    check('the retention fields carry the documented defaults',
+      doc.getElementById('history-keep-last').value === '10',
+      doc.getElementById('history-keep-last').value);
+    check('the first prune button says it is a dry run',
+      /dry run/.test(doc.getElementById('btn-history-prune').textContent));
   }
 
   const failed = results.filter((row) => !row.ok);

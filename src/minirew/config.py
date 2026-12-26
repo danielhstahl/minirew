@@ -832,6 +832,10 @@ class ApiConfig(_Model):
     log_requests: bool = True
     #: Serve the single-page web console at ``/ui`` (``minirew serve --no-ui`` turns it off).
     ui: bool = True
+    #: History store root (the SQLite index, mic calibrations, target curves, preset
+    #: versions).  Unset means ``$MINIREW_DATA_DIR`` else ``~/.local/share/minirew``;
+    #: setting it *without* ``runs_root`` also moves the run store under it.
+    data_dir: str | None = None
 
     @field_validator("bind")
     @classmethod

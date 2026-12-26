@@ -27,6 +27,7 @@ file's `[api]` section, then the built-in default** - and prints the result befo
 | setting | flag | environment | config | default |
 | --- | --- | --- | --- | --- |
 | store root | `--root` | `MINIREW_API_ROOT` | `[api] root`, else `runs_root` | `runs` |
+| history store | `--data-dir` | `MINIREW_DATA_DIR` | `[api] data_dir` | `~/.local/share/minirew` |
 | bind address | `--bind` | `MINIREW_API_BIND` | `[api] bind` | `127.0.0.1` |
 | port | `--port` | `MINIREW_API_PORT` | `[api] port` | `8080` |
 | bearer token | `--token` | `MINIREW_API_TOKEN` | `[api] token` | none |
@@ -34,7 +35,11 @@ file's `[api]` section, then the built-in default** - and prints the result befo
 | request log line | - | - | `[api] log_requests` | on |
 
 The store root holds one directory per session (the same layout `minirew summary --run-id`
-reads) plus `profiles/` and `plans/` beside them.
+reads) plus `profiles/` and `plans/` beside them. The **history store** holds the SQLite index
+over everything, the mic calibrations, the target curves and the preset versions; setting
+`--data-dir` without `--root` also moves the run directories under it (`<data>/runs`), and an
+unwritable data dir falls back to `<runs>/.history` with one warning rather than a refusal.
+`docs/data-store.md` is its manual.
 
 **A bind that is not loopback without a token is refused before the socket opens** - the
 server would otherwise hand anyone on the network a rig that plays 100 dB sweeps through
@@ -230,11 +235,14 @@ profile. It never takes the device, so a front end may poll it while a run is in
 Its body is flat and every field but the session is optional: `session_id` (or `run_id`),
 `smoothing`, `position`, `channels`, `target`, and the constraints - `max_filters` per
 output, `cut_only`, `min_frequency_hz` / `max_frequency_hz`, `with_multisub` - plus `plots`
-and the template: the current preset export, inline as `template_xml` (what the console
-sends) or as a `template` path the server can already see. Everything left out comes from the
-server's own config, and the constraints that actually ran come back in the answer, so a
-re-plan can be reproduced from the plan itself. A preset *store* is `mini-pep.4`'s job, not
-this one's.
+and the template: the current preset export inline as `template_xml` (what the console
+sends), as a `template` path the server can already see, or as `template_preset` naming a
+version in the preset store (`template_version` picks which one, default newest) so a plan can
+say "preserve what is in the box now" without anybody pasting XML. A `target` may also name a
+stored curve: anything the server can read as a curve file, including
+`GET /api/history/target`'s ids. Everything left out comes from the server's own config, and
+the constraints that actually ran come back in the answer, so a re-plan can be reproduced from
+the plan itself.
 
 It answers `201` with the plan document and the list of artefacts it wrote: `plan.json`,
 `report.md`, `report.html`, the Flex HT preset, one REW-format text per channel, the
@@ -300,6 +308,39 @@ for one finished job - `magnitude` (`x`, `db`, `points`, `octaves` when smoothed
 never asked to draw 96 000 points. `GET /api/exports/{id}/csv` grew the matching QC columns
 (`peak_dbfs`, `snr_db`, `fmax_hz`, `taps`, `latency_ms`, `clnr_db`, `verdict`).
 
+## The store: history, notes, diffs and retention
+
+Six kinds of artefact - `profile`, `calibration`, `target`, `preset`, `session`, `plan` - are
+indexed in one SQLite file under the data dir (`--data-dir`, default `~/.local/share/minirew`;
+§ [docs/data-store.md](data-store.md) for the layout and the migration rules), each row with an
+id, a timestamp, an inputs hash and a note. The index is an index: the run and plan directories
+stay where the CLI puts them, and `sync` reconciles the two, so a run made by `minirew measure`
+on the box shows up in the same listing as one made over HTTP.
+
+| route | what it does |
+| --- | --- |
+| `GET /api/history?kind=&since=&until=&search=&limit=` | every artefact, newest first |
+| `GET /api/history/{kind}` | one kind (a console dropdown) |
+| `POST /api/history/{calibration\|target\|preset}` | store an upload: `text`, `xml`, or `from_plan` |
+| `GET /api/history/{kind}/{id}?detail=` | one entry plus what its kind can say (journal + QC for a session, meta + verifications for a plan, the whole version list for a preset) |
+| `PUT /api/history/{kind}/{id}/notes` | set the note (`{"note": ""}` clears it) |
+| `DELETE /api/history/{kind}/{id}?force=` | artefact and row; `409` for the active session, `409` for a session a plan cites |
+| `GET /api/history/diff?kind=session\|plan&left=&right=` | the comparison; `&table=true` adds the text table |
+| `POST /api/history/prune` | the retention policy, `dry_run: true` by default |
+| `GET /api/history/{kind}/{id}/file` | a stored file, content-addressed name, `?sha=` honoured |
+| `GET /api/history/stats` | counts, sizes, `schema_version`, where the store lives |
+
+A `DELETE` of a session also drops it from the session hub's memory, so a deleted run answers
+`404` on `/api/sessions/{id}` rather than serving a stale record. A session that holds the
+device is refused with `409 session_running` and the `cancel_url` to use first.
+
+The diff is the reason the panel exists: per job it reports level, arrival and spectral
+deviation between the two sessions (a moved speaker shows in arrival - 1 ms is 34 cm of path -
+a dying driver in level and response), and per channel for two plans which filters moved,
+appeared or vanished. `POST /api/sessions` also grew `calibration`, the id of a stored mic
+calibration to measure through instead of the one the profile names; the run's manifest records
+the file, so an SPL figure says which mic file produced it.
+
 ## The console
 
 `GET /ui` serves a build-free single page out of the package - the profile editor, the run
@@ -310,6 +351,8 @@ it. It is public like `/docs` is and can be turned off with `--no-ui` (or `[api]
 ## Testing it
 
 `tests/test_server_api.py` (auth, envelope, logging, system routes),
+`tests/test_server_history.py` (the store over HTTP: two sessions and their plans listed,
+diffed, annotated and deleted; state surviving a restart; presets, calibrations and prune),
 `tests/test_server_sessions.py` (the lifecycle against a gated fake backend, so "live" means
 live), `tests/test_server_sse.py` (event order and the ring), `tests/test_server_quality.py`
 (the verdict rules and the `qc` table), `tests/test_server_plots.py` (decimation and the plot

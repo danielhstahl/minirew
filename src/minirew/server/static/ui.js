@@ -21,7 +21,7 @@
   const planview = R.planview;
 
   const FLEX_OUTPUTS = 8;
-  const PANELS = ['rig', 'measure', 'live', 'results', 'plan'];
+  const PANELS = ['rig', 'measure', 'live', 'results', 'plan', 'history'];
   const HEALTH_POLL_MS = 5000;
   /** What the target dropdown offers when the server did not say (the CLI's two presets). */
   const TARGET_CHOICES = ['', 'flat', 'harman'];
@@ -54,7 +54,10 @@
     templateName: null,
     verifyAfter: null,
     onFinish: null,
-    planSession: null
+    planSession: null,
+    /** the history panel: the listing, the picked row, what the compare dropdowns pair */
+    history: { entries: [], picked: null, dataDir: '', loaded: false },
+    historyPicked: 'session'
   };
 
   // ------------------------------------------------------------------ tiny DOM
@@ -142,6 +145,7 @@
     installLiveButtons();
     installResultsButtons();
     installPlanButtons();
+    installHistoryButtons();
     installKeyboard();
     installHelp();
     global.setInterval(pollHealth, HEALTH_POLL_MS);
@@ -1437,6 +1441,254 @@
     });
   }
 
+  // ------------------------------------------------------------------ history
+  //
+  // The store's own panel: what is on disk, what was said about it, and what changed
+  // between two of them. It is deliberately dumb: every action is one documented call, and
+  // the tables are rendered from the payloads the server already shapes
+  // (`/api/history`, `/api/history/diff`, `/api/history/prune`), so a row here is a row the
+  // CLI prints too.
+
+  function historyQuery() {
+    const query = {};
+    const kind = value('#history-kind', '');
+    const since = value('#history-since', '');
+    const search = value('#history-search', '');
+    if (kind) query.kind = kind;
+    if (since) query.since = since;
+    if (search) query.search = search;
+    return query;
+  }
+
+  function historyPath(entry) {
+    return '/api/history/' + encodeURIComponent(entry.kind) + '/' + encodeURIComponent(entry.id);
+  }
+
+  async function loadHistory() {
+    const chip = $('#history-chip');
+    chip.className = 'chip';
+    chip.textContent = 'reading the store...';
+    try {
+      const query = historyQuery();
+      const path = '/api/history' + (Object.keys(query).length
+        ? '?' + Object.keys(query).map(function (key) {
+          return key + '=' + encodeURIComponent(query[key]);
+        }).join('&') : '');
+      const payload = await api.get(path);
+      state.history.entries = payload.entries || [];
+      state.history.dataDir = payload.data_dir || '';
+      renderHistory();
+      chip.className = 'chip ok';
+      chip.textContent = R.plural(state.history.entries.length, 'entry') +
+        ' in ' + (state.history.dataDir || 'the store');
+    } catch (error) {
+      chip.className = 'chip bad';
+      chip.textContent = 'the store did not answer';
+      fail(error);
+    }
+  }
+
+  function renderHistory() {
+    const rows = $('#history-rows');
+    clear(rows);
+    const picks = { session: [], plan: [] };
+    state.history.entries.forEach(function (entry) {
+      if (entry.kind === 'session' || entry.kind === 'plan') {
+        picks[entry.kind].push(entry);
+      }
+      rows.appendChild(historyRow(entry));
+    });
+    if (!state.history.entries.length) {
+      rows.appendChild(el('tr', {}, [el('td', { colspan: '8', class: 'note' },
+        ['nothing stored yet'])]));
+    }
+    // The compare dropdowns follow the list: diff a session against a session, a plan
+    // against a plan, and never offer a pairing the server would refuse.
+    const wanted = state.history.entries.length && picks[state.historyPicked]
+      ? state.historyPicked : (picks.session.length ? 'session' : 'plan');
+    state.historyPicked = wanted;
+    fillCompare('#history-left', picks[wanted] || []);
+    fillCompare('#history-right', picks[wanted] || []);
+  }
+
+  function fillCompare(selector, entries) {
+    const select = $(selector);
+    if (!select) return;
+    const before = select.value;
+    clear(select);
+    select.appendChild(el('option', { value: '' }, ['(choose one)']));
+    entries.forEach(function (entry) {
+      select.appendChild(el('option', { value: entry.id }, [
+        entry.id + ' \u00b7 ' + (entry.created_at || '').slice(0, 16)
+      ]));
+    });
+    select.value = before && entries.some(function (e) { return e.id === before; }) ? before : '';
+  }
+
+  function historyRow(entry) {
+    const picked = state.history.picked &&
+      state.history.picked.kind === entry.kind && state.history.picked.id === entry.id;
+    // Handlers are attached, not stringified into an attribute: `el` writes attributes.
+    const open = el('button', { class: 'tiny', title: 'read this entry (its note, its files, its detail)' }, ['open']);
+    on(open, 'click', function () { pickHistory(entry); });
+    const drop = el('button', { class: 'tiny danger', title: 'delete the artefact and its index row' }, ['delete']);
+    on(drop, 'click', function () { deleteHistory(entry); });
+    return el('tr', { class: picked ? 'selected' : '', 'data-kind': entry.kind, 'data-id': entry.id }, [
+      el('td', {}, [entry.kind || '']),
+      el('td', {}, [String(entry.id || '')]),
+      el('td', {}, [String(entry.created_at || '').replace('T', ' ').slice(0, 19)]),
+      el('td', { class: 'num' }, [R.bytes(entry.size_bytes)]),
+      el('td', { title: entry.inputs_hash || '' }, [String(entry.inputs_hash || '').slice(0, 12)]),
+      el('td', { class: 'dim small' }, [String(entry.notes || '')]),
+      el('td', {}, [open]),
+      el('td', {}, [drop])
+    ]);
+  }
+
+  async function pickHistory(entry) {
+    state.history.picked = entry;
+    setValue('#history-entry-note', entry.notes || '');
+    renderHistory();
+    const note = $('#history-note');
+    note.textContent = entry.kind + ' ' + entry.id + ' \u00b7 inputs ' +
+      String(entry.inputs_hash || '').slice(0, 12) + ' \u00b7 ' + (entry.path || '');
+    const box = $('#history-detail');
+    clear(box);
+    box.appendChild(el('p', { class: 'note' }, ['reading...']));
+    try {
+      const detail = await api.get(historyPath(entry) + '?detail=true');
+      clear(box);
+      box.appendChild(el('pre', { class: 'dump' }, [JSON.stringify(detail.detail || {}, null, 2)]));
+    } catch (error) {
+      clear(box);
+      box.appendChild(el('p', { class: 'note' }, [R.describe(error)]));
+    }
+  }
+
+  async function deleteHistory(entry) {
+    const word = window.confirm
+      ? window.confirm('delete ' + entry.kind + ' ' + entry.id + ' from the disk?') : true;
+    if (!word) return;
+    try {
+      await api.del(historyPath(entry));
+      toast('deleted ' + entry.kind + ' ' + entry.id, 'ok');
+      await loadHistory();
+    } catch (error) {
+      // A session a plan was fitted to is refused, and the refusal is the useful part.
+      fail(error);
+    }
+  }
+
+  async function saveHistoryNote() {
+    const entry = state.history.picked;
+    if (!entry) { toast('open an entry first', 'bad'); return; }
+    try {
+      await api.put(historyPath(entry) + '/notes', { note: value('#history-entry-note', '') });
+      toast('note saved', 'ok');
+      await loadHistory();
+    } catch (error) { fail(error); }
+  }
+
+  async function runHistoryDiff() {
+    const left = value('#history-left', '');
+    const right = value('#history-right', '');
+    const chip = $('#history-diff-chip');
+    if (!left || !right) { toast('pick the older and the newer entry', 'bad'); return; }
+    chip.className = 'chip';
+    chip.textContent = 'comparing...';
+    try {
+      const diff = await api.get('/api/history/diff', {
+        kind: state.historyPicked || 'session', left: left, right: right
+      });
+      renderHistoryDiff(diff);
+      const summary = diff.summary || {};
+      chip.className = 'chip ' + (summary.verdict_kind || '');
+      chip.textContent = (diff.kind || 'session') + ': ' + (summary.verdict || '?');
+    } catch (error) {
+      chip.className = 'chip bad';
+      chip.textContent = 'the diff failed';
+      fail(error);
+    }
+  }
+
+  function renderHistoryDiff(diff) {
+    const box = $('#history-diff');
+    clear(box);
+    const rows = diff.rows || [];
+    const head = el('tr', {}, [
+      el('th', {}, [diff.kind === 'plan' ? 'channel' : 'job']),
+      el('th', { class: 'num' }, ['level dB']),
+      el('th', { class: 'num' }, ['arrival ms']),
+      el('th', { class: 'num' }, ['response dB']),
+      el('th', {}, ['verdict']),
+      el('th', {}, ['why'])
+    ]);
+    const table = el('table', { class: 'grid-table qc-table' }, [el('thead', {}, [head])]);
+    const body = el('tbody', {}, []);
+    rows.forEach(function (row) {
+      const level = diff.kind === 'plan' ? row.gain_delta_db : row.level_delta_db;
+      const arrival = diff.kind === 'plan' ? row.delay_delta_ms : row.arrival_delta_ms;
+      const spectral = diff.kind === 'plan' ? row.rms_after_delta_db : row.spectral_rms_diff_db;
+      body.appendChild(el('tr', {}, [
+        el('td', {}, [String(diff.kind === 'plan' ? row.channel : row.job)]),
+        el('td', { class: 'num' }, [R.signed(level, 1)]),
+        el('td', { class: 'num' }, [R.signed(arrival, 2)]),
+        el('td', { class: 'num' }, [R.signed(spectral, 1)]),
+        el('td', {}, [chip(String(row.verdict || ''), row.verdict_kind)]),
+        el('td', { class: 'dim small' }, [(row.reasons || []).join('; ') ||
+          (diff.kind === 'plan' ? R.plural(row.filters_left || 0, 'filter') + ' \u2192 ' +
+            R.plural(row.filters_right || 0, 'filter') : '')])
+      ]));
+    });
+    table.appendChild(body);
+    box.appendChild(table);
+    const summary = diff.summary || {};
+    box.appendChild(el('p', { class: 'note' }, [
+      (diff.left || '') + ' \u2192 ' + (diff.right || '') + ': ' + (summary.verdict || '?') +
+      (diff.inputs_same === false ? ' \u00b7 different inputs (different measurements)' : ''),
+      'worst: ' + (summary.worst_job || summary.verdict || '-')
+    ]));
+  }
+
+  async function runHistoryPrune(apply) {
+    const body = {
+      keep_last: Number(value('#history-keep-last', '10')) || 0,
+      keep_days: value('#history-keep-days', '') ? Number(value('#history-keep-days', '0')) : null,
+      dry_run: !apply
+    };
+    const chip = $('#history-prune-chip');
+    chip.className = 'chip';
+    chip.textContent = apply ? 'deleting...' : 'working out what is stale...';
+    try {
+      const plan = await api.post('/api/history/prune', body);
+      chip.className = 'chip ' + (plan.count ? 'warn' : 'ok');
+      chip.textContent = (apply ? 'deleted ' : 'would delete ') + R.plural(
+        apply ? (plan.deleted || []).length : Number(plan.count || 0), 'entry');
+      $('#history-prune-note').textContent = (plan.kept || []).length
+        ? 'kept: ' + (plan.kept || []).slice(0, 6).map(function (row) {
+          return row.kind + ' ' + row.id + ' (' + row.reason + ')';
+        }).join(', ')
+        : 'nothing is protected';
+      if (apply) await loadHistory();
+    } catch (error) {
+      chip.className = 'chip bad';
+      chip.textContent = 'prune failed';
+      fail(error);
+    }
+  }
+
+  function installHistoryButtons() {
+    state.history.entries = [];
+    on('#btn-history-refresh', 'click', function () { loadHistory(); });
+    on('#history-kind', 'change', function () { loadHistory(); });
+    on('#history-since', 'change', function () { loadHistory(); });
+    on('#history-search', 'change', function () { loadHistory(); });
+    on('#btn-history-diff', 'click', function () { runHistoryDiff(); });
+    on('#btn-history-note', 'click', function () { saveHistoryNote(); });
+    on('#btn-history-prune', 'click', function () { runHistoryPrune(false); });
+    on('#btn-history-prune-apply', 'click', function () { runHistoryPrune(true); });
+  }
+
   // ------------------------------------------------------------------ panels
 
   function showPanel(name) {
@@ -1452,6 +1704,10 @@
     });
     if (name === 'results' && state.results) renderResults(state.results);
     if (name === 'plan') renderVerification();
+    if (name === 'history' && !state.history.loaded) {
+      state.history.loaded = true;
+      loadHistory();
+    }
   }
 
   function installTabs() {
@@ -1485,7 +1741,7 @@
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.key === 'Escape') { $('#help').classList.add('hidden'); return; }
       if (event.key === '?') { event.preventDefault(); state.toggleHelp(); return; }
-      if (event.shiftKey && /^[1-5]$/.test(event.key)) {
+      if (event.shiftKey && /^[1-6]$/.test(event.key)) {
         event.preventDefault();
         showPanel(PANELS[Number(event.key) - 1]);
         return;

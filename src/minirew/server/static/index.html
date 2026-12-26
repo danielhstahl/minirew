@@ -52,6 +52,8 @@
           title="Shift+4">Results</button>
   <button class="tab" data-tab="plan" role="tab" aria-controls="panel-plan"
           title="Shift+5">Optimise</button>
+  <button class="tab" data-tab="history" role="tab" aria-controls="panel-history"
+          title="Shift+6">History</button>
 </nav>
 
 <main id="main">
@@ -346,6 +348,81 @@
       <div id="verify-cards" class="cards"></div>
     </fieldset>
   </section>
+
+  <!-- ================= history: everything this store holds ================= -->
+  <section id="panel-history" class="panel hidden" role="tabpanel" aria-labelledby="tab-history">
+    <fieldset id="history-fields">
+      <legend>history &#8212; sessions, plans, presets, calibrations and curves</legend>
+      <div class="row wrap sticky-actions">
+        <label class="field">kind
+          <select id="history-kind" title="what to list (the store's own kinds)">
+            <option value="">everything</option>
+            <option value="session">sessions</option>
+            <option value="plan">plans</option>
+            <option value="preset">presets</option>
+            <option value="calibration">calibrations</option>
+            <option value="target">target curves</option>
+            <option value="profile">profiles</option>
+          </select></label>
+        <label class="field">since
+          <input id="history-since" type="date" title="only from this date"></label>
+        <label class="field grow">search
+          <input id="history-search" type="text" spellcheck="false" autocapitalize="off"
+                 placeholder="id, note or inputs hash"></label>
+        <button id="btn-history-refresh" class="primary" title="r - reload the list">refresh</button>
+        <span id="history-chip" class="chip"></span>
+      </div>
+      <div class="scroller">
+        <table id="history-table" class="grid-table">
+          <thead>
+            <tr><th>kind</th><th>id</th><th>when</th><th>size</th><th>inputs</th>
+                <th>note</th><th>pick</th><th></th></tr>
+          </thead>
+          <tbody id="history-rows"></tbody>
+        </table>
+      </div>
+      <p id="history-note" class="note" role="status">Nothing picked yet: choose a row to read
+        it, annotate it or compare it.</p>
+    </fieldset>
+
+    <fieldset id="history-compare-fields">
+      <legend>compare &#8212; last month against today</legend>
+      <div class="row wrap sticky-actions">
+        <label class="field grow">older
+          <select id="history-left" title="the measurement to compare from"></select></label>
+        <label class="field grow">newer
+          <select id="history-right" title="the measurement to compare to"></select></label>
+        <button id="btn-history-diff" class="primary">compare</button>
+        <span id="history-diff-chip" class="chip"></span>
+      </div>
+      <div id="history-diff" class="cards"></div>
+    </fieldset>
+
+    <fieldset id="history-store-fields">
+      <legend>the store &#8212; notes, presets and retention</legend>
+      <div class="row wrap">
+        <label class="field grow">note for the picked entry
+          <input id="history-entry-note" type="text" spellcheck="false"
+                 placeholder="moved the sub forward 10 cm, re-measured"></label>
+        <button id="btn-history-note">save note</button>
+      </div>
+      <div class="row wrap">
+        <label class="field">keep the last
+          <input id="history-keep-last" type="number" min="0" step="1" value="10"></label>
+        <label class="field">of each kind, and anything younger than
+          <input id="history-keep-days" type="number" min="1" step="1" placeholder="days"
+                 title="blank: no age limit"></label>
+        days
+        <button id="btn-history-prune" title="dry run first: this says what it would delete">
+          prune (dry run)</button>
+        <button id="btn-history-prune-apply" title="delete what the dry run listed">
+          apply it</button>
+        <span id="history-prune-chip" class="chip"></span>
+      </div>
+      <p id="history-prune-note" class="note" role="status"></p>
+      <div id="history-detail" class="cards"></div>
+    </fieldset>
+  </section>
 </main>
 
 <div id="toast" role="status" aria-live="polite"></div>
@@ -362,7 +439,7 @@
       <li><kbd>v</kbd><span>verify the open plan (measure again, then compare)</span></li>
       <li><kbd>s</kbd><span>save the profile (<kbd>Ctrl</kbd>+<kbd>S</kbd> anywhere)</span></li>
       <li><kbd>n</kbd><span>new profile</span></li>
-      <li><kbd>Shift</kbd>+<kbd>1..5</kbd><span>switch panel</span></li>
+      <li><kbd>Shift</kbd>+<kbd>1..6</kbd><span>switch panel</span></li>
       <li><kbd>j</kbd>/<kbd>k</kbd><span>next / previous measurement (Results)</span></li>
       <li><kbd>r</kbd><span>redo the selected measurement</span></li>
       <li><kbd>?</kbd><span>this list, <kbd>Esc</kbd> closes it</span></li>
@@ -377,6 +454,17 @@
         measured post-EQ curve joins them after a verification</span></li>
       <li><span>artefacts</span><span>plan.json, the reports, one REW text per channel and the
         Flex HT preset, when a template came with the request</span></li>
+    </ul>
+    <h2>the history panel</h2>
+    <ul class="keys">
+      <li><span>rows</span><span>every session, plan, preset, calibration, target curve and
+        profile the store knows, newest first, each with the inputs hash that says what made it</span></li>
+      <li><span>compare</span><span>two sessions give level, arrival and response deltas per
+        channel: a moved speaker shows in arrival, a dying driver in level and response</span></li>
+      <li><span>notes</span><span>a note is why a measurement is worth keeping; prune protects
+        anything with one on it</span></li>
+      <li><span>prune</span><span>the first button only reports; <em>apply it</em> deletes, and
+        refuses a session a stored plan was fitted to</span></li>
     </ul>
     <button id="help-close" class="primary">close</button>
   </div>

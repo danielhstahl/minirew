@@ -53,12 +53,12 @@ UI_INDEX = REPO / "src" / "minirew" / "server" / "static" / "index.html"
 #: The ratchet: what the surface is today, measured by the functions below. Raising one needs the
 #: sentence Decision 3 asks for (what it costs, what it replaces or defaults, which step of the
 #: scope sentence needs it) written into the ADR in the same commit.
-MAX_CONFIG_KEYS = 77
+MAX_CONFIG_KEYS = 78
 MAX_RIG_KEYS = 29
-MAX_CLI_COMMANDS = 23
-MAX_CLI_FLAGS = 254
-MAX_ENV_VARS = 11
-MAX_UI_CONTROLS = 35
+MAX_CLI_COMMANDS = 24
+MAX_CLI_FLAGS = 256
+MAX_ENV_VARS = 12
+MAX_UI_CONTROLS = 43
 
 RULE = (
     "a new user-facing setting must replace or default an existing one "

@@ -182,6 +182,10 @@
       return call(path, Object.assign({ method: 'POST', body: body === undefined ? {} : body },
         options || {}));
     },
+    put: function (path, body, options) {
+      return call(path, Object.assign({ method: 'PUT', body: body === undefined ? {} : body },
+        options || {}));
+    },
     del: function (path) { return call(path, { method: 'DELETE' }); },
     download: function (path, options) { return download(path, options); }
   };

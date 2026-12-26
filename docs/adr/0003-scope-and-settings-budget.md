@@ -46,12 +46,13 @@ commit the user-facing surface is:
 
 | surface | count | measured by |
 | --- | --- | --- |
-| config-file keys (`AppConfig`, leaf keys incl. the per-speaker fields) | **77** | `tests/test_settings_budget.py` |
+| config-file keys (`AppConfig`, leaf keys incl. the per-speaker fields) | **78** | `tests/test_settings_budget.py` |
+| server settings (`ServerSettings`, the `serve` surface) | **9** | same |
 | rig-document keys (`Rig`'s own fields; `[[positions]]`/`[[channels]]` count once each) | **29** | same |
-| `minirew` subcommands | **23** | same (`build_parser()`) |
-| long CLI flags, summed over subcommands | **254** | same (see the `mini-lu3.8`, `mini-lu3.9` and `mini-yyl.6` amendments under Decision 3) |
-| `MINIREW_*` environment variables | **11** | same (grep of `src/`) |
-| controls in the web console's static shell (`<input>` + `<select>`) | **35** | same |
+| `minirew` subcommands | **24** | same (`build_parser()`) |
+| long CLI flags, summed over subcommands | **256** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6` and `mini-pep.3` amendments under Decision 3) |
+| `MINIREW_*` environment variables | **12** | same (grep of `src/`) |
+| controls in the web console's static shell (`<input>` + `<select>`) | **43** | same |
 
 Those numbers are a ratchet, not a quota: being under them is not a reason to spend them.
 
@@ -264,6 +265,45 @@ preset went in (`--preset-loaded`). Until a push is enabled that promise is stil
 mechanism, which is exactly what the amendment is spending one command on: the path that will make
 it unnecessary.
 
+
+### Amendment (`mini-pep.3`) - one setting for the store, and the commands that read it
+
+Decision 1's sentence ends at *verify the result by re-measuring*, and the ticket after it is
+the one that asks what the result was **last month**. A preset with nowhere to live
+(`mini-pep.4`'s subject) and a stack of run directories with no notes, no diff and no retention
+policy are the same gap seen from two sides: the rig's history was a directory listing.
+
+One server setting joins the budget, and it is the lowest surface that can carry the store:
+
+| setting | why no lower surface could carry it |
+| --- | --- |
+| `api.data_dir` | the index, the preset versions, the mic calibrations and the target curves are *shared by every rig and every run*, so no rig key and no config leaf can own them; derived from `root` it would be swept by `rm -rf runs`, and derived from nothing it would be a path in six places. Its default (`$XDG_DATA_HOME/minirew`, else `~/.local/share/minirew`, else `/var/lib/minirew`) means the key is normally unset, and an unwritable default falls back to `<root>/.history` with a warning rather than refusing to measure |
+
+`history` is one new command (`list`, `show`, `note`, `diff`, `prune`, `stats`) and two net
+flags on the flag count: the shared pair `--kind`/`--data-dir`, plus the per-subcommand ones
+that carry a decision nothing else can (`--since`, `--until`, `--search`, `--limit`, `--note`,
+`--table`, `--tolerance`, `--fail-on-change`, `--keep-days`, `--keep-last`, `--apply`, `--force`).
+All of it is also HTTP, because the console panel is the same calls; none of it is a *tuning*
+knob, and the rig-document count is unchanged.
+
+The console gains **eight** controls, and every one of them is a question rather than a setting:
+kind, since, search (which rows to show), left and right (which two to compare), the note field
+(what to say about a row), and the two retention numbers the store already defaults to. The
+first draft also had an "only what changed" checkbox on the diff; it is gone, because the diff
+already labels every row `same` / `drift` / `changed` and a filter for a labelled column is a
+second way to lie. That is the ratchet working: eight controls, not nine.
+
+**What it costs.** `src/minirew/history.py` (store, index, migrations, scanners, retention),
+`src/minirew/compare.py`, `src/minirew/server/history.py` (and the preset, calibration and
+target stores in `src/minirew/history.py`),
+`tests/test_history_store.py`, `tests/test_compare.py`, `tests/test_server_history.py`,
+`tests/test_cli_history.py` and [docs/data-store.md](../data-store.md).
+
+**What it defaults or replaces.** No new rig keys and no new config-file keys. The retention
+defaults (keep the newest 10 per kind, protect noted / referenced / unfinished) are defaults, not
+settings; `--root` keeps its old meaning and gains `<data>/runs` only when it was not given;
+`POST /api/optimize`'s new `template_preset` field *replaces* a template somebody had to copy
+onto the server's disk by hand.
 
 ## Decision 4 — the shipped defaults, and where each one comes from
 

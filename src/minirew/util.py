@@ -247,6 +247,23 @@ def slug(text: str, *, maxlen: int = 48) -> str:
     return (out or "x")[:maxlen]
 
 
+#: Characters an id (profile, plan, preset, run) may use.  Everything else is refused
+#: before it becomes a filename, which is also what keeps ``..``, ``/`` and ``\`` out of a
+#: store.  Both doors into the store - the CLI and :mod:`minirew.server.store` - check this
+#: one rule, because a name that parses in one and not the other is a name nobody can use.
+SAFE_NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+#: The one sentence every refusal of a bad id quotes.
+SAFE_NAME_RULE = "letters, digits, dot, dash or underscore, and must not start with a dot"
+
+
+def is_safe_name(text: Any, *, maxlen: int = 64) -> bool:
+    """Whether ``text`` is a usable id: non-empty, bounded, and only :data:`SAFE_NAME_CHARS`."""
+    value = str(text).strip()
+    if not value or len(value) > maxlen or value.startswith("."):
+        return False
+    return not value.strip(SAFE_NAME_CHARS)
+
+
 def unique(values: Iterable[str]) -> list[str]:
     """Order-preserving de-duplication."""
     seen: set[str] = set()

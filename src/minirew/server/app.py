@@ -34,13 +34,16 @@ from fastapi import Depends, FastAPI, Query, Request
 
 from .. import __version__
 from ..calibration import WEIGHTINGS
+from ..compare import DIFF_VERDICTS
 from ..errors import MinirewError
+from ..history import HistoryStore
 from ..logging import get_logger, log_with_fields
 from ..rig import CHANNEL_KINDS
 from ..transfer import SMOOTHING_FRACTIONS
 from ..util import Duration
 from .auth import get_hub, require_token
 from .errors import DOCUMENTED_ERRORS, install_error_handlers
+from .history import router as history_router
 from .plans import PLAN_ARTIFACTS, VERIFY_VERDICTS, PlanStore
 from .plans import router as plans_router
 from .plots import router as plots_router
@@ -63,6 +66,11 @@ TAGS_METADATA: list[dict[str, str]] = [
     {"name": "sessions", "description": "measurement sessions: start, watch, cancel, download"},
     {"name": "optimizer", "description": "POST /api/optimize and the plans it writes"},
     {"name": "profiles", "description": "rig profiles a session can be started from"},
+    {
+        "name": "history",
+        "description": "the store: list, get, annotate, diff and prune every artefact, plus "
+        "stored calibrations, target curves and preset versions",
+    },
     {"name": "system", "description": "health, version, devices"},
     {
         "name": "ui",
@@ -79,12 +87,13 @@ def create_app(
     profiles: ProfileStore | None = None,
     hub: SessionHub | None = None,
     plans: PlanStore | None = None,
+    history: HistoryStore | None = None,
 ) -> FastAPI:
     """Build the API app.  Every hardware-facing collaborator is injectable."""
     resolved = settings or ServerSettings.resolve()
     if config is not None:
         resolved = resolved.with_(config=config)
-    resolved.ensure_dirs()
+    resolved = resolved.ensure_dirs()
     app = FastAPI(
         title="minirew control API",
         version=__version__,
@@ -117,6 +126,11 @@ def create_app(
         runs_dir=resolved.runs_dir,
         config=resolved.config or _default_config(),
     )
+    # One index over all of it (mini-pep.4): sessions, plans, profiles, presets, calibrations
+    # and target curves, each with an id, a timestamp, an inputs hash and a note.  Injectable
+    # for the same reason the hub is: a test (or a second deployment) may keep its history
+    # somewhere else than where its runs live.
+    app.state.history = history or HistoryStore(resolved.store_roots)
     app.state.started_at = time.time()
 
     install_error_handlers(app)
@@ -124,7 +138,7 @@ def create_app(
     install_system_routes(app)
     # Every guarded route documents the envelope it refuses with (see DOCUMENTED_ERRORS):
     # a client switches on error.code, so the codes belong in the OpenAPI document.
-    for router in (profiles_router, sessions_router, plots_router, plans_router):
+    for router in (profiles_router, sessions_router, plots_router, plans_router, history_router):
         app.include_router(router, responses=DOCUMENTED_ERRORS)
     if resolved.ui:
         # The console is public like /docs (its API calls still carry the token), and
@@ -246,6 +260,8 @@ def install_system_routes(app: FastAPI) -> None:
             "mic_capsules": ["left", "right", "first", "mean"],
             "smoothing_options": [f"1/{n}" for n in SMOOTHING_FRACTIONS],
             "qc_verdicts": list(QC_VERDICTS),
+            "diff_verdicts": list(DIFF_VERDICTS),
+            "history": app.state.history.version() if hasattr(app.state, "history") else None,
             "ui": UI_PATH if getattr(app.state.settings, "ui", False) else None,
         }
 
@@ -345,6 +361,7 @@ def banner_text(settings: ServerSettings, *, stream: Any = None) -> None:
         f"minirew {__version__} control API on {settings.url} ({front})",
         f"  auth: {auth}",
         f"  run store: {settings.runs_dir}  backend: {settings.backend}",
+        f"  history: {settings.data_dir}",
     ]
     print("\n".join(lines), file=stream if stream is not None else sys.stderr)
 

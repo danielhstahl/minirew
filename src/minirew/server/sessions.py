@@ -39,6 +39,8 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import get_hub, require_token, require_token_for_stream
+from .errors import ApiError
+from .history import HistoryError
 from .progress import ProgressLog
 from .runner import MEASUREMENT_KINDS, SessionHub
 from .store import media_type
@@ -72,12 +74,29 @@ class SessionRequest(BaseModel):
     run_id: str | None = None
     #: Resume an interrupted run with this id instead of starting a fresh one.
     resume: bool = False
+    #: A stored mic calibration (``GET /api/history/calibration``) to measure through instead of
+    #: the one the profile names.  The serial-numbered file is the difference between a reading
+    #: and an SPL figure, so it belongs in the request that asks for the reading.
+    calibration: str | None = None
 
 
 @router.post("", status_code=202, summary="start a measurement session", dependencies=AUTH)
 def start_session(body: SessionRequest, request: Request) -> dict[str, Any]:
     """Take the device and start a run; the measurement itself happens on a worker thread."""
     hub: SessionHub = get_hub(request)
+    calibration_file: str | None = None
+    if body.calibration:
+        # Resolved here rather than in the hub: the store is the app's, the hub's job is the device.
+        from .history import get_history
+
+        try:
+            calibration_file = str(
+                get_history(request).file_path("calibration", str(body.calibration))
+            )
+        except HistoryError as exc:
+            raise ApiError.not_found(
+                f"stored calibration {body.calibration!r}", calibration=body.calibration
+            ) from exc
     record = hub.start(
         profile=body.profile,
         rig=body.rig,
@@ -88,6 +107,7 @@ def start_session(body: SessionRequest, request: Request) -> dict[str, Any]:
         run_id=body.run_id,
         resume=body.resume,
         request=body.model_dump(exclude_none=True),
+        calibration_file=calibration_file,
     )
     return record.to_json_dict()
 
