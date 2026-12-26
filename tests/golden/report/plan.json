@@ -9,7 +9,7 @@
     "run_id": "fixture",
     "root": "/workspace/tests/golden/report/.work",
     "dir": "/workspace/tests/golden/report/.work/fixture",
-    "created_at": "2026-12-26T07:38:55+00:00",
+    "created_at": "2026-12-26T08:30:23+00:00",
     "backend": "fake",
     "positions": [
       "mlp",
@@ -44,8 +44,8 @@
       },
       {
         "path": "l-mlp/meta.json",
-        "sha256": "9c41284c0aa3550d4c77202b1ce8f27214e269a73bad65f377b86780a5d5b7a4",
-        "bytes": 2175
+        "sha256": "56b2d46a5e75cd5d994f4decfdfea199f0700ab8230f8889ed5a379c5c24a5b8",
+        "bytes": 2176
       },
       {
         "path": "l-seat-2/fr.csv",
@@ -64,17 +64,17 @@
       },
       {
         "path": "l-seat-2/meta.json",
-        "sha256": "b4373974972a10afd9b7cfdebee23c947b150d7bb05d9ca6d33bb111e2f57715",
+        "sha256": "3661003d8faf4aa7ca0c4bb2a1fa7c80147970b33e9c66ec5c12326e21a22753",
         "bytes": 2192
       },
       {
         "path": "manifest.json",
-        "sha256": "661a2ee53c0e6a175e2177ec3e7833f75e9d00ec46acc278e57bd6900cf8c9d2",
+        "sha256": "37f325b9323ecd96fe06091454ebd896a58a55256f2dc88dc485742ad3bb80a6",
         "bytes": 3226
       },
       {
         "path": "state.json",
-        "sha256": "26c7b65d09d711a4828d413abb3c1d6d2e0f555e3776fb2c37e9fd21b26b8a79",
+        "sha256": "f09e8daa55aa78c40366dbef1ae012a3493e89f61c574a492fd483327b3e61a0",
         "bytes": 2757
       },
       {
@@ -94,7 +94,7 @@
       },
       {
         "path": "subback-mlp/meta.json",
-        "sha256": "70ed905143b5face25a0e93b7f4cf1c8982005a60e31138787b9e5f2e5905de1",
+        "sha256": "f54c320893e92eb9e68d36764c48970fec3faf67aa9611d8820c979518ca77c9",
         "bytes": 2175
       },
       {
@@ -114,7 +114,7 @@
       },
       {
         "path": "subback-seat-2/meta.json",
-        "sha256": "7495b58a7dbc5b3c9ca7d82fc070ca1e26665fc74a6ac65ac776071adc964eea",
+        "sha256": "c57e9f041ab812bd5e299877c5a96e2c131265110e801eb98ea8bb74adcb8c5f",
         "bytes": 2182
       },
       {
@@ -134,8 +134,8 @@
       },
       {
         "path": "subfront-mlp/meta.json",
-        "sha256": "beaf42e11fe319aa26c0f63d889f4c49f6965d32656e180e01e49ba9b119381c",
-        "bytes": 2176
+        "sha256": "1cc478b8ea0d644a1f489f144a6cfefb7e16f54c5a1525f471cbb8cf86e98b31",
+        "bytes": 2175
       },
       {
         "path": "subfront-seat-2/fr.csv",
@@ -154,7 +154,7 @@
       },
       {
         "path": "subfront-seat-2/meta.json",
-        "sha256": "7980096cec56e0e7d14a10689bd5e3135f5bee5c27e2b31bc95dce7ea8c3b2ae",
+        "sha256": "82fd5e6056f53e7a45af9b3a19520bebd115ccc32683125a193f4b3d084eecfe",
         "bytes": 2187
       },
       {
@@ -164,11 +164,11 @@
       },
       {
         "path": "summary.json",
-        "sha256": "eac7b74f7b5547fa3256e472bf6be7cd169225254436ccbd3bebb2a47602677e",
+        "sha256": "04c0268c91971a7582fc69ec2eeb3b25095b5949876861abbfd44cf167d6461d",
         "bytes": 18165
       }
     ],
-    "inputs_sha256": "c0af6e006d59410e6e72ff4bfb7e349d9b3f165148e9dc0e3f35069c91fb4d49",
+    "inputs_sha256": "caa63abb54897d63ce27bbc050eae5aabc5d77f5d7b643b5cb3f293c3e2fd650",
     "input_bytes": 6229881
   },
   "rig": {
@@ -381,6 +381,32 @@
       ]
     },
     "summary": "bass management: 1 managed + 2 subwoofer output(s), LR4 at 100 Hz, BM gain -10 dB\n  out  channel      role       high-pass      low-pass        BM dB\n  1    L            satellite  LRHPF_4 100    LRLPF_4 100     -10.0\n  6    SubFront     sub        LRHPF_4 100    LRLPF_4 100     -10.0\n  7    SubBack      sub        LRHPF_4 100    LRLPF_4 100     -10.0\n  bass bus:   chain 2 (first spare output) -> outputs 6, 7  [BM_Mixer_9_2, Out_Mixer_1_5, Out_Mixer_1_6]\n  redirect:   L -> bass bus at -10 dB (100 Hz low-pass)\n  lfe:       LFE -> outputs 6, 7 at +0 dB\n  lfe:      +10 dB owed, paid by the -10 dB bass-management gain (net +0 dB on the sub trim)\n  sums:       3 pair(s), worst |sum|-1 = 0.000 dB (worst at 28.7175 Hz; legs -6.02/-6.02 dB at the corner)\n              half a wavelength at 100 Hz is 1.72 m: the delays have to keep the sub and the satellite inside that or the room hears a hole the preset cannot see\n  bus: 1 redirected feeds at -10 dB sum to -10.0 dB worst case in phase, -10.0 dB if uncorrelated (relative to one full-range channel)\n  routing: declared as BM_Mixer_9_2, Out_Mixer_1_5, Out_Mixer_1_6 - mixer cells are preserved, not synthesised (docs/minidsp-xml.md \u00a78), so pass --template to check a preset actually routes them\n  checks:     OK"
+  },
+  "timing": {
+    "schema": "minirew-timing/1",
+    "seat": "mlp",
+    "reference": "L",
+    "reference_source": "earliest_arrival",
+    "offset_mode": "headroom",
+    "headroom_ms": 12.0,
+    "headroom_source": "default",
+    "applied_offset_ms": 12.0,
+    "arrival_mode": "auto",
+    "spread_ms": 2.5833,
+    "feasible": true,
+    "clamped": [],
+    "sub_merge": {
+      "label": "Sub (merged)",
+      "front": "SubFront",
+      "rear": "SubBack",
+      "relative_delay_ms": 2.707,
+      "merged_offset_ms": 2.5833,
+      "front_relative_ms": 2.5833,
+      "rear_relative_ms": 2.3125,
+      "measured_relative_ms": -0.2708,
+      "lifted_ms": 0.0,
+      "relative_delay_applied_ms": 2.707
+    }
   },
   "headroom": {
     "schema": "minirew-headroom/1",
@@ -1315,11 +1341,11 @@
             },
             {
               "path": "l-mlp/meta.json",
-              "sha256": "9c41284c0aa3550d4c77202b1ce8f27214e269a73bad65f377b86780a5d5b7a4",
-              "bytes": 2175
+              "sha256": "56b2d46a5e75cd5d994f4decfdfea199f0700ab8230f8889ed5a379c5c24a5b8",
+              "bytes": 2176
             }
           ],
-          "sha256": "92b6e493af9941b6bf186b9de1a7192127c2badb1f9d3730704122e98b4ed1f2",
+          "sha256": "5141cd3d3bcd6a25c92f7d06f1a36c54f093b791f7f3bc845a3fba965c25f3ce",
           "warnings": []
         },
         {
@@ -1345,11 +1371,11 @@
             },
             {
               "path": "l-seat-2/meta.json",
-              "sha256": "b4373974972a10afd9b7cfdebee23c947b150d7bb05d9ca6d33bb111e2f57715",
+              "sha256": "3661003d8faf4aa7ca0c4bb2a1fa7c80147970b33e9c66ec5c12326e21a22753",
               "bytes": 2192
             }
           ],
-          "sha256": "cccdeebbf271d211d55b7b42f0ebdc485f19cbc613d577a0d64cf8ffa6ba0cbc",
+          "sha256": "eeec6409e5c221b484d01c1c0db3022b25a6952d0e6aabc810c030ba7de0495d",
           "warnings": []
         }
       ],
@@ -2503,11 +2529,11 @@
             },
             {
               "path": "subfront-mlp/meta.json",
-              "sha256": "beaf42e11fe319aa26c0f63d889f4c49f6965d32656e180e01e49ba9b119381c",
-              "bytes": 2176
+              "sha256": "1cc478b8ea0d644a1f489f144a6cfefb7e16f54c5a1525f471cbb8cf86e98b31",
+              "bytes": 2175
             }
           ],
-          "sha256": "803e682505aa1a0005bfbd806f361c9e7d4091b35766f0670657110ebf47707c",
+          "sha256": "00d22bd26940d03fbafaa1152b7405ef5f19d49e95a81165e2635a41506f60fe",
           "warnings": []
         },
         {
@@ -2533,11 +2559,11 @@
             },
             {
               "path": "subfront-seat-2/meta.json",
-              "sha256": "7980096cec56e0e7d14a10689bd5e3135f5bee5c27e2b31bc95dce7ea8c3b2ae",
+              "sha256": "82fd5e6056f53e7a45af9b3a19520bebd115ccc32683125a193f4b3d084eecfe",
               "bytes": 2187
             }
           ],
-          "sha256": "e2046124c3e23856c3cd6afc244459ce21ff61fe18288d633d6193e149c30e3f",
+          "sha256": "fc6c72b8838b721da0963626d3dd3ab00bfdab97a51be5060c3d74f7f033d24e",
           "warnings": []
         }
       ],
@@ -2971,11 +2997,11 @@
             },
             {
               "path": "subback-mlp/meta.json",
-              "sha256": "70ed905143b5face25a0e93b7f4cf1c8982005a60e31138787b9e5f2e5905de1",
+              "sha256": "f54c320893e92eb9e68d36764c48970fec3faf67aa9611d8820c979518ca77c9",
               "bytes": 2175
             }
           ],
-          "sha256": "ade719be57b0256824ccea6da50e176cc351a10d8fd45f4354adf9dff1b3c51e",
+          "sha256": "67ef430ed6ce9608fa862d83c11f5137d2be4411569635a298df5795e4922015",
           "warnings": []
         },
         {
@@ -3001,11 +3027,11 @@
             },
             {
               "path": "subback-seat-2/meta.json",
-              "sha256": "7495b58a7dbc5b3c9ca7d82fc070ca1e26665fc74a6ac65ac776071adc964eea",
+              "sha256": "c57e9f041ab812bd5e299877c5a96e2c131265110e801eb98ea8bb74adcb8c5f",
               "bytes": 2182
             }
           ],
-          "sha256": "cccf1359f76454156f62a548bb2ac3d04f44e89b5d4b566f03b88db8382d4bbf",
+          "sha256": "736797c1ac7626f7a842d168bba78f5ff411792cb07df287d06bd1370c4ec8e6",
           "warnings": []
         }
       ],
@@ -3428,6 +3454,6 @@
     "joint PEQ: 1 of 3 sections, -2.5 dB of cut against a 6 dB per-section cap"
   ],
   "notes": [
-    "plan built from 6 measurements at 2 seat(s), smoothed 1/6, delays taken at mlp"
+    "plan built from 6 measurements at 2 seat(s), smoothed 1/6, delays taken at mlp, against L at 12.000 ms (headroom, 12 ms reserve)"
   ]
 }

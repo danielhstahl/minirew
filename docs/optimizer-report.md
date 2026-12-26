@@ -59,6 +59,7 @@ The whole ticket in one line: *session in, four artefacts out, and a check that 
 | `--target NAME\|FILE` | override `[target]`: a preset name (`flat`, `harman`) or a curve file |
 | `--max-filters N` | override `optimizer.max_filters_per_output` |
 | `--channel NAME` (repeatable), `--position SEAT`, `--smoothing 1/6\|1/12` | narrow what is planned; `--position` names the seat the delays are aligned against, `--smoothing` must be a band the session actually measured |
+| `--delay-reference CHANNEL`, `--delay-headroom-ms MS` | the two knobs `minirew delays` has always had (`--reference`, `--headroom-ms`), so a plan and a delay table can be given the same convention: which output the delays are measured from, and the reserve put on it so they all stay non-negative. Default: `[delays] reference`/`[delays] headroom_ms`, then "the first output to arrive" and 12 ms. Whatever was used is published in the plan's `timing` block (§2) |
 | `--no-multisub`, `--no-plots` | turn off the pair consolidation, turn off matplotlib |
 | `--stamp ISO-8601` | fix `generated_at`, which makes the artefacts byte-reproducible (§5) |
 | `--dry-run`, `--json`, global `-c config.toml` | print and write nothing; machine output; the config the limits come from |
@@ -83,7 +84,7 @@ that makes each one's input somebody else's output:
 | 3 | [`bassmgmt.plan_from_rig`](../src/minirew/bassmgmt.py) | crossover corners and slope, which outputs are sub outputs, the bass-management gain (-10 dB at 100 Hz by default), and the crossover list the preset will carry |
 | 4 | [`merge.merge_measurements`](../src/minirew/merge.py) | one response per channel out of the seats it was measured at, at the chosen smoothing |
 | 5 | [`optimizer.multisub.consolidate_subs`](../src/minirew/optimizer/multisub.py) | the sub pair's relative gain and delay, and one joint PEQ for the merged pair |
-| 6 | [`delay.extract_delays`](../src/minirew/delay.py) | per-channel delay at one reference seat (the merged pair is timed as one, through the `SubMerge` step 5 hands over) |
+| 6 | [`delay.extract_delays`](../src/minirew/delay.py) | per-channel delay at one reference seat (the merged pair is timed as one, through the `SubMerge` step 5 hands over), against the reference speaker the plan was given - `--delay-reference`, else `[delays] reference`, else the first output to arrive |
 | 7 | [`optimizer.fit_plan`](../src/minirew/optimizer/peq.py) | the biquads per channel, each under a `HeadroomRule` |
 | 8 | this module | curves for the plots, the write-plan mapping, the documents, the hashes |
 
@@ -135,6 +136,7 @@ than half-reading it.
 | `target` | the target set every channel was fitted against, plus its fingerprint and the crossover that cut it (`docs/target-curves.md`) |
 | `limits` | the `[optimizer]` section the fit respected, verbatim (`docs/optimizer-peq.md` §5) |
 | `bass_management` | the policy, the corners per output, the BM gain, the sub outputs and the crossover checks (`docs/bass-management.md`) |
+| `timing` | the `minirew-timing/1` block: which output the delays are measured from (`reference`), whether an operator named it or the plan fell back to the first arrival (`reference_source`), the seat, the reserve and the offset actually applied, the arrival mode, the spread, what was clamped, and the merged pair's applied relative delay (`docs/delay-alignment.md` §9) |
 | `sub_consolidation` | the `minirew-multisub/1` document, when a pair was consolidated: per-sub relative gain/delay, the head-room rule that was used, the merged fit, the search cost |
 | `channels[]` | one per output: `output`, `class`, `group`, `gain_db`, `delay_ms`, `delay_samples`, `peq[]`, `crossover`, `target`, `metrics`, `spl`, `measurements[]` (per-seat file hashes), `warnings`, `notes`, `curves` |
 | `write_plan` | the exact `minirew xml write` mapping this plan produced, so a preset can be re-derived from the document alone |
@@ -215,6 +217,15 @@ always reach the writer that would otherwise have said it out loud. `report.md` 
 under `## Signal-path head-room`, and `report --check` does not require the
 block (§6): a plan whose policy is `off`, or one written before `mini-lu3.10`, publishes no budget
 and is not the less verifiable for it.
+
+The `timing` block gets the same treatment one section earlier, under `## Time alignment`: the
+reference speaker and who named it, the reserve and the offset that was applied, the arrival mode,
+the spread, and the merged pair's relative delay. It is there because a delay column on its own is
+a set of differences with no stated zero point: two plans of one room that pick different reference
+speakers differ by a constant on every output, and a reader who cannot see which speaker was the
+zero has no way to tell that apart from a re-measurement. Like the head-room section it is
+markdown-side (the HTML inlines figures, not budgets), and `report --check` does not require it - a
+REW-import plan has no impulse responses, so it publishes no `timing` block at all.
 
 Given `--template`, `flex-ht-settings.xml` is produced from `plan.write_plan` through
 `config_write.write_plan`, which is where the device's own rules bite: ten PEQ slots per

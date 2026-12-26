@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self, cast
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from .delay import DEFAULT_HEADROOM_MS
 from .errors import ConfigError
 from .util import dumps
 
@@ -819,6 +820,44 @@ class HeadroomBudget(_Model):
         return self
 
 
+class DelayAlignment(_Model):
+    """What a plan's delays are measured against, and the reserve that makes them writable.
+
+    This is the section that makes ``minirew optimize`` agree with ``minirew delays``. Both
+    end up in :func:`minirew.delay.extract_delays`, but only ``delays`` used to expose its
+    reference speaker and its reserve, so a run of ``minirew delays --reference L`` and a plan
+    of ``minirew optimize`` on the same session lined up on only one condition - that ``L``
+    happened to be the first output to arrive. The reference rig's notes name ``L``; a plan
+    that silently timed to the earliest arrival instead was a different convention, one no
+    operator had chosen, and the difference is a constant on every output (``mini-lu3.2``,
+    ``mini-lu3.6``). Anything a plan does not know how to be told about is not policy.
+
+    Two keys, and only two. The arrival picker (``mode``, ``threshold_db``,
+    ``energy_window_ms``) and the ``tight``/``headroom`` switch are left as ``minirew delays``
+    flags and :func:`plan_from_session` arguments rather than config, because they are
+    diagnostics an operator tunes while looking at one run's impulse responses, not a house
+    convention to commit; and the device's own delay range stays a constant in
+    :mod:`minirew.delay`, because it is a fact about the box.
+    """
+
+    #: The output every other delay is measured against.  ``None`` (the default) means "the
+    #: first one to arrive", which the plan records as ``reference_source: earliest_arrival``
+    #: in its ``timing`` block so the fallback is visible instead of silent.
+    reference: str | None = None
+    #: What the reference speaker is given, ms, so that every delay stays non-negative: a Flex
+    #: HT delay word is unsigned.  The reference rig's notes use 12 ms, which is also
+    #: :data:`~minirew.delay.DEFAULT_HEADROOM_MS`.
+    headroom_ms: float = Field(default=DEFAULT_HEADROOM_MS, ge=0.0, le=1000.0)
+
+    @field_validator("reference", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: Any) -> Any:
+        """``reference = ""`` in a TOML file means the same as leaving it out."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
 class LoggingConfig(_Model):
     """Log level/format, read by :func:`minirew.logging.setup_logging`.
 
@@ -905,6 +944,7 @@ class AppConfig(_Model):
     optimizer: OptimizerLimits = Field(default_factory=OptimizerLimits)
     bass_management: BassManagement = Field(default_factory=BassManagement)
     headroom: HeadroomBudget = Field(default_factory=HeadroomBudget)
+    delays: DelayAlignment = Field(default_factory=DelayAlignment)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
     #: Set by the loader, never part of the file itself.

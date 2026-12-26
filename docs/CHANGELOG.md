@@ -29,6 +29,28 @@ tag.
 
 ### Added
 
+* **One delay convention for the plan and the delay table (`mini-lu3`, the epic close).**
+  `minirew optimize` now takes `--delay-reference CHANNEL` and `--delay-headroom-ms MS`, the twins
+  of `delays --reference`/`--headroom-ms`, and both fall back to a new `[delays]` config section
+  (`reference`, `headroom_ms`; the default reserve is the recorded rig's 12 ms). Before this the
+  plan always timed to whichever output arrived first - on the reference rig's layout that is the
+  centre, while the rig's own REW notes aligned to the left - so `optimize` and `delays` disagreed
+  by a constant on every output and nothing said which convention a plan had used.
+  `plan.json` now carries a `minirew-timing/1` block (reference, seat, reserve, who named what,
+  whether anything was clamped, the merged pair's applied relative delay), `report.md` prints it
+  under `## Time alignment`, and `POST /api/optimize` takes `delay_reference`/`delay_headroom_ms`
+  so a remote plan under a convention is the same plan. Refusals, as usual, are one line and exit 2:
+  an unknown reference speaker, a negative reserve, or a timing knob on `--from-rew` (a REW export
+  has no impulse response to time).
+* **The epic's deliverable, proved in one place (`tests/test_optimizer_epic_acceptance.py`).**
+  One 5.2 session on the fake backend, then the epic sentence clause by clause: every output gets
+  all five decisions (PEQ, delay, trim, crossover, predicted post-EQ curve) in one document; the
+  Flex HT constraints hold on the whole plan at once (ten filter slots per output, every filter
+  inside the declared ranges, cut-only, the summed budgets, the LR4 plan with the centre at its own
+  corner, the head-room budget walking every stage of every output); and the two delay surfaces are
+  shown to be the same arithmetic given the same convention - including the sub legs, which match
+  only when `delays` is handed the pair the plan solved, which is the point of that rule.
+
 * **Signal-path head-room (`mini-lu3.10`).** `minidsp/headroom.py` budgets what a plan does to the
   digital level on every output of a Flex HT preset - source level through bass management, the sub
   merges, the PEQ cascade and the output trim - against a clip guard and a configured margin. Every

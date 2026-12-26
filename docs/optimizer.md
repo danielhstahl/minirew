@@ -11,6 +11,7 @@ tests each number is pinned by - is in the engine's own file.
 | `report.py` (`mini-lu3.6`) | nothing - it assembles: the session's plan as `plan.json`, the markdown/HTML report, the REW text, the plots and the Flex HT preset, plus the check CI runs | [`docs/optimizer-report.md`](optimizer-report.md) |
 | `parsers/importers.py` (`mini-lu3.9`) | nothing - it reads: REW's exported measurement text as a `TransferFunction`, and a folder of them as a session the two engines above can plan | [`docs/cli.md § importing a REW measurement`](cli.md#importing-a-rew-measurement) |
 | `minidsp/headroom.py` (`mini-lu3.10`) | what a plan does to the *level* on every output - bass management, the sub merges, the PEQ cascade, the output trim - and what would buy the configured margin back. It is the writer's arithmetic, not a fitting stage, and it is here because the plan's numbers are what it budgets | § [signal-path head-room](#headroom) below |
+| `delay.py` (`mini-lu3.2`, closed by `mini-lu3`) | what the plan's delays are *relative to*: the reference speaker, the reserve on it that keeps every delay word non-negative, and the merged pair timed as one output. Shared with `minirew delays`, so both surfaces now take the same convention - a flag, `[delays]`, or an API field - and the plan publishes which one it used | [`docs/delay-alignment.md` §4, §7](delay-alignment.md) |
 
 They meet in the middle: `consolidate_subs` decides the sub pair's timing and balance, then
 hands the merged curve to `fit_peq` under a `HeadroomRule`. What comes out of all of them is

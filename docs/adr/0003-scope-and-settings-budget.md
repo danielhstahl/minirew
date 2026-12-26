@@ -46,11 +46,11 @@ commit the user-facing surface is:
 
 | surface | count | measured by |
 | --- | --- | --- |
-| config-file keys (`AppConfig`, leaf keys incl. the per-speaker fields) | **83** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6`, `mini-pep.4` and `mini-lu3.10` amendments under Decision 3) |
+| config-file keys (`AppConfig`, leaf keys incl. the per-speaker fields) | **85** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6`, `mini-pep.4`, `mini-lu3.10` and `mini-lu3` amendments under Decision 3) |
 | server settings (`ServerSettings`, the `serve` surface; the retained `config`/`config_path` and the global `--backend` are not counted) | **9** | same |
 | rig-document keys (`Rig`'s own fields; `[[positions]]`/`[[channels]]` count once each) | **29** | same |
 | `minirew` subcommands | **24** | same (`build_parser()`) |
-| long CLI flags, summed over subcommands | **256** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6` and `mini-pep.4` amendments under Decision 3) |
+| long CLI flags, summed over subcommands | **258** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6`, `mini-pep.4` and `mini-lu3` amendments under Decision 3) |
 | `MINIREW_*` environment variables | **12** | same (grep of `src/`) |
 | controls in the web console's static shell (`<input>` + `<select>`) | **43** | same |
 
@@ -63,7 +63,7 @@ rows is one well-meaning ticket away from "why don't we just add a checkbox?". S
 defaults themselves need a home: the epic's definition of done is *reproducing a specific
 recorded calibration*, and `tests/fixtures/expected.json` already carries that rig's own choices
 (100 Hz LR4 everywhere, a Harman +6 dB shelf, cuts only, a 12 ms reserve). Where the shipped
-default differs from the recorded rig - and in four places it does - that has to be written down
+default differs from the recorded rig - and in five places it does - that has to be written down
 rather than discovered by somebody whose regression test fails.
 
 ---
@@ -349,13 +349,67 @@ example once, the calculator reproduces it in `tests/test_minidsp_headroom.py`, 
 that used to say "remember that the sub trim owes the LFE +10 dB" can point at a number in
 `plan.json` instead.
 
+### Amendment (`mini-lu3`) - two keys and two flags so the plan and the delay table agree
+
+The epic's deliverable is one plan per room - PEQ, delays, trims, bass management, a predicted
+post-EQ curve - and its regression bar is the numbers recorded in the reference rig's notes,
+including a time alignment done *relative to the left channel*. `minirew delays` could be told
+that (`--reference L`); `minirew optimize` could not. It called the same `extract_delays`, with
+the library default: the first output to arrive becomes the zero point. On the reference rig's
+geometry that is the centre channel, so the plan every ticket after `mini-lu3.2` graded itself
+against was built on a convention nobody had chosen, and `docs/quickstart.md` §7 - "you do not
+have to feed these numbers anywhere: `optimize` runs both steps itself" - was true about the
+arithmetic and false about the convention. The difference is a constant on every output, which is
+exactly the kind of difference a plan should state rather than embody silently.
+
+The placement order was walked before spending it. A better default fails: "the earliest arrival"
+is already the derived default and cannot be made to mean "L" on a rig where L is not first, and
+shipping `reference = "L"" would hard-wire one room's choice into every other room's plan. A rig
+key fails on the evidence: the rig file is geometry and sweeps, and the reference speaker is a
+convention about the *answer*, not a property of the speaker. So it lands at config, with the
+override flags the operator who is comparing a delay table and a plan in one sitting needs:
+
+| new surface | why no lower surface could carry it |
+| --- | --- |
+| `delays.reference` | which output is the zero point is an operator's convention - the recorded rig's notes name `L`, REW makes you click one, and nothing measured derives it. Default `none` keeps the derived answer (earliest arrival) and the plan now *says* it used the fallback (`timing.reference_source`) |
+| `delays.headroom_ms` | the reserve on that output, needed because Flex HT delay words are unsigned. It already existed as `delay.DEFAULT_HEADROOM_MS` (12 ms, the recorded rig's own reserve, Decision 4); this gives the rig that needs 20 ms a place to say so instead of a flag on every invocation |
+| `optimize --delay-reference CHANNEL` | the flag `minirew delays --reference` already has. Without its twin on `optimize` the two commands could be given different conventions, which is how a plan and a delay table for one room disagree by 0.9 ms on every output |
+| `optimize --delay-headroom-ms MS` | the twin of `delays --headroom-ms`, for the same reason: one comparison, one shell |
+
+**What it costs.** A `[delays]` section in `src/minirew/config.py`, two arguments on
+`plan_from_session` (with the config as their fallback, so `report`, `verify` and the API inherit
+the committed convention without growing flags of their own), a `timing` block in `plan.json`
+(`minirew-timing/1`: reference, seat, reserve, who named what, the merged pair's applied delay),
+a `## Time alignment` section in `report.md`, two fields on `POST /api/optimize`, two branches in
+`cmd_optimize`, `tests/test_optimizer_epic_acceptance.py`, and sections of
+[docs/delay-alignment.md](../delay-alignment.md), [docs/optimizer-report.md](../optimizer-report.md),
+[docs/cli.md](../cli.md) and [docs/api.md](../api.md).
+
+**What it defaults or replaces.** The reserve *defaults* the existing constant
+`delay.DEFAULT_HEADROOM_MS`, so `AppConfig().delays.headroom_ms` is the recorded 12 ms and
+`tests/test_settings_budget.py`'s existing reserve assertion still passes unchanged. Zero serve
+settings, zero rig keys, zero web controls, zero new commands. Two flags that were in the first
+draft are not in this one: `--delay-mode`/`--delay-threshold-db`, because the arrival picker is a
+diagnostic an operator tunes while looking at one run's impulse responses - which is precisely the
+moment `minirew delays` exists for - and not a house convention to commit to a file.
+
+**What it makes unnecessary.** Re-running `minirew delays` to check what a plan's delay column
+means, and the sentence in every doc that had to say "the plan times to the first arrival" next to
+the quickstart step that said "name `L`". It also makes the epic's regression bar reachable from
+the plan itself: `optimize --delay-reference L` on a session synthesised from the recorded offsets
+reproduces the recorded delay table, which is what
+`tests/test_optimizer_epic_acceptance.py` now pins.
+
+**Which step of Decision 1's sentence needs it.** *"per-channel delays and gains"* - the clause
+whose numbers are meaningless until something says what they are relative to.
+
 ## Decision 4 — the shipped defaults, and where each one comes from
 
 These are the defaults a fresh `minirew` ships with, i.e. what `AppConfig()` /
 `DEFAULT_SWEEPS` / `rigs/ht52.toml` produce with no config file at all. The provenance column
 names the recorded rig's choice from
 [`tests/fixtures/expected.json`](../../tests/fixtures/expected.json) where the rig made one; the
-four rows where our default deliberately differs are in Decision 5's table, not hidden here.
+five rows where our default deliberately differs are in Decision 5's table, not hidden here.
 
 | setting | default | lives in | why this number |
 | --- | --- | --- | --- |
@@ -375,7 +429,7 @@ four rows where our default deliberately differs are in Decision 5's table, not 
 | filter ranges | 20 Hz – 8 kHz, **−12 to +12 dB**, Q 0.1–20 (fitter ceiling 10), 0.5 dB step | `[optimizer]` | the device's vocabulary; `min_useful_q = 2.0` and the null rule (`≤300 Hz`, `≤12 dB`) stop the fitter buying a deep narrow notch that is a measurement artefact |
 | fit tolerance / give-up | 1.5 dB tolerance, give up past 18.0 dB, **1.5 s per channel** | `[optimizer]` | a plan must be produced interactively, and a room that needs more than 18 dB of correction has a placement problem, not an EQ problem |
 | multi-sub bounds | **±20 ms, ±12 dB** relative | `optimizer.multisub.DEFAULT_DELAY_BOUND_MS`, `DEFAULT_GAIN_BOUND_DB` | MSO's working range; reproduces the recorded pair's 11.78 ms / 4.21 dB |
-| delay head-room | **12.0 ms** on the reference speaker, `offset-mode = headroom`, whole samples | `delay.DEFAULT_HEADROOM_MS` | the recorded rig's reserve, forced by unsigned device delays |
+| delay head-room | **12.0 ms** on the reference speaker, `offset-mode = headroom`, whole samples | `[delays] headroom_ms`, defaulting to `delay.DEFAULT_HEADROOM_MS` | the recorded rig's reserve, forced by unsigned device delays; the reference *speaker* is Decision 5's fifth row |
 | crossover | **100 Hz, Linkwitz-Riley 4th order (LR4)**, per-channel overrides available | `[bass_management] crossover_hz`, `family`, `order` | the calibrated preset's `LRLPF_4`/`LRHPF_4` pair at 100 Hz on every satellite and both subs |
 | centre corner | **80 Hz** | `bass_management.center_hz` | see Decision 5 (the calibrated preset moved C to 100 Hz too) |
 | bass-management gain | **−10.0 dB** on managed outputs, LFE offset **+10.0 dB**, `lfe_through_bm_gain = true` | `[bass_management]` | the rig's own arithmetic: `BM_DGain = -10` per managed output, so the LFE's −10 dB cancels and the sub trim owes nothing extra |
@@ -386,10 +440,10 @@ four rows where our default deliberately differs are in Decision 5's table, not 
 | logging | `WARNING`, text | `[logging]` | stderr only, so `--json` stays parseable |
 | API | `127.0.0.1:8080`, bearer token required off-loopback | `[api]` | a LAN control surface, not a public endpoint |
 
-## Decision 5 — the four places our default is *not* the recorded rig's choice
+## Decision 5 — the five places our default is *not* the recorded rig's choice
 
 `tests/fixtures/expected.json` is the regression target, so a difference between it and a shipped
-default must be stated, reasoned and reversible. There are four, and each is reversible with data
+default must be stated, reasoned and reversible. There are five, and each is reversible with data
 rather than a new flag.
 
 | key | recorded rig | shipped default | why we ship what we ship | reproduce the rig exactly |
@@ -398,10 +452,11 @@ rather than a new flag.
 | `layout.speakers[].spl_target_db` | **68 dB SPL** reference (`68 − measured SPL` is their trim rule), subs measured 73.3/73.8 dB | **75.0 dB** for every speaker | an absolute SPL is a property of the monitor gain and the room, not of the tool; 75 dB is a safe reference for the UMIK-2 + Flex HT pairing this repo is built around, and the *rule* - `reference − measured` - is what is reproduced, not the number | `spl_target_db = 68.0` per channel (`--target SubFront=78` style overrides exist for the subs) |
 | sweep play level | **−10 dBFS pink**, Flex HT at −34 dB, for the gain stage | **−20 dBFS peak** log sweep | one notch of peak headroom keeps the sub cascade out of the clip verdict at the SPL the reference rig ran at, and clip-retry exists precisely because a level can be wrong | `--level -10` (and the Flex HT at −34 dB), as [docs/parity.md §3/§4](../parity.md) spell out |
 | no PEQ on the satellites | their `doingpeq.txt` is a decision to leave the satellites alone - head-room over accuracy | cut-only PEQ designed on **every** class, within the budget | designing cuts *is* the product, and a bounded cut is a better result than no correction; the difference is one flag, not a rebuild | `minirew optimize --channel SubFront --channel SubBack` - plan the subs only, so the satellites get trims, delays and crossovers and no PEQ (this is the worked version in [docs/parity.md §4](../parity.md); `--max-filters` is global and is *not* how you silence one class) |
+| the delay reference speaker | **L** - `REW/delays_by_speaker/README.md` aligns every speaker to the left channel, and the recorded table is `12 ms + offset-from-L` | **the first output to arrive** (`delays.reference = none`) | "which speaker is the zero point" is a convention, not a measurement, and the rig geometry does not vote: on the recorded layout the first arrival is not L, and a shipped default naming `L` would be one room's habit wearing every other room's rig. The fallback is now stated in the plan (`timing.reference_source = earliest_arrival`) instead of sitting inside the numbers | `minirew optimize --delay-reference L`, or `[delays] reference = "L"` in the config - which is what [docs/quickstart.md §7/§8](../quickstart.md) tells a reader who is reproducing this rig to do |
 
 The same table is the answer to "does the default match what the user did?" - yes for
 the crossover topology and corner, the target curve, the cut-only policy, the delay reserve, the
-bass-management arithmetic and the multi-sub figures; and for these four rows the difference is
+bass-management arithmetic and the multi-sub figures; and for these five rows the difference is
 deliberate, priced, and one key away from identical.
 
 ## Decision 6 — the escape hatch is a document, not a knob

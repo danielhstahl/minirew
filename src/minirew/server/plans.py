@@ -114,6 +114,13 @@ class OptimizeRequest(BaseModel):
     smoothing: str | None = None
     #: Listening position to time-align against (default: the best covered one).
     position: str | None = None
+    #: The output the delays are measured against.  Default: the config's ``[delays]``
+    #: reference, else whichever output arrived first.  This is ``minirew delays --reference``
+    #: over the wire, so a remote plan and a local one can be given the same zero point.
+    delay_reference: str | None = None
+    #: The reserve put on that output, ms, so every delay stays non-negative (a Flex HT delay
+    #: word is unsigned).  Default: ``[delays] headroom_ms``, 12 ms.
+    delay_headroom_ms: float | None = Field(default=None, ge=0.0, le=1000.0)
     #: Narrow the plan to these channels (default: everything measured).
     channels: list[str] | None = None
     #: Target override: a built-in preset (``flat``, ``harman``) or a curve file the server reads.
@@ -279,6 +286,8 @@ class PlanStore:
             position=body.position,
             channels=body.channels,
             with_multisub=body.with_multisub,
+            delay_reference=body.delay_reference,
+            delay_headroom_ms=body.delay_headroom_ms,
         )
         artifacts = write_artifacts(plan, out, template=template, plots=body.plots, config=config)
         document = plan.to_json_dict()

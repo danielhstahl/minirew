@@ -479,10 +479,17 @@ The `+/-ms` column is the honesty: a 10–150 Hz subwoofer impulse cannot be fir
 to better than about 3.6 ms, which is why the sub pair is timed as one entity later rather
 than arrival-by-arrival here
 ([docs/delay-alignment.md](delay-alignment.md)). `--reference L` names the reference speaker,
-`--headroom-ms` moves the reserve, `--offset-mode tight` drops it.
+`--headroom-ms` moves the reserve, `--offset-mode tight` drops it. Nobody named a reference
+speaker above, so the table is timed to whichever output arrived first - on this rig that is
+the centre, not the left. If you are reproducing somebody's notes, name theirs: this rig's REW
+notes aligned to the left channel.
 
-You do not have to feed these numbers anywhere: `optimize` runs both steps itself. `delays`
-and `merge` exist so you can look at the intermediate answer the way you would in REW.
+You do not have to feed these numbers anywhere: `optimize` runs both steps itself, and it takes
+the same two knobs under delay-qualified names - `--delay-reference L` and
+`--delay-headroom-ms` - so the plan and the table can be given one convention instead of two.
+`[delays]` in the config sets it once for every plan, including the ones made over the API, and
+`plan.json`'s `timing` block records which convention a plan actually used. `delays` and
+`merge` exist so you can look at the intermediate answer the way you would in REW.
 
 ---
 
@@ -520,7 +527,10 @@ warnings:
 Read the warnings; they are the plan saying what it decided and what it cost. The crossover one
 is the reason `[bass_management]` exists - mixed corners (80 Hz centre, 100 Hz satellites) are
 allowed and warned about, not hidden. The trims in the table are the §5 trims again (the plan
-re-solves them from the run's own SPL readings), the delays are §7's, and the PEQ column is
+re-solves them from the run's own SPL readings), the delays are §7's - timed to the first
+arrival here, because that command named no reference speaker; add `--delay-reference L` and
+every delay in the table moves with it, and `plan-out/plan.json`'s `timing` block says which of
+the two you are looking at. The PEQ column is
 the constrained fit under `[optimizer]`: cut-only, 10 slots per output, 18 dB of summed boost
 head-room, no chasing a room null ([docs/optimizer-peq.md](optimizer-peq.md)).
 

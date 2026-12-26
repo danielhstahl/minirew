@@ -55,11 +55,11 @@ UI_INDEX = REPO / "src" / "minirew" / "server" / "static" / "index.html"
 #: The ratchet: what the surface is today, measured by the functions below. Raising one needs the
 #: sentence Decision 3 asks for (what it costs, what it replaces or defaults, which step of the
 #: scope sentence needs it) written into the ADR in the same commit.
-MAX_CONFIG_KEYS = 83
+MAX_CONFIG_KEYS = 85
 MAX_SERVER_SETTINGS = 9
 MAX_RIG_KEYS = 29
 MAX_CLI_COMMANDS = 24
-MAX_CLI_FLAGS = 256
+MAX_CLI_FLAGS = 258
 MAX_ENV_VARS = 12
 MAX_UI_CONTROLS = 43
 
@@ -458,6 +458,7 @@ class TestDefaultsAgainstTheRecordedRig:
                 f"{abs(DEFAULT_SWEEPS['satellite'].level_dbfs):g} dBFS",
             ],
             "no PEQ on the satellites": ["no PEQ", "cut"],
+            "the delay reference speaker": ["L", "earliest_arrival"],
         }
         for label, pieces in required.items():
             row = cell(deviations, label)

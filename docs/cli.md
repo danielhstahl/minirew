@@ -59,7 +59,7 @@ Exit codes are the contract a shell loop branches on:
 | `profiles list/show/save/delete` | the rig profiles; `save` reads a local rig file and can POST it | yes |
 | `fetch` | download a finished session's artefacts into a local run directory | only there |
 | `trims` | solve the output gain trims from a run's SPL readings | no - analyse a fetched run |
-| `delays` | REW time alignment: arrivals, direct-path distance, per-output delays | no - analyse a fetched run |
+| `delays` | REW time alignment: arrivals, direct-path distance, per-output delays. `--reference`/`--headroom-ms` here have twins on `optimize --delay-reference`/`--delay-headroom-ms`, so a delay table and a plan can be given one convention | no - analyse a fetched run |
 | `merge` | merge or average a run's positions, with coherence; `--rew-out DIR` writes the merged curves back as REW measurement exports | no - analyse a fetched run |
 | `identify` | which output drives which speaker | no |
 | `smoke` | the hardware smoke test (UMIK-2 + Flex HT) | no - it is the local hardware test |
@@ -67,7 +67,7 @@ Exit codes are the contract a shell loop branches on:
 | `config` | the resolved configuration, TOML on stdout (`--format`, `--out` to write it) | no |
 | `xml write/inspect/diff/validate` | the Flex HT preset codec (§ [docs/minidsp-xml.md](minidsp-xml.md)) | no - it is a file tool |
 | `device probe/push` | the box itself, through the minidsp-rs daemon: what is attached and what a plan would send (nothing is written; § [below](#talking-to-the-box)) | no - it talks to USB, not to the control API |
-| `optimize` | a session in, a plan out: `plan.json`, report, REW text, preset - or a folder of REW exports with `--from-rew DIR` (§ [importing a REW measurement](#importing-a-rew-measurement)) | yes (`--remote-session ID`) |
+| `optimize` | a session in, a plan out: `plan.json`, report, REW text, preset - or a folder of REW exports with `--from-rew DIR` (§ [importing a REW measurement](#importing-a-rew-measurement)). Its `--delay-reference`/`--delay-headroom-ms` are `delays`' `--reference`/`--headroom-ms`; both commands also read `[delays]` from the config, and the plan publishes which convention it used in its `timing` block | yes (`--remote-session ID`) |
 | `report` | re-render a stored plan, `--check` a directory of artefacts | yes (`--list`, `--plan-id`) |
 | `verify` | the closed loop: apply the plan, re-measure, score it, refine until the gains plateau (§ below) | yes (`--plan-id`, `--session`) - and locally without `--remote` |
 | `history list/show/note/diff/prune/stats` | the store: every session, plan, preset, calibration, target curve and profile, with notes, a two-session diff and the retention policy (§ [docs/data-store.md](data-store.md)) | yes |

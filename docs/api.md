@@ -236,7 +236,10 @@ profile. It never takes the device, so a front end may poll it while a run is in
 `POST /api/optimize` fits the measured sweeps of a finished session and writes a **plan**.
 Its body is flat and every field but the session is optional: `session_id` (or `run_id`),
 `smoothing`, `position`, `channels`, `target`, and the constraints - `max_filters` per
-output, `cut_only`, `min_frequency_hz` / `max_frequency_hz`, `with_multisub` - plus `plots`
+output, `cut_only`, `min_frequency_hz` / `max_frequency_hz`, `with_multisub` - plus the two
+time-alignment fields (`delay_reference`, `delay_headroom_ms`: which output the delays are
+measured from and the reserve on it, the same convention as
+`minirew delays --reference`/`--headroom-ms` and `[delays]` in the config) plus `plots`
 and the template: the current preset export inline as `template_xml` (what the console
 sends), as a `template` path the server can already see, or as `template_preset` naming a
 version in the preset store (`template_version` picks which one, default newest) so a plan can

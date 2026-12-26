@@ -70,7 +70,7 @@ from typing import Any
 from . import __version__
 from .bassmgmt import CrossoverPolicy, plan_from_rig
 from .config import AppConfig, load_config
-from .delay import MeasuredIR, extract_delays
+from .delay import DEFAULT_HEADROOM_MS, MeasuredIR, extract_delays
 from .errors import MinirewError, PlanningError
 from .merge import merge_measurements
 from .minidsp.config_write import WriteLimits, WritePlan, write_plan
@@ -116,6 +116,12 @@ __all__ = [
 #: Schema tag of ``plan.json``.  Pinned here and in ``docs/optimizer-report.md``: a reader
 #: that does not know this tag must refuse rather than misread a plan.
 PLAN_SCHEMA = "minirew-optimizer-plan/1"
+
+#: The ``plan.json`` block that says what the plan's delays are *relative to*: the reference
+#: speaker, the reserve added to it, the arrival mode and the seat they were read at.  A delay
+#: is a difference, so a plan that publishes delays without this cannot be checked against
+#: anything - which is why it is a block of its own and not a footnote on one channel.
+TIMING_SCHEMA = "minirew-timing/1"
 
 #: The REW/miniDSP PEQ text column header - byte-for-byte the line REW writes and the one
 #: a REW-text importer looks for.  Body lines are ``N, freq, gain, Q`` (§4).
@@ -500,6 +506,10 @@ class OptimizerPlan:
     limits: dict[str, Any] = field(default_factory=dict)
     #: ``{policy, corners, gain_db, checks}`` - the crossover decision, see ``docs/bass-management.md``.
     bass_management: dict[str, Any] = field(default_factory=dict)
+    #: The ``minirew-timing/1`` block: which output the delays are measured against, the reserve
+    #: put on it, whether the operator named it or the tool fell back to the earliest arrival,
+    #: and the merged pair's own relative delay (``minirew.delay``, ``mini-lu3.2``).
+    timing: dict[str, Any] = field(default_factory=dict)
     #: The ``minirew-headroom/1`` block: the predicted worst-case level on every output of
     #: the preset this plan writes, its margin to 0 dBFS and the adjustments that would buy
     #: the configured margin back (``mini-lu3.10``, ``minidsp/headroom.py``).
@@ -585,6 +595,7 @@ class OptimizerPlan:
                 "target": dict(self.target),
                 "limits": dict(self.limits),
                 "bass_management": dict(self.bass_management),
+                "timing": dict(self.timing),
                 "headroom": dict(self.headroom),
                 "sub_consolidation": self.multisub,
                 "channels": [entry.to_mapping() for entry in self.channels],
@@ -612,6 +623,7 @@ class OptimizerPlan:
             target=dict(data.get("target") or {}),
             limits=dict(data.get("limits") or {}),
             bass_management=dict(data.get("bass_management") or {}),
+            timing=dict(data.get("timing") or {}),
             headroom=dict(data.get("headroom") or {}),
             multisub=None
             if data.get("sub_consolidation") is None
@@ -758,6 +770,8 @@ def plan_from_session(
     with_multisub: bool = True,
     with_fits: bool = True,
     trim_limits: TrimLimits | None = None,
+    delay_reference: str | None = None,
+    delay_headroom_ms: float | None = None,
     stamp: datetime | str | None = None,
     timer: Any = time.perf_counter,
 ) -> OptimizerPlan:
@@ -783,6 +797,14 @@ def plan_from_session(
     ``position`` picks the seat for step 5 (default: the best-covered one), ``channels``
     narrows the plan to a subset, and ``stamp`` fixes ``generated_at`` so the artefacts are
     byte-reproducible.  Nothing here writes: :func:`write_artifacts` does that.
+
+    Step 5 takes the same two knobs ``minirew delays`` does: ``delay_reference`` names the
+    reference speaker (default: whichever arrived first, which is *not* what the reference rig's
+    notes did - they named ``L``), and ``delay_headroom_ms`` is the reserve put on that speaker
+    so every delay stays writable on a device with unsigned delay words
+    (:data:`~minirew.delay.DEFAULT_HEADROOM_MS`, 12 ms, when it is left out).  Whatever step 5
+    decides - named or fallen back to - is published in :attr:`OptimizerPlan.timing`, because a
+    delay on its own says nothing until you know what it is relative to.
     """
     started = timer()
     store = _open_store(session)
@@ -793,6 +815,20 @@ def plan_from_session(
         rig = Rig.from_mapping(manifest["rig"]) if manifest.get("rig") else reference_rig()
     if config is None or isinstance(config, (str, Path)):
         config = AppConfig() if config is None else load_config(config)
+
+    # Step 5's policy: an explicit argument (a CLI flag, an API field) beats the committed
+    # ``[delays]`` section, which beats the library default.  Which one won is recorded in the
+    # plan's ``timing`` block, so a plan always says out loud what its delays are relative to.
+    delays_section = getattr(config, "delays", None)
+    set_in_config = set(getattr(delays_section, "model_fields_set", ()) or ())
+    reference_named = bool(delay_reference) or bool(
+        delays_section is not None and delays_section.reference
+    )
+    headroom_named = delay_headroom_ms is not None or "headroom_ms" in set_in_config
+    if delay_reference is None and delays_section is not None:
+        delay_reference = delays_section.reference
+    if delay_headroom_ms is None and delays_section is not None:
+        delay_headroom_ms = float(delays_section.headroom_ms)
 
     states = store.load_state()
     wanted = {str(name) for name in channels} if channels else None
@@ -895,7 +931,23 @@ def plan_from_session(
     sub_merge = None
     if consolidation is not None:
         sub_merge = _merged_pair_for_delays(consolidation, measurements, subs, seat)
-    delay_plan = extract_delays(responses, sub_merge=sub_merge) if responses else None
+    if delay_headroom_ms is not None and float(delay_headroom_ms) < 0.0:
+        raise PlanningError(
+            f"delay head-room must not be negative, got {delay_headroom_ms} ms: the reserve is "
+            "added to the reference speaker so that every delay stays non-negative"
+        )
+    delay_plan = (
+        extract_delays(
+            responses,
+            sub_merge=sub_merge,
+            reference=delay_reference,
+            headroom_ms=DEFAULT_HEADROOM_MS
+            if delay_headroom_ms is None
+            else float(delay_headroom_ms),
+        )
+        if responses
+        else None
+    )
     delay_ms = delay_plan.delays_ms if delay_plan is not None else {}
     delay_samples = delay_plan.output_samples(rig.samplerate) if delay_plan is not None else {}
 
@@ -1009,6 +1061,12 @@ def plan_from_session(
             "summary": bm_plan.summary(),
         },
         multisub=multisub_document,
+        timing=_timing_view(
+            delay_plan,
+            seat=seat,
+            reference_named=reference_named,
+            headroom_named=headroom_named,
+        ),
         channels=tuple(entries),
         headroom=headroom,
         write_plan=WritePlan.from_mapping(
@@ -1020,12 +1078,61 @@ def plan_from_session(
         notes=(
             f"plan built from {len(measurements)} measurements at "
             f"{len({m.position for m in measurements})} seat(s), smoothed {band}, "
-            f"delays taken at {seat}",
+            + _timing_note(delay_plan, seat),
         ),
     )
 
 
 # ---- assembly helpers ---------------------------------------------------------
+
+
+def _timing_view(
+    delay_plan: Any,
+    *,
+    seat: str,
+    reference_named: bool,
+    headroom_named: bool,
+) -> dict[str, Any]:
+    """The ``minirew-timing/1`` block: what the plan's delays are measured against.
+
+    ``minirew delays`` says this in its header line ("7 channels aligned to 'L' with auto,
+    offset 12.000 ms (headroom)"); a plan has to carry the same facts, because two plans of
+    one room that pick different reference speakers differ by a constant on every output, and
+    a reader holding only the per-channel numbers cannot tell that apart from a re-measurement.
+    ``reference_source`` is the part neither command prints: it separates "the operator named
+    this speaker" from "nobody named one, so the first to arrive is the zero point", which is
+    the difference between a convention and an accident.
+    """
+    if delay_plan is None:
+        return {}
+    document: dict[str, Any] = {
+        "schema": TIMING_SCHEMA,
+        "seat": seat,
+        "reference": delay_plan.reference,
+        "reference_source": "named" if reference_named else "earliest_arrival",
+        "offset_mode": delay_plan.offset_mode,
+        "headroom_ms": round(float(delay_plan.headroom_ms), 4),
+        "headroom_source": "named" if headroom_named else "default",
+        "applied_offset_ms": round(float(delay_plan.applied_offset_ms), 4),
+        "arrival_mode": delay_plan.mode,
+        "spread_ms": round(float(delay_plan.spread_ms), 4),
+        "feasible": bool(delay_plan.feasible),
+        "clamped": list(delay_plan.clamped),
+    }
+    if delay_plan.sub_merge:
+        document["sub_merge"] = dict(delay_plan.sub_merge)
+    return document
+
+
+def _timing_note(delay_plan: Any, seat: str) -> str:
+    """One clause for the plan's own note, in the words the delay table uses."""
+    if delay_plan is None:
+        return f"no delays (no impulse responses at seat {seat})"
+    return (
+        f"delays taken at {seat}, against {delay_plan.reference} at "
+        f"{delay_plan.applied_offset_ms:.3f} ms "
+        f"({delay_plan.offset_mode}, {delay_plan.headroom_ms:g} ms reserve)"
+    )
 
 
 def _moment(text: str) -> datetime | None:
@@ -2146,6 +2253,8 @@ def render_markdown(
             "```",
             "",
         ]
+    if plan.timing:
+        lines += ["## Time alignment", "", *_markdown_lines_for_timing(plan.timing), ""]
     if plan.headroom:
         lines += [
             "## Signal-path head-room",
@@ -2165,6 +2274,49 @@ def render_markdown(
         "",
     ]
     return "\n".join(lines)
+
+
+def _markdown_lines_for_timing(block: Mapping[str, Any]) -> list[str]:
+    """The time-alignment section: what the delay column is measured against.
+
+    Three sentences, all of them answers to a question a reviewer of a delay table always
+    asks: *relative to which speaker* (and did a human name that speaker or did the tool pick
+    the first one to arrive), *how much was added to it* to keep the words unsigned, and *did
+    anything have to be clamped*.  A merged pair gets its own line because its internal delay
+    is not in the table - the pair is timed as one output.
+    """
+    reference = str(block.get("reference", "?"))
+    seat = str(block.get("seat", "?"))
+    source = (
+        "the operator named it"
+        if block.get("reference_source") == "named"
+        else "nobody named one, so the first arrival is the zero point"
+    )
+    reserve = (
+        "named"
+        if block.get("headroom_source") == "named"
+        else "the shipped default, the reserve the reference rig used"
+    )
+    clamped = ", ".join(str(name) for name in block.get("clamped") or ())
+    lines = [
+        f"* Relative to `{reference}` ({source}), read at seat `{seat}`.",
+        f"* That speaker was given {float(block.get('headroom_ms', 0.0)):g} ms of reserve "
+        f"({reserve}; offset mode `{block.get('offset_mode', '?')}`), so the offset actually "
+        f"applied is {float(block.get('applied_offset_ms', 0.0)):.3f} ms and every output "
+        "stays non-negative, as the device requires.",
+        f"* Arrival mode `{block.get('arrival_mode', '?')}`, spread "
+        f"{float(block.get('spread_ms', 0.0)):.3f} ms across the set"
+        + (f"; clamped: {clamped}" if clamped else "; nothing was clamped")
+        + ".",
+    ]
+    merge = block.get("sub_merge")
+    if isinstance(merge, Mapping):
+        applied = merge.get("relative_delay_applied_ms", merge.get("relative_delay_ms"))
+        lines.append(
+            f"* The merged pair is timed as one output: `{merge.get('rear', '?')}` carries "
+            f"{float(applied or 0.0):.3f} ms more than `{merge.get('front', '?')}`."
+        )
+    return lines
 
 
 def _markdown_lines_for_headroom(block: Mapping[str, Any]) -> list[str]:

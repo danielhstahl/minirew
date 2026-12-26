@@ -126,6 +126,28 @@ delay non-negative. It is the right choice when delay word space is scarce (it c
 nothing here, which is why it is not the default) and it is a useful cross-check, because a
 `tight` plan's minimum is exactly 0 and its spread is `spread_ms`.
 
+### Who names the reference speaker
+
+Both of this module's callers - `minirew delays` and step 6 of
+[`report.plan_from_session`](../src/minirew/report.py) - end in the same
+`extract_delays` call, and for a while only the first could be told which speaker is the zero
+point. `optimize` used the library default (earliest arrival) unconditionally, which on the
+reference rig's own geometry is the *centre* channel: so a plan could disagree with the delay
+table the same operator produced two commands earlier by a constant on every output, and
+nothing in the plan said which convention had been used. Three surfaces now carry the choice, in
+that order:
+
+| surface | says | beats |
+| --- | --- | --- |
+| `optimize --delay-reference CHANNEL` / `--delay-headroom-ms MS` | this plan | everything |
+| `[delays] reference` / `[delays] headroom_ms` (`configs/minirew.example.toml`) | this operator's house convention - committed, so `report`, `verify` and the API all inherit it | the fallback |
+| *nothing named* | the first output to arrive, and the plan now publishes `timing.reference_source = "earliest_arrival"` so the fallback is visible instead of silent | - |
+
+and the same two fields exist on `POST /api/optimize` (`delay_reference`, `delay_headroom_ms`),
+because a remote plan and a local plan under the same convention have to be the same plan.
+Where the pair was consolidated, the sub legs are still timed as one output through `SubMerge`
+(§5) - naming a reference speaker moves the pair together, never one leg against the other.
+
 Every clamp is reported: `ChannelDelay.clamped` is `low`/`high`, the requested value is kept
 in `requested_delay_ms`, a warning says by how much, and `DelayPlan.feasible` goes false.
 Nothing is quietly rounded into range. The range itself is
@@ -205,6 +227,12 @@ them 60 cm to the left, so `--position` picks one (default: the best-covered pos
 `--headroom-ms` are the knobs above; `--sub-merged-offset`/`--sub-relative-delay`/
 `--sub-front`/`--sub-rear` are the merged-pair rule.
 
+`minirew optimize` takes two of the same knobs under delay-qualified names,
+`--delay-reference` and `--delay-headroom-ms`, for the reason spelled out in §4: a plan and a
+delay table for one room have to be given one convention. The rest stay here, because they are
+diagnostics you tune while looking at one run's impulse responses rather than a convention to
+commit.
+
 The `how` column says where each arrival came from. A stored IR is cut *around* its arrival,
 so the window's own sample 0 means nothing; the run store therefore carries
 `flight_samples` in `meta.json` and `MeasuredIR.from_impulse` reads it back
@@ -233,3 +261,4 @@ instead of silently aligning every channel to its own window.
 | clamps/tight offset/per-output samples/write-plan integration | `test_device_range_clamps_are_visible`, `test_output_units`, `TestWritePlanIntegration` |
 | IR levels reproduce the recorded SPL trims | `test_relative_levels_reproduce_the_spl_trims` |
 | sweep → IR → plan on the fake backend, and `minirew delays` on a real run | `TestAcquisitionHandoff`, `TestCli` |
+| the plan's delays are the ones `minirew delays --reference X --headroom-ms H` reports, and the plan says who named that reference | `tests/test_optimizer_epic_acceptance.py::TestThePlanTimesToWhatTheOperatorNamed` |

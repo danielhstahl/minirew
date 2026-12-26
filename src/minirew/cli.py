@@ -1449,6 +1449,20 @@ def cmd_optimize(args: argparse.Namespace) -> int:
                 f"with {other}: drop --from-rew to plan a minirew session, or drop {other} to plan "
                 "the folder"
             )
+        timing_knob = next(
+            (
+                named
+                for named in ("--delay-reference", "--delay-headroom-ms")
+                if getattr(args, named.lstrip("-").replace("-", "_"), None) is not None
+            ),
+            None,
+        )
+        if timing_knob is not None:
+            raise ConfigError(
+                f"optimize --from-rew cannot be given {timing_knob}: a REW export is a frequency "
+                "response with no impulse response in it, so an imported plan has no delays to "
+                "time (see the plan's timing block)"
+            )
         session = Path(from_rew)
         plan = plan_from_rew_dir(
             session,
@@ -1470,6 +1484,8 @@ def cmd_optimize(args: argparse.Namespace) -> int:
             position=args.position,
             channels=args.channels,
             with_multisub=not args.no_multisub,
+            delay_reference=getattr(args, "delay_reference", None),
+            delay_headroom_ms=getattr(args, "delay_headroom_ms", None),
             stamp=stamp,
         )
     if args.dry_run:
@@ -1977,6 +1993,8 @@ def remote_optimize(args: argparse.Namespace, client: RemoteClient) -> int:
     for flag, key in (
         ("smoothing", "smoothing"),
         ("position", "position"),
+        ("delay_reference", "delay_reference"),
+        ("delay_headroom_ms", "delay_headroom_ms"),
         ("target", "target"),
         ("max_filters", "max_filters"),
         ("plan_id", "plan_id"),
@@ -3138,6 +3156,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--position", help="listening position to time-align against (default: best covered)"
+    )
+    p.add_argument(
+        "--delay-reference",
+        dest="delay_reference",
+        metavar="CHANNEL",
+        help="output the delays are measured against (default: [delays] reference, else the "
+        "first to arrive); the same knob as `minirew delays --reference`, so the plan and the "
+        "delay table can be given the same convention",
+    )
+    p.add_argument(
+        "--delay-headroom-ms",
+        dest="delay_headroom_ms",
+        type=float,
+        metavar="MS",
+        help="delay given to the reference output, so every delay stays non-negative "
+        "(default: [delays] headroom_ms, 12 ms); the same knob as `minirew delays --headroom-ms`",
     )
     p.add_argument(
         "--channel",

@@ -256,6 +256,21 @@ correlation = "uncorrelated"
 reference_dbfs = 0.0
 
 # --------------------------------------------------------------------------
+# [delays] what a plan's delays are measured against (`minirew.delay`, mini-lu3.2).
+# These two keys are the reason `minirew optimize` and `minirew delays` can be given
+# the same convention: without them the plan always timed to whichever output arrived
+# first, however the delay table was asked.
+# --------------------------------------------------------------------------
+[delays]
+# The output every other delay is measured from.  Left unset, the plan uses the first
+# output to arrive and says so in plan.json (`timing.reference_source =
+# "earliest_arrival"`).  The reference rig's REW notes aligned to the left channel:
+# reference = "L"
+# What that output is given, in ms, so every delay stays non-negative (a Flex HT delay
+# word is unsigned).  12 ms is the recorded rig's reserve and the shipped default.
+headroom_ms = 12.0
+
+# --------------------------------------------------------------------------
 # [logging] level and format of the stderr log (minirew never logs to stdout, so
 # `--json` output stays parseable).
 # --------------------------------------------------------------------------

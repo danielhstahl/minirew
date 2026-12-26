@@ -6,7 +6,7 @@
 | generated | 2026-12-25T10:00:00+00:00 |
 | tool | minirew 0.1.0 |
 | session | `/workspace/tests/golden/report/.work/fixture` — 6 measurements at 2 seat(s), backend `fake`, smoothing 1/6 |
-| inputs | 28 files, 6.2 MB, sha256 `c0af6e006d59410e…` |
+| inputs | 28 files, 6.2 MB, sha256 `caa63abb54897d63…` |
 | target | `config:harman` fingerprint `adb73cebd782e759…`, crossover 100 Hz |
 
 ## The plan
@@ -43,7 +43,7 @@
 * level: 72.86 dB measured against 75.0 dB, trim +2.0 dB, residual +0.14 dB
 * delay: 12.000 ms = 576 samples at 48000 Hz
 * crossover: LRHPF_4/LRLPF_4 at 100 Hz, bass management -10 dB
-* inputs: mlp (`l-mlp`, sha256 `92b6e493af99…`), seat-2 (`l-seat-2`, sha256 `cccdeebbf271…`)
+* inputs: mlp (`l-mlp`, sha256 `5141cd3d3bcd…`), seat-2 (`l-seat-2`, sha256 `eeec6409e5c2…`)
 * note: channel is -18.0 dB off the target level: that is an output trim, not something PEQ can fix
 * note: null rule: 2 dip(s) deeper than 12 dB discounted to 0.1x
 * note: the next filter did not pay for itself (J 13.077 vs 13.075 dB²)
@@ -61,7 +61,7 @@
 * level: 76.21 dB measured against 78.0 dB, trim +2.0 dB, residual -0.21 dB
 * delay: 14.583 ms = 700 samples at 48000 Hz
 * crossover: LRHPF_4/LRLPF_4 at 100 Hz, bass management -10 dB
-* inputs: mlp (`subfront-mlp`, sha256 `803e682505aa…`), seat-2 (`subfront-seat-2`, sha256 `e2046124c3e2…`)
+* inputs: mlp (`subfront-mlp`, sha256 `00d22bd26940…`), seat-2 (`subfront-seat-2`, sha256 `fc6c72b8838b…`)
 * note: trim carries the sub pair's balance as well as the level: -0.03 dB relative to the SPL solve, mean-preserved so the pair's level is unchanged
 * note: the joint PEQ of the merged pair (SubBack, SubFront) is written on both legs: filtering each leg is the same as filtering their sum
 * note: the next filter did not pay for itself (J 1.778 vs 1.701 dB²)
@@ -79,7 +79,7 @@
 * level: 76.09 dB measured against 78.0 dB, trim +2.0 dB, residual -0.09 dB
 * delay: 17.290 ms = 830 samples at 48000 Hz
 * crossover: LRHPF_4/LRLPF_4 at 100 Hz, bass management -10 dB
-* inputs: mlp (`subback-mlp`, sha256 `ade719be57b0…`), seat-2 (`subback-seat-2`, sha256 `cccf1359f764…`)
+* inputs: mlp (`subback-mlp`, sha256 `67ef430ed6ce…`), seat-2 (`subback-seat-2`, sha256 `736797c1ac76…`)
 * note: trim carries the sub pair's balance as well as the level: +0.03 dB relative to the SPL solve, mean-preserved so the pair's level is unchanged
 * note: the joint PEQ of the merged pair (SubBack, SubFront) is written on both legs: filtering each leg is the same as filtering their sum
 * note: the next filter did not pay for itself (J 1.778 vs 1.701 dB²)
@@ -119,6 +119,13 @@ bass management: 1 managed + 2 subwoofer output(s), LR4 at 100 Hz, BM gain -10 d
   routing: declared as BM_Mixer_9_2, Out_Mixer_1_5, Out_Mixer_1_6 - mixer cells are preserved, not synthesised (docs/minidsp-xml.md §8), so pass --template to check a preset actually routes them
   checks:     OK
 ```
+
+## Time alignment
+
+* Relative to `L` (nobody named one, so the first arrival is the zero point), read at seat `mlp`.
+* That speaker was given 12 ms of reserve (the shipped default, the reserve the reference rig used; offset mode `headroom`), so the offset actually applied is 12.000 ms and every output stays non-negative, as the device requires.
+* Arrival mode `auto`, spread 2.583 ms across the set; nothing was clamped.
+* The merged pair is timed as one output: `SubBack` carries 2.707 ms more than `SubFront`.
 
 ## Signal-path head-room
 
