@@ -1,0 +1,127 @@
+# minirew - the control API (REST + SSE + web console) as a Linux service.
+#
+# Install it (or run scripts/deploy/install.sh, which does the same plus the user, the
+# config file and the udev rules - docs/deployment.md is the whole runbook):
+#
+#   sudo install -m 0644 deploy/systemd/minirew.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now minirew
+#   systemctl status minirew && journalctl -u minirew -n 50
+#   curl -s -H "Authorization: Bearer $(cut -d= -f2- /etc/minirew/minirew.env)" \
+#        http://127.0.0.1:8080/api/health
+#
+# Where the settings come from: the unit sets *none* of bind/port/token/root.  Each one is
+# resolved flag, then environment, then /etc/minirew/minirew.toml's [api] section
+# (docs/api.md#configuration), so the EnvironmentFile below is the deployment knob and
+# this file stays untouched between releases.
+
+[Unit]
+Description=minirew room-measurement control API (REST + SSE + web console)
+Documentation=https://github.com/minirew/minirew/blob/main/docs/deployment.md
+Documentation=https://github.com/minirew/minirew/blob/main/docs/api.md
+# sound.target is the ALSA state-restore unit: starting before it means the card exists but
+# its saved mixer state does not, i.e. an input that is muted until someone runs alsactl.
+Wants=network-online.target
+After=network-online.target sound.target
+
+[Service]
+# Type=exec, not forking/simple: `minirew serve` is the process, and `exec` makes systemd
+# wait for the execve to succeed, so a wrong venv path is a failed unit with a journal line
+# instead of an active-but-dead service.
+Type=exec
+
+# The dedicated service user.  `audio` is what grants /dev/snd (mode 0660 group audio);
+# without it the first measurement fails with "cannot open the sound card" and the smoke
+# test's audio-permissions check is what tells you.  SupplementaryGroups rather than
+# Group= so the unit's own files stay owned by the service and not by the sound group.
+User=minirew
+Group=minirew
+SupplementaryGroups=audio
+
+# The secret, and the only thing here an operator has to edit.  `-` = optional, so a box
+# that has not been configured yet fails on the token policy below rather than on a missing
+# file.  systemd reads this file itself: it is NOT a shell script, so no `export`, no
+# `$(...)`, no quoting tricks - see the header of minirew.env.example.
+EnvironmentFile=-/etc/minirew/minirew.env
+
+# One directory for the whole store.  With MINIREW_DATA_DIR set and no --root, the run
+# directories land under it too (<data>/runs), so /var/lib/minirew is the whole install:
+# the SQLite history index, the mic calibrations and target curves, the profiles, the plans
+# and the measurement runs.  Back that one directory up and nothing is lost in an upgrade.
+Environment=MINIREW_DATA_DIR=/var/lib/minirew
+# A relative runs_root in the config file would be resolved against this, so the service
+# never writes into / by accident.
+WorkingDirectory=/var/lib/minirew
+# StateDirectory/CacheDirectory create their directories and chown them to User= before the
+# ExecStartPre runs - which is why there is no ExecStartPre=mkdir.
+StateDirectory=minirew
+# matplotlib writes its font cache on first use and grumbles on stderr when the home it
+# would write to is read-only (ProtectHome below).  A cache belongs in /var/cache.
+CacheDirectory=minirew
+Environment=MPLCONFIGDIR=/var/cache/minirew/matplotlib
+
+# Preflight, and the reason a bad deployment fails here rather than after the port is open:
+# `serve --print-config` resolves flags + environment + [api], applies the same
+# ServerSettings.validate() the real start applies, prints the result as JSON and exits
+# without binding.  A routable bind with no token is exit 2 here.
+ExecStartPre=/opt/minirew/bin/minirew -c /etc/minirew/minirew.toml serve --print-config
+ExecStart=/opt/minirew/bin/minirew -c /etc/minirew/minirew.toml serve
+
+# uvicorn installs SIGTERM/SIGINT handlers and stops accepting, so a graceful stop is what
+# a measurement in flight gets: the run directory stays resumable (the journal says
+# `resume with: minirew measure --resume <run-id>`, and POST /api/sessions takes
+# {"resume": <id>}).  mixed = TERM to the main process only, then SIGKILL the cgroup.
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=5
+UMask=0027
+
+# -- hardening --------------------------------------------------------------------------
+# The threat this unit is written against is not "somebody broke in": it is a bearer token
+# on a box that can drive 100 dB sweeps into loudspeakers, and an HTTP handler that runs
+# code, so the blast radius is declared here.  `systemd-analyze security minirew` after a
+# change and be able to explain every red row.
+#
+# Two directives are deliberately OFF, and both are load-bearing for a sound card:
+#   PrivateDevices=no   - PrivateDevices masks /dev except the API pseudo-devices, i.e. it
+#                         hides /dev/snd and the rig disappears.
+#   MemoryDenyWriteExecute=no - the runtime is C-extension-heavy (numpy, scipy, freetype
+#                         via matplotlib) and none of it is audited for W^X here.  Off is
+#                         honest; enabling it is a change to test on the real box.
+PrivateDevices=no
+MemoryDenyWriteExecute=no
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/etc/minirew
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+# The API is TCP and, if you point it at the minidsp-rs daemon, one unix socket.  Anything
+# else - PACKET, BLUETOOTH, CAN - is a bug or an intrusion, not a feature.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+# Why there is no minirew.socket (no socket activation): uvicorn binds its own listening
+# socket and does not read LISTEN_FDS, so a Type=notify/.socket pair would advertise a
+# listening port the service has not opened yet.  "Socket-friendly" here means the two
+# things a proxy actually needs: the port is fixed by configuration (never ephemeral), and
+# the server never rewrites Host/X-Forwarded-* assumptions of its own - see the reverse
+# proxy section of docs/deployment.md.  If you would rather run uvicorn directly, this unit
+# is identical apart from ExecStart:
+#
+#   ExecStart=/opt/minirew/bin/uvicorn minirew.server.asgi:app --host 127.0.0.1 --port 8080
+#
+# (minirew.server.asgi builds its app from the same environment variables; see
+# src/minirew/server/asgi.py.  `minirew serve` is preferred: it runs the token policy first.)
+
+[Install]
+WantedBy=multi-user.target

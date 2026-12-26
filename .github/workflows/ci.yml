@@ -129,5 +129,27 @@ jobs:
           flags: unittests
           fail_ci_if_error: false
 
+  # The Linux deployment (mini-pep.5): the systemd unit, the EnvironmentFile, the udev rules,
+  # the installer and the Containerfile.  One call into scripts/ci, like every other job.
+  # No audio hardware and no container engine needed - the image build is skipped (and says so)
+  # when there is no podman/docker, which is the case on these runners.
+  deploy:
+    name: Deployment artifacts (systemd, udev, container)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      # Stages the whole install into a throwaway prefix, boots a real control API off the
+      # EnvironmentFile systemd would hand it, and asserts health/401/200/UI over HTTP - the
+      # acceptance criterion with the `systemctl` part replaced by what a runner without
+      # systemd can do.  docs/deployment.md is the contract.
+      - name: Deployment check (staged install + live server off the EnvironmentFile)
+        run: bash scripts/ci/deploy_check.sh
+
   # The benchmark job is a separate workflow: see .github/workflows/benchmark.yml.  It runs
   # on the same triggers, so "every commit" still means lint + tests + coverage + benchmarks.

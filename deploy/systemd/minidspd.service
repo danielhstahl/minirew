@@ -1,0 +1,61 @@
+# minidspd - the minidsp-rs *daemon*, i.e. the USB control path to the Flex HT.  Optional:
+# `minirew` itself needs nothing (it is an HTTP client of this daemon, ADR 0004 Decision 2),
+# and a preset-only workflow does not need it either.  Install it only if you want
+# `minirew device probe|push` and the on-device preset recall documented in ADR 0004:
+#
+#   sudo groupadd --system minidsp
+#   sudo useradd --system --gid minidsp --shell /usr/sbin/nologin \
+#        --comment "minidsp-rs daemon" minidsp
+#   sudo install -m 0644 deploy/udev/99-minirew-minidsp.rules /etc/udev/rules.d/
+#   sudo install -m 0644 deploy/systemd/minidspd.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now minidspd
+#   minirew device probe            # then minirew device probe --json
+#
+# The two things this unit exists to change about upstream's own unit: it does not run as
+# root, and it does not put the daemon on the network.  Both are ADR 0004 Decision 5.
+
+[Unit]
+Description=minidsp-rs daemon (USB control path for the miniDSP Flex HT)
+Documentation=https://github.com/minirew/minirew/blob/main/docs/adr/0004-minidsp-transport.md
+After=local-fs.target
+
+[Service]
+# Upstream's packaged unit has no User= and runs as root.  The daemon speaks unauthenticated
+# HID frames to a DSP with loudspeakers on it, so it gets its own user in the group the udev
+# rule grants the device node, and nothing else.
+Type=simple
+User=minidsp
+Group=minidsp
+SupplementaryGroups=minidsp
+
+# Edit this path to wherever your minidspd really is (`command -v minidspd`); prefer a
+# drop-in (`systemctl edit minidspd`) over editing an installed file.  Deliberately no flags:
+# the CLI surface of a third-party daemon is upstream's to change, and the default - the unix
+# socket at /tmp/minidsp.sock - is exactly the one minirew reaches by default.
+ExecStart=/usr/local/bin/minidspd
+
+# NO PrivateTmp=yes here, unlike minirew.service.  The daemon's default socket is
+# /tmp/minidsp.sock and minirew dials that path; a private /tmp would leave minidspd
+# listening on a socket nobody else can see, which presents as "minidspd is running but
+# `minirew device probe` cannot reach it".  If you do want a private /tmp, move the socket
+# out of it (a RuntimeDirectory + $MINIREW_MINIDSP_URL on the minirew side, ADR 0004
+# Decision 5) rather than hoping the path still resolves.
+PrivateTmp=no
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/etc/minidsp
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+Restart=on-failure
+RestartSec=5
+
+# A stale /tmp/minidsp.sock after an unclean stop makes the bind fail with EADDRINUSE and
+# the daemon exit-loop; the fix is `sudo rm -f /tmp/minidsp.sock && systemctl restart
+# minidspd`, and the symptom is a journal that restarts every RestartSec.
+
+[Install]
+WantedBy=multi-user.target

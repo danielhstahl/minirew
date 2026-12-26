@@ -1,0 +1,110 @@
+# minirew - OCI image for the control API (docs/deployment.md, "the container").
+#
+# Build and run (podman works with every command below; drop nothing):
+#
+#   docker build -f deploy/container/Containerfile -t minirew:local .
+#   docker run -d --name minirew \
+#       -e MINIREW_API_TOKEN="$(openssl rand -hex 32)" \
+#       -p 8080:8080 -v minirew-data:/var/lib/minirew minirew:local
+#
+#   # with the rig attached (the UMIK-2 and the Flex HT are just /dev/snd nodes):
+#   docker run -d --name minirew \
+#       -e MINIREW_API_TOKEN=... \
+#       --device /dev/snd \
+#       --group-add "$(getent group audio | cut -d: -f3)" \
+#       -v minirew-data:/var/lib/minirew -p 8080:8080 minirew:local
+#
+# The two `--device`/`--group-add` flags are not optional if you want measurements: the
+# container shares the host kernel and the host's /dev/snd/* nodes are mode 0660 group
+# audio (gid 29 on Debian and Ubuntu), and a group created inside the image has the image's
+# gid, not the host's - hence --group-add with the host's number.  Without it, PortAudio
+# enumerates nothing and `minirew audio list` in the container is empty.
+#
+# What is NOT in this image, on purpose:
+#   * systemd - a container has no PID 1 for it, so the unit files under deploy/systemd are
+#     the bare-host path and this file is the alternative.  Same settings, same environment.
+#   * libfftw3 - the ticket asked for it "if pyminidsp is used".  It is not: no pyfftw and no
+#     pyminidsp import anywhere in src/ (tests/test_deploy_artifacts.py asserts that, so if
+#     someone adds one the Containerfile has to grow the package in the same commit), numpy
+#     and scipy ship their own FFT (pocketfft, vendored in the manylinux wheel) and the Flex
+#     HT path is an XML file plus a unix socket, not a USB library.
+#   * a PyTorch/CUDA anything - the optimiser is scipy.
+#   * a font for the plots - matplotlib bundles DejaVu; the PNG/SVG figures need nothing.
+
+FROM python:3.12-slim-bookworm
+
+# Pinned, and `docker build --pull` is how you find out about a new one.
+ARG MINIREW_VERSION=0.1.0
+LABEL org.opencontainers.image.title="minirew" \
+  org.opencontainers.image.description="Room measurement + correction control API for the miniDSP Flex HT / UMIK-2 rig" \
+  org.opencontainers.image.version="${MINIREW_VERSION}" \
+  org.opencontainers.image.source="https://github.com/minirew/minirew" \
+  org.opencontainers.image.documentation="https://github.com/minirew/minirew/blob/main/docs/deployment.md" \
+  org.opencontainers.image.licenses="MIT"
+
+# One RUN for the OS packages so the layer is one cache key.  `--no-install-recommends`
+# matters: alsa-utils' recommends drag in ncurses and a wall of firmware.
+#   libportaudio2  the PortAudio library sounddevice dlopen's; without it `import sounddevice`
+#                  raises OSError: "PortAudio library not found" and every backend fails
+#   alsa-utils     pulls libasound2 (the ALSA library, i.e. plughw/dmix, and the snd-usb-audio
+#                  side of the rig) and gives arecord/aplay/amixer/alsactl - the difference
+#                  between "the service says no devices" and a diagnosis
+#   ca-certificates  pip and any artefact fetch over TLS
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    alsa-utils \
+    ca-certificates \
+    libportaudio2 \
+  && rm -rf /var/lib/apt/lists/*
+
+# The same layout as the bare-host install, so the systemd unit and this file differ only in
+# how the process is started: code in /opt/minirew, state in /var/lib/minirew.
+RUN groupadd --system --gid 975 minirew \
+  && useradd --system --uid 975 --gid 975 --create-home --home-dir /var/lib/minirew \
+       --shell /usr/sbin/nologin minirew \
+  && python -m venv /opt/minirew
+
+ENV PATH=/opt/minirew/bin:$PATH \
+  PIP_NO_CACHE_DIR=1 \
+  PIP_DISABLE_PIP_VERSION_CHECK=1 \
+  HOME=/var/lib/minirew \
+  MPLCONFIGDIR=/tmp/matplotlib
+
+WORKDIR /src
+COPY pyproject.toml README.md ./
+COPY src ./src
+# One install, from the tree's own pyproject.toml - the same hatchling build a wheel would
+# use, so the image runs exactly what `pip install minirew` would run.  It is a ~30s step on
+# a cold cache (numpy, scipy, matplotlib, fastapi are all manylinux wheels) and free on a warm
+# one, which is why there is no dependency-extraction trick here to keep the layer separate.
+RUN pip install --no-cache-dir .
+
+# State: runs, plans, profiles, the history index, the stored calibrations.  Bind-mount or
+# name this volume; the SQLite index on a network filesystem is a bad idea (docs/deployment.md
+# has the locking note), a local volume is not.
+RUN mkdir -p /var/lib/minirew && chown -R minirew:minirew /var/lib/minirew /tmp \
+  && rm -rf /src
+VOLUME ["/var/lib/minirew"]
+
+# Loopback is unreachable from outside a container, so the image binds every interface - and
+# the server's own policy then refuses to start without a token.  That refusal is the
+# feature: `docker run` with no -e MINIREW_API_TOKEN exits with the reason instead of
+# handing your LAN a rig.  Pass -e MINIREW_API_BIND=127.0.0.1 only with --network host and
+# a reason.
+ENV MINIREW_API_BIND=0.0.0.0 \
+  MINIREW_API_PORT=8080 \
+  MINIREW_DATA_DIR=/var/lib/minirew \
+  MINIREW_LOG_FORMAT=text \
+  PYTHONUNBUFFERED=1
+EXPOSE 8080
+
+USER minirew
+WORKDIR /var/lib/minirew
+
+# /api/health answers without a token by design, so the healthcheck needs no secret.  It
+# reads the port from the same environment the server does.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD python -c "import os,urllib.request as u; u.urlopen('http://127.0.0.1:' + os.environ.get('MINIREW_API_PORT', '8080') + '/api/health', timeout=4)"
+
+ENTRYPOINT ["minirew"]
+CMD ["serve"]

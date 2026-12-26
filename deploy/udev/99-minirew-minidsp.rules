@@ -1,0 +1,40 @@
+# minirew - the miniDSP *control* interface (USB HID), the rule ADR 0004 Decision 5
+# decided and this ticket ships.  Install it (or run scripts/deploy/install.sh):
+#
+#   sudo groupadd --system minidsp
+#   sudo install -m 0644 deploy/udev/99-minirew-minidsp.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger --action=add
+#   ls -l /dev/hidraw*        # the Flex HT node, group minidsp mode 0660
+#   id -nG minidsp            # if you run minidspd: that user must be in this group
+#
+# This is the *DSP control* path, not the audio path: the Flex HT's biquads/delays/gains
+# are written over a 64-byte HID report, which shows up as /dev/hidrawN rather than as a
+# sound card.  The audio interface is a different device class and lives in
+# 99-minirew-audio.rules.
+#
+# Three decisions, each with its own reason (all of them ADR 0004 Decision 5 - change one
+# and change the ADR in the same commit):
+#
+# * match the VENDOR, not one product: 2752 is miniDSP's current vendor id and covers a
+#   Flex HT (2752:004b) next to a Flex next to a WI-DG, so a firmware update cannot leave
+#   a box only root can talk to; 04d8:003f is the legacy Microchip id older units answer to.
+# * MODE=0660 with one group, not 0666: /dev/hidraw* is a whole-device handle and write
+#   access to it means "reconfigure the DSP loudspeakers are hanging off".  Upstream ships
+#   GROUP="plugdev"; a dedicated group is one groupadd and does not quietly grant every
+#   console login.
+# * the group has to exist before the rule fires, or udev logs a warning and leaves the
+#   node root:root 0600 - which reads as "the rule did nothing", so check with ls -l above.
+#
+# What this is NOT for: it grants nothing to `minirew` itself.  minirew never touches a
+# device node (ADR 0004 Decision 2 - no hidapi import anywhere in the tree); it is an HTTP
+# client of the minidsp-rs daemon over a unix socket.  The group is for the daemon process
+# (deploy/systemd/minidspd.service, User=minidsp) and for anyone running the upstream
+# `minidsp` CLI as themselves.
+
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="2752", MODE="0660", GROUP="minidsp"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="04d8", ATTRS{idProduct}=="003f", \
+  MODE="0660", GROUP="minidsp"
+
+# If you prefer one fewer group and your distro has a console group you already trust,
+# substitute it above and say so here; plugdev is upstream's choice, not ours.
+# KERNEL=="hidraw*", ATTRS{idVendor}=="2752", MODE="0660", GROUP="plugdev"

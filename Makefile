@@ -24,7 +24,7 @@ UV ?= uv
 .DEFAULT_GOAL := help
 .PHONY: help install sync lint lint-fix format type test quick cov floor bench bench-update \
         smoke ci hooks fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots \
-        optimize-check report-goldens web-check clean help-ci
+        optimize-check report-goldens web-check headless-check deploy-check clean help-ci
 
 help: ## show these targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -103,6 +103,9 @@ web-check: ## the web console: script syntax, live SSE smoke, and the jsdom rend
 headless-check: ## the remote CLI: real server + installed console script, no sound card (mini-pep.6)
 	bash scripts/ci/headless_check.sh
 
+deploy-check: ## the Linux service: staged install, EnvironmentFile -> live server, udev/units (mini-pep.5)
+	bash scripts/ci/deploy_check.sh
+
 report-goldens: ## re-record the plan/report goldens under tests/golden/report/ (read the diff!)
 	$(PYTHON) scripts/dev/report_goldens.py
 
@@ -124,5 +127,6 @@ help-ci: ## show which CI job runs which target
 	@echo "(goldens) -> make report-goldens (scripts/dev/report_goldens.py: the plan/report goldens)"
 	@echo "(web)     -> make web-check      (scripts/ci/web_check.sh: the console render + SSE smoke, mini-pep.2)"
 	@echo "(remote)  -> make headless-check (scripts/ci/headless_check.sh: minirew --remote end to end, mini-pep.6)"
+	@echo "(deploy)  -> make deploy-check    (scripts/ci/deploy_check.sh: the systemd/udev/container artifacts, mini-pep.5)"
 	@echo "ci        -> make ci            (scripts/ci/run_all.sh: ci.yml + benchmark.yml, through act-mcp)"
 	@echo "hooks     -> make hooks         (post-commit hook that runs make ci; docs/ci.md)"

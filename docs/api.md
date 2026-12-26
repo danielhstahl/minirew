@@ -45,7 +45,9 @@ unwritable data dir falls back to `<runs>/.history` with one warning rather than
 server would otherwise hand anyone on the network a rig that plays 100 dB sweeps through
 whatever is on the outputs. `--allow-unauthenticated` is the deliberate opt-out. There is no
 `--tls` option: put the server behind a TLS-terminating proxy (`caddy reverse_proxy
---to localhost:8033`) and keep it off the routable interface.
+--to localhost:8033`) and keep it off the routable interface. [deployment.md](deployment.md) is
+that page in full - the Caddy and nginx configurations (including what SSE needs), the firewall
+rule, the SSH-tunnel alternative, and the systemd unit that runs the whole thing.
 
 `sessions.py` and friends are also importable, so an embedder can skip uvicorn entirely:
 

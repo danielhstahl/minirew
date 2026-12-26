@@ -190,7 +190,10 @@ daemon index 0, because `DGain_9_0` *is* `DGain_1_0` at word 826 (E6).
 
 ## Decision 5 — permissions: the udev rule, the daemon's user, and where the daemon may be reachable
 
-`mini-pep.5` owns shipping this; the decision it ships is:
+`mini-pep.5` owns shipping this; the decision it ships is (now shipped as
+`deploy/udev/99-minirew-minidsp.rules` and `deploy/systemd/minidspd.service`, with the
+installer and the runbook in [../deployment.md](../deployment.md) - a test keeps the shipped
+rule from drifting from this block):
 
 ```udev
 # /etc/udev/rules.d/99-minirew-minidsp.rules

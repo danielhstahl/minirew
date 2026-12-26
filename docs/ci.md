@@ -4,7 +4,7 @@ Every commit on this repository runs two GitHub Actions workflows:
 
 | workflow | file | what it gates |
 | --- | --- | --- |
-| CI | `.github/workflows/ci.yml` | **lint + types**, and **tests with the coverage floor** (85 %) + the simulated-rig smoke run + the optimiser and web-console checks |
+| CI | `.github/workflows/ci.yml` | **lint + types**, **tests with the coverage floor** (85 %) + the simulated-rig smoke run + the optimiser, web-console and headless-CLI checks, and the **deployment artifacts** (systemd unit, udev rules, installer, container - `make deploy-check`) |
 | Benchmark | `.github/workflows/benchmark.yml` | the DSP hot paths against the committed `benchmarks/baseline.json` (20 % gate) |
 
 Both trigger on `push` (every branch), `pull_request` and `workflow_dispatch`, so "after

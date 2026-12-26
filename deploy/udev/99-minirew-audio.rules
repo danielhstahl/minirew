@@ -1,0 +1,70 @@
+# minirew - the two USB audio devices on the rig: the UMIK-2 and the miniDSP Flex HT's
+# USB audio interface.  Install it (or run scripts/deploy/install.sh, which does the same):
+#
+#   sudo install -m 0644 deploy/udev/99-minirew-audio.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger --action=add
+#   arecord -l && aplay -l            # both cards, with the names below
+#
+# Neither rule is about *permissions*.  /dev/snd/* is group `audio` mode 0660 out of the
+# box, and a service that is in that group can open it (docs/deployment.md).  These two are
+# about the two failure classes that produce a "the run came out wrong" measurement:
+#
+# 1. NAMES.  An ALSA card's *id* - the token in `plughw:<card>,<dev>`, in /proc/asound/cards,
+#   in an /etc/asound.conf and in `amixer -c <card>` - is assigned in probe order, so it
+#   moves when you replug the mic into a different port or boot with the Flex HT enumerated
+#   first.  Naming the cards here makes `plughw:umik,0` and `plughw:flexht,0` true on every
+#   boot, which is what lets an asound.conf, a loopback alias and your debugging one-liners
+#   survive a reboot.  It does not change minirew's own device selection: the rig file matches
+#   the *PortAudio* device name ("UMIK-2 (...)", built from the USB product string), and
+#   docs/deployment.md is where those two naming layers are lined up.
+# 2. AUTOSUSPEND.  USB autosuspend parks the mic in the silent gap between sweeps; the
+#   wake-up costs a few hundred ms of dropped capture and the resampler's delay changes when
+#   it comes back.  That is the "this run is mostly zeros / its delay moved by 8 ms" bug.
+#   ATTR{power/control}="on" takes the device off the autosuspend list.
+#
+# VERIFY THE IDS ON YOUR BOX BEFORE TRUSTING THEM.  Match the USB ids that `lsusb` prints
+# for your units, and the product strings ALSA and PortAudio report for them:
+#
+#   lsusb | grep -Ei 'umik|audiostream|minidsp|04d8'
+#   for c in /sys/class/sound/card*/; do printf '%s ' "$c"; cat "$c/id" "$c/name"; done
+#   udevadm info -q property -n /dev/snd/pcmC1D0c | grep -Ei 'VENDOR|MODEL|PRODUCT'
+#
+# Every vendor/product pair and every product string below is a *candidate*: keep the line
+# whose id (or product string) you actually saw and delete the ones you did not.  A rule
+# that matches nothing is not an error, it is a silent no-op - which is why the check above
+# is part of the install and not an appendix.
+
+# -- persistent card names ---------------------------------------------------------------
+# The udev idiom for renaming a sound card: ATTR{id} on the card node rewrites
+# /sys/class/sound/cardN/id, which is the token ALSA then spells as `hw:<id>,<dev>`.
+# SUBSYSTEMS=="usb" (plural) walks to the USB parent that carries the ids.
+
+# UMIK-2 (and the UMIK-1, which enumerates with the same Microchip USB-audio id pair).
+ACTION=="add", SUBSYSTEM=="sound", KERNEL=="card*", SUBSYSTEMS=="usb", \
+  ATTRS{idVendor}=="04d8", ATTRS{idProduct}=="005c", ATTR{id}="umik"
+ACTION=="add", SUBSYSTEM=="sound", KERNEL=="card*", SUBSYSTEMS=="usb", \
+  ATTRS{product}=="UMIK-2", ATTR{id}="umik"
+
+# The Flex HT's USB audio interface.  Matched on the product string rather than an id pair
+# on purpose: the same box enumerates under miniDSP's current vendor (2752) or the legacy
+# Microchip one (04d8) depending on generation, and the DSP *control* interface is
+# 2752:004b on the unit this repo's fixtures came from - see 99-minirew-minidsp.rules,
+# which is a different device class (hidraw, not sound) and a different file.
+ACTION=="add", SUBSYSTEM=="sound", KERNEL=="card*", SUBSYSTEMS=="usb", \
+  ATTRS{product}=="Flex HT", ATTR{id}="flexht"
+# The same interface under the two ids it is known to answer to.
+ACTION=="add", SUBSYSTEM=="sound", KERNEL=="card*", SUBSYSTEMS=="usb", \
+  ATTRS{idVendor}=="2752", ATTR{id}="flexht"
+
+# -- never autosuspend the measurement path ---------------------------------------------
+# `on` = this device is never runtime- suspended (the default is `auto`).
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="04d8", ATTR{idProduct}=="005c", \
+  ATTR{power/control}="on"
+ACTION=="add", SUBSYSTEM=="usb", ATTRS{product}=="UMIK-2", ATTR{power/control}="on"
+ACTION=="add", SUBSYSTEM=="usb", ATTRS{product}=="Flex HT", ATTR{power/control}="on"
+
+# -- optional: a stable /dev symlink for the capture -------------------------------------
+# Un-comment if you would rather hand a script a path than an ALSA name.  The node it
+# points at is the capture pcm, so `minirew --backend alsa audio list` still names the
+# PortAudio device; this is for `arecord -D hw:$DEVPATH`-style debugging and nothing else.
+# KERNEL=="pcmC1D0c", SUBSYSTEM=="sound", SYMLINK+="sound/umik_capture"

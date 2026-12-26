@@ -22,9 +22,13 @@ at `/`, and `--no-ui` (or `[server] ui = false`) drops the routes entirely - an 
 wants only the API gets only the API.
 
 The token goes in the lock form the first time; the browser remembers it in
-`localStorage`, so later visits boot straight into the console. Only
-`http://127.0.0.1` and `https://` origins get the "fill from the probe" button, because that
-button reads `/api/devices` and a token over plain HTTP on a laptop hotspot is not a token.
+`localStorage` - per origin, and in clear text - so later visits boot straight into the
+console. That is a fine arrangement on `http://127.0.0.1` and a poor one on a LAN address over
+plain HTTP, where anyone who can see the traffic reads the bearer token and the stored copy
+with it: serve it over TLS, or reach it through an SSH tunnel
+([deployment.md](deployment.md#4-reaching-it-from-the-lan) has both, and the firewall rule).
+`#token=…` in the address is the way to hand the console to a phone without typing on it - a
+fragment is never sent to the server, never logged, and the page strips it out on load.
 The settings behind all of this (root, bind, port, token, `ui`) are in
 [api.md](api.md#configuration).
 
