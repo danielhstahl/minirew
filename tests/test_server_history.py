@@ -1,6 +1,6 @@
 """The store over HTTP: list it, annotate it, diff it, prune it, delete it.
 
-This is `mini-pep.3`'s acceptance shape - *two sessions and their plans listed, diffed,
+This is `mini-pep.4`'s acceptance shape - *two sessions and their plans listed, diffed,
 annotated and deleted, with the state surviving a restart* - driven through the API the console
 uses, because the same six routes are what `minirew history` calls remotely.
 

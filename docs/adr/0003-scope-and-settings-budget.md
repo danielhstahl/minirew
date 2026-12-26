@@ -50,7 +50,7 @@ commit the user-facing surface is:
 | server settings (`ServerSettings`, the `serve` surface) | **9** | same |
 | rig-document keys (`Rig`'s own fields; `[[positions]]`/`[[channels]]` count once each) | **29** | same |
 | `minirew` subcommands | **24** | same (`build_parser()`) |
-| long CLI flags, summed over subcommands | **256** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6` and `mini-pep.3` amendments under Decision 3) |
+| long CLI flags, summed over subcommands | **256** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6` and `mini-pep.4` amendments under Decision 3) |
 | `MINIREW_*` environment variables | **12** | same (grep of `src/`) |
 | controls in the web console's static shell (`<input>` + `<select>`) | **43** | same |
 
@@ -113,8 +113,10 @@ not have to be had from scratch in six months.
 | **PDF report generation** | `report.html` is print-styled and prints to PDF from the browser; a renderer of our own is a font, a layout engine and a second definition of what a report contains | `minirew report --format html` (or the `/plots` endpoints) and "Print → Save as PDF" | A deliverable that must be a PDF *byte-for-byte* on a machine with no browser |
 | **Reading MSO's exported biquad *coefficient* text** (`b0=…, b1=…`) | The preset is the container: MSO's filters are already inside it as `type="adv"` slots, reproduced bit-for-bit, and `xml inspect` shows them as *imported (coefficients authoritative)* while `xml write` keeps one and warns when it overwrites one. The *freq/Q/gain* text is read (`read_rew_peq_file`, which is what `report --check` re-imports); a second reader for raw coefficients would be a second, weaker path into the same slots | load the preset and let `xml inspect` / `xml diff` read the slots, or set the slot with `xml write --plan` | A vendored preset whose filters demonstrably did not come from the device, so the text is the only copy |
 
-**Not in that table, on purpose:** the head-room *calculator* (`mini-lu3.10`), measurement history in the UI
-(`mini-pep.4`), on-device preset management (`mini-pep.7`), the control path (`mini-yyl.6`).
+**Not in that table, on purpose:** the head-room *calculator* (`mini-lu3.10`), on-device preset
+management (`mini-pep.7`), the control path (`mini-yyl.6`). Measurement history in the UI
+(`mini-pep.4`) was in that sentence until it landed as the store - the index, the presets, the
+diff and the retention policy in [docs/data-store.md](../docs/data-store.md).
 Those are open work with tickets, not non-goals; the distinction is the one
 [docs/parity.md §5](parity.md) already draws between `open` and `deliberately not`.  REW-
 measurement import was in that sentence until `mini-lu3.9` landed it as
@@ -266,12 +268,12 @@ mechanism, which is exactly what the amendment is spending one command on: the p
 it unnecessary.
 
 
-### Amendment (`mini-pep.3`) - one setting for the store, and the commands that read it
+### Amendment (`mini-pep.4`) - one setting for the store, and the commands that read it
 
 Decision 1's sentence ends at *verify the result by re-measuring*, and the ticket after it is
-the one that asks what the result was **last month**. A preset with nowhere to live
-(`mini-pep.4`'s subject) and a stack of run directories with no notes, no diff and no retention
-policy are the same gap seen from two sides: the rig's history was a directory listing.
+the one that asks what the result was **last month**. A preset with nowhere to live and a stack
+of run directories with no notes, no diff and no retention policy are the same gap seen from two
+sides: the rig's history was a directory listing.
 
 One server setting joins the budget, and it is the lowest surface that can carry the store:
 
