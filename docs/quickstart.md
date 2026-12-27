@@ -498,7 +498,9 @@ the same two knobs under delay-qualified names - `--delay-reference L` and
 One command, four artefacts. `--template` is your **current preset**, exported from the miniDSP
 console (File → Export Settings): the writer starts from your file, so the box's own labels,
 input matrix and everything the plan does not touch survive byte-for-byte
-([ADR 0002](adr/0002-the-writer-turns-a-plan-into-a-preset.md)).
+([ADR 0002](adr/0002-the-writer-turns-a-plan-into-a-preset.md)). It does not have to be a
+*calibrated* preset - a settings file exported from a box that is still in its factory state is
+a perfectly good template, and [§8.1](#81-starting-from-a-factory-fresh-box) is that case.
 
 ```console
 $ minirew optimize --session runs/pre --out plan-out --template "runs/preset-before.xml"
@@ -547,6 +549,88 @@ Knobs you may actually want: `--target harman` or `--target my-curve.txt`, `--ma
 `--channel SubFront --channel SubBack` (subs only - trims and delays on the satellites, PEQ on
 the pair, which is the reference rig's own choice), `--no-multisub`, `--no-plots`. Details in
 [docs/optimizer-report.md](optimizer-report.md).
+
+### 8.1 Starting from a factory-fresh box
+
+Nothing before this step has talked to the box, and nothing here needs the box to have been
+equalised before. `--template` asks for a settings *file*, not for a prior calibration: a plan
+states absolute values - this trim, this delay, this crossover pair, these coefficients - so
+whatever the template held is overwritten wherever the plan speaks, and stays exactly as it was
+wherever it does not (a plan for six outputs leaves the seventh and eighth alone). What the
+template supplies is the half the plan does not name, and the address map's write-policy column
+says exactly which families those are
+([`data/minidsp_addr_map.json`](../data/minidsp_addr_map.json)):
+
+| a plan writes them (`rewrite`) | the template keeps them (`preserve`) |
+| --- | --- |
+| `DGain_*` (the trim), `Delay_*`, `PEQ_*`, `BPF_*`, `BM_BPF_*` (the crossover pair), `BM_DGain_*`, `COMP_*` | every `*_status` word, the input and output **labels**, the meters, the polarity cells, the `BM_Mixer_*`/`Out_Mixer_*` cells, the factory `BM_BPF_ALL_*` pair |
+
+So the one-time File → Export Settings off a box nobody has configured is a good template - and
+in one respect the *safest* one, because a borrowed preset carries somebody else's imported
+filters. MSO's exports land as `adv` slots; a slot your plan does not name keeps its bytes, and
+when your plan does name one the writer says so
+(`PEQ_7_1: held imported coefficients (type=adv, doc §6.3); the plan replaces them with
+designed ones`) - but the slots it never mentions ship as they were found. On a factory template
+there is nothing to inherit: a slot your plan leaves alone is parked (bypassed) with whatever
+sat there, and on a factory box that is nothing you can hear - so the §9 diff lists only your
+own changes. Export once, and look at it before planning onto it
+(`minirew` never reads the box, [ADR 0004](adr/0004-minidsp-transport.md), so this file is the
+only way in):
+
+```bash
+minirew xml validate runs/preset-factory.xml    # would this file even load?
+minirew xml inspect runs/preset-factory.xml     # zeros, 0/10 PEQ, factory labels = untouched box
+minirew optimize --session runs/pre --out plan-out --template runs/preset-factory.xml
+```
+
+`inspect` is where you check you exported what you meant: an untouched box reads `0.0` in
+`gain/dB`, `0.00` in `delay/ms`, `0/10` in PEQ, and the factory labels `Output 1` …
+`Output 8` - which brings the two things a factory template does cost you, both of them named
+by the tool rather than hidden:
+
+1. **The head-room budget loses the sub bus, because it learns "this output is a sub" from the
+   template's labels.** `SubFront` is a sub; `Output 7` is not. With factory labels the budget
+   prints a note in place of the sub rows - *"8 output(s) hand bass to a bus and none is
+   identified as a subwoofer, so the bus was not summed into anything"* - and the sub outputs'
+   margin is then computed as if they were satellites. Nothing is wrong with the preset; the
+   warning is what you lose. Rename the outputs in the miniDSP console before exporting, or use
+   a preset whose labels you recognise, and the `bass bus: … land on output 6, 7` row comes
+   back. The plan *does* know - `plan.json` states `bass_management.sub_outputs` in black and
+   white - and `xml write` does not read it:
+   [§14](#14-how-this-page-was-tested-and-every-deviation-found-while-writing-it) row 16.
+2. **Bass-management routing is preserved, never written.** Every `BM_Mixer_*`/`Out_Mixer_*` cell
+   is `preserve`, because the encoding of those cells is still an open question
+   ([docs/minidsp-xml.md §10](minidsp-xml.md)), so a plan *declares* the routing and can *check*
+   it - and a plan for the shipped 5.2 layout, checked against either vendored preset, says so:
+   *"1 of 3 routing cells are not flagged in the template (Out_Mixer_2_5_status); the writer
+   copies mixer cells through unchanged, so the preset will not fan the bass bus out that far
+   until the template does it"*. A factory box has nothing flagged, so this is the one part of
+   the job minirew cannot do for you: set the bass management up in the desktop console (which
+   is where a Flex HT's routing is set anyway), export *that*, and plan onto it.
+
+`plan.json`'s `bass_management.checks.routing` names the cells your plan needs, but the CLI does
+not yet hand the template to that check
+([§14](#14-how-this-page-was-tested-and-every-deviation-found-while-writing-it) row 17), so ask
+the library yourself while both files are in front of you:
+
+```bash
+python3 - <<'PY'
+import json
+from minirew.bassmgmt import plan_from_rig
+from minirew.minidsp.config_io import parse
+from minirew.rig import Rig
+
+rig = Rig.from_mapping(json.load(open("runs/pre/manifest.json"))["rig"])
+plan = plan_from_rig(rig, template=parse("runs/preset-factory.xml"))
+print("\n".join(plan.warnings) or "no routing complaints")
+PY
+```
+
+**Or leave the template out altogether.** `minirew optimize` without `--template` still writes
+`plan.json`, the report, the plots and `peq/<channel>.rew.txt`, and those drive
+[minidsp-rs](https://minidsp-rs.pages.dev/) directly - which is exactly what
+`minirew device push --dry-run` prints (§10), and the only route to a configured box that never
+opens a settings file.
 
 ---
 
@@ -849,7 +933,7 @@ pretend otherwise. docs/quickstart.md §14 keeps this list next to the commands:
   §2  the device strings, the measured round-trip delay, the noise floor, the udev/audio group
   …
 
-quickstart: PASS - 16 documented steps replayed on the fake backend, 1 hardware-only step left
+quickstart: PASS - 17 documented steps replayed on the fake backend, 1 hardware-only step left
 ```
 
 `scripts/ci/quickstart_check.sh` is that script (`--keep DIR` leaves the runs and the plan
@@ -868,6 +952,7 @@ HT, a real UMIK-2 and a real room, and no run of this page has had them yet:
 | §5 | the real `off-level` arithmetic against an actual amp gain, and typing the trims into the box |
 | §6 | real sweep length and clip retries (the fake room never clips) |
 | §8 §9 | a template exported from the box you own, and `xml diff` against a re-export |
+| §8.1 | a File → Export Settings from a box in its factory state (the replay stands in with the vendored preset that has no trims, no delays and no PEQ in it), and the bass-management routing the desktop console has to be left to set, because it is a mixer cell and mixer cells are preserved |
 | §10 | the desktop console's Import Settings, and whether a preset survives a power cycle (ADR 0004's open question, and the reason writes are gated) |
 | §11 | the one thing that matters: does the re-measured room match the prediction |
 | §12 | the LAN path on a real network with TLS and a firewall |
@@ -936,3 +1021,20 @@ fixed or documented in the same change:
     `../docs/cli.md`**, i.e. to paths that do not exist from inside `docs/adr/`. Fixed, and
     `tests/test_quickstart_docs.py` now walks every relative link in `docs/` and the README so
     that class of dead end cannot come back.
+16. **`xml write`'s head-room budget does not read the plan's `sub_outputs`.** It learns which
+    output is a subwoofer from the *template's labels* instead
+    (`minidsp/headroom.py`, `role_of`), so a factory-labelled template - `Output 1` …
+    `Output 8`, which is what a box in its factory state exports - loses the sub bus and prints
+    "none is identified as a subwoofer" even though `plan.json` says `sub_outputs = [6, 7]` in
+    black and white. The preset is unaffected (the budget is a check, not a write), so §8.1
+    documents the workaround (label the outputs) and files the code fix: keep the plan's
+    `sub_outputs` when `WritePlan.from_mapping` expands the bass-management block, and pass it
+    from `signal_path_budget`. Replayed as step 12b of `scripts/ci/quickstart_check.sh`.
+17. **`optimize --template` does not hand the template to the bass-management routing check.**
+    `plan_from_config`/`plan_from_rig` take `template=` and will name every `BM_Mixer_*` /
+    `Out_Mixer_*` cell the plan needs that the preset does not flag
+    ("*1 of 3 routing cells are not flagged in the template (Out_Mixer_2_5_status)*"), but no
+    CLI path passes one, so `plan.json`'s `checks.routing` runs blind and prints the note telling
+    you to "pass `--template` to check a preset actually routes them" while `--template` was in
+    fact passed. §8.1 quotes both the note and the library's answer, and the fix is to thread the
+    already-loaded template through `plan_from_session` into the check.

@@ -224,6 +224,81 @@ run "${MINIREW[@]}" optimize --session "$RUNS/pre" --out "$PLAN" --template "$TE
 count
 
 # --------------------------------------------------------------------------------------------
+step "12b §8.1 the same plan onto a factory-shaped template: no trims, no delays, no PEQ"
+# docs/quickstart.md §8.1's claim is that a template is a starting *file*, not a prior
+# calibration. The fixture below is the closest thing on disk to a factory export: no trims,
+# no delays, no applied PEQ, and outputs still labelled Output 1..8. Lifted write_plan first,
+# because `xml write` wants that block rather than the whole plan (deviation 6).
+FACTORY="$ROOT/tests/fixtures/minidsp/channel_and_bm.xml"
+"$PY" - "$PLAN/plan.json" "$WORK/wp-factory.json" <<'PY'
+import json
+import sys
+
+plan = json.load(open(sys.argv[1]))
+json.dump(plan["write_plan"], open(sys.argv[2], "w"), indent=1)
+print('lifted write_plan for the factory-template write')
+PY
+printf '$ minirew xml write --template <factory export> --plan write-plan.json --out preset-factory.xml\n'
+"${MINIREW[@]}" xml write --template "$FACTORY" --plan "$WORK/wp-factory.json" \
+  --out "$WORK/preset-factory.xml" >"$WORK/last.log" 2>&1 || {
+  echo "--- the factory-shaped template refused to be written" >&2
+  cat "$WORK/last.log" >&2
+  exit 1
+}
+grep -q "none is identified as a subwoofer" "$WORK/last.log" || {
+  echo "--- §8.1's factory-label note went missing from the budget" >&2
+  cat "$WORK/last.log" >&2
+  exit 1
+}
+echo "  the note §8.1 quotes is there: factory labels hide the sub bus from the budget"
+# And the claim the note makes harmless: the plan's own numbers landed anyway, identical to the
+# write onto the calibrated preset - on every output the plan names. What a plan does not name
+# stays the template's, which is the other half of the same rule, so the comparison is bounded
+# by the plan's own output list. Values from the file, not from a table's formatting.
+"$PY" - "$WORK/preset-factory.xml" "$PLAN/flex-ht-settings.xml" "$WORK/wp-factory.json" <<'PY'
+import json
+import sys
+
+from minirew.minidsp import config_io
+
+factory = config_io.parse(sys.argv[1])
+calibrated = config_io.parse(sys.argv[2])
+planned = sorted(int(item["output"]) for item in json.load(open(sys.argv[3]))["channel"])
+for output in planned:
+    a, b = factory.channel(output), calibrated.channel(output)
+    assert a.gain_db == b.gain_db, (
+        f"output {output} trim depends on the template: {a.gain_db} != {b.gain_db}"
+    )
+    assert a.delay_samples == b.delay_samples, (
+        f"output {output} delay depends on the template: "
+        f"{a.delay_samples} != {b.delay_samples}"
+    )
+    assert len(a.active_peq) == len(b.active_peq), (
+        f"output {output} PEQ count depends on the template: "
+        f"{len(a.active_peq)} != {len(b.active_peq)}"
+    )
+unplanned = [n for n in range(1, 9) if n not in planned]
+print(
+    f"same plan, two templates: every trim, delay and PEQ count identical on {planned}; "
+    f"{unplanned or 'no'} output(s) the plan did not name stayed the template's"
+)
+PY
+run "${MINIREW[@]}" xml validate "$WORK/preset-factory.xml"
+# The cure §8.1 gives: label the outputs, and the sub bus comes back to the budget.
+sed -e 's|<label name="Output6" text="Output 6"/>|<label name="Output6" text="SubFront"/>|' \
+    -e 's|<label name="Output7" text="Output 7"/>|<label name="Output7" text="SubBack"/>|' \
+    "$FACTORY" >"$WORK/preset-labelled.xml"
+"${MINIREW[@]}" xml write --template "$WORK/preset-labelled.xml" --plan "$WORK/wp-factory.json" \
+  --out "$WORK/preset-labelled-out.xml" >"$WORK/last.log" 2>&1
+grep -q "bass bus:" "$WORK/last.log" || {
+  echo "--- §8.1's cure stopped working: labelling the outputs no longer restores the sub bus" >&2
+  cat "$WORK/last.log" >&2
+  exit 1
+}
+echo "  and §8.1's cure works: labelled outputs put 'bass bus: ... land on' back in the budget"
+count
+
+# --------------------------------------------------------------------------------------------
 step "13 §9 check the plan, the preset, and what the preset changes"
 run "${MINIREW[@]}" report --check "$PLAN"
 run "${MINIREW[@]}" xml validate "$PLAN/flex-ht-settings.xml"
@@ -320,6 +395,9 @@ pretend otherwise. docs/quickstart.md §14 keeps this list next to the commands:
   §5  the off-level arithmetic against a real amp gain, and typing a trim into the box
   §6  real sweep length, clip retries, XRUNs under scheduler load
   §8  a template exported from your own box, and xml diff against a re-export
+  §8.1 a settings export from a box in its factory state (the replay stands in for it with
+      the vendored preset that has no trims, delays or PEQ in it), and the console's own
+      bass-management routing - the mixer cells minirew preserves rather than writes
   §10 the desktop console's Import Settings, and whether a preset survives a power cycle
   §11 whether the re-measured room matches what the plan predicted
   §12 the LAN path with TLS, a firewall and a phone on the console

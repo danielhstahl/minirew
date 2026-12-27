@@ -230,7 +230,10 @@ workflow that exercise an installed console script rather than the library:
   HT preset - as the operator types it, on the fake backend: probe, rig file, the calibration
   refusal and the calibration recorded in the manifest, the SPL run and the trim solve, the
   `off-level` gate as exit 1, the measurement run, `quality-checks`, merge, delays, `optimize`
-  onto a vendored template, `report --check` / `xml validate` / `xml inspect` / `xml diff`, the
+  onto a vendored template, the same plan written onto a factory-shaped template (the §8.1 case:
+  the sub-bus note it quotes, the plan's values proven not to depend on the template, and the
+  label cure proven to restore the sub bus), `report --check` / `xml validate` / `xml inspect` /
+  `xml diff`, the
   `minidsp-rs` payload review (and `--apply`'s refusal), the re-measure and `verify`, and a
   real `minirew serve` driven over `--remote` including the artefact download. It ends
   `quickstart: PASS - N documented steps replayed …` and prints, as step 17, the hardware-only
