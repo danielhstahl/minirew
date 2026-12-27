@@ -504,7 +504,7 @@ lifting it is the last section of ADR 0004.
 | `docs/parity.md` | the REW/MSO parity matrix - every capability graded `implemented` / `partial` / `deliberately not` / `open`, each row linked to its ticket - and the migration guide keyed to the reference repo's own folders, including re-creating its calibrated preset from scratch |
 | `docs/adr/` | architecture decision records; 0001 records how the Flex HT XML was interpreted, 0002 how a plan becomes a preset (clamps, refusals, timestamps), 0003 the scope boundaries, the non-goals list and the settings budget (enforced by `tests/test_settings_budget.py`) |
 | `data/minidsp_addr_map.json` | the generated Flex HT word map: 29 name families, address formulas, units, write policies and the evidence line for each |
-| `data/upstream/` | vendored third-party reference data, with provenance: minidsp-rs' Flex HTx device map, the second witness on the address map (§ [ADR 0004](docs/adr/0004-minidsp-transport.md)) |
+| `data/upstream/` | vendored third-party reference data, with provenance: minidsp-rs' Flex HTx device map (the second witness on the address map, § [ADR 0004](docs/adr/0004-minidsp-transport.md)), their input-source table, and a Flex HTx settings export in its factory state ([quickstart §8.1](docs/quickstart.md#81-starting-from-a-factory-fresh-box)) |
 | `benchmarks/baseline.json` | the committed benchmark baseline (ns/op per case) that the benchmark job gates on |
 | `Makefile` | `lint` / `test` / `cov` / `bench` / `floor` / `ci` / `hooks`, one line each around `scripts/ci/` |
 

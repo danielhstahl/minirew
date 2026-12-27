@@ -604,8 +604,10 @@ by the tool rather than hidden:
    it - and a plan for the shipped 5.2 layout, checked against either vendored preset, says so:
    *"1 of 3 routing cells are not flagged in the template (Out_Mixer_2_5_status); the writer
    copies mixer cells through unchanged, so the preset will not fan the bass bus out that far
-   until the template does it"*. A factory box has nothing flagged, so this is the one part of
-   the job minirew cannot do for you: set the bass management up in the desktop console (which
+   until the template does it"*. A factory export flags only its straight-through default
+   routing - the vendored one below has exactly 8 `BM_Mixer_*` and 8 `Out_Mixer_*` status cells
+   set, and none of them fans a bass bus anywhere - so this is the one part of the job minirew
+   cannot do for you: set the bass management up in the desktop console (which
    is where a Flex HT's routing is set anyway), export *that*, and plan onto it.
 
 `plan.json`'s `bass_management.checks.routing` names the cells your plan needs, but the CLI does
@@ -625,6 +627,27 @@ plan = plan_from_rig(rig, template=parse("runs/preset-factory.xml"))
 print("\n".join(plan.warnings) or "no routing complaints")
 PY
 ```
+
+**A factory export, vendored.**
+[`data/upstream/factory-config.xml`](../data/upstream/factory-config.xml) *is* the file described
+above - a Flex HTx exported in its factory state: `<setting version="1.2.5">` (which is the
+Console's own version), `dspversion 115`, 770 named elements, every trim and delay `0`, every
+crossover `bypass=1`, 160 identity PEQ slots and compressors at their factory -30 dBFS
+([what was read out of it](../data/upstream/README.md)). It is the **newer settings generation of
+the same box** whose 2024 exports are this repo's reference presets (`1.1.17` / `113` / 690
+elements) - and it is still not something to pass as `--template`. The address map was derived
+from the `1.1.17` generation, so the reader refuses it at the first name that generation never
+had: `error [address-map] Meter_Comp_9 (line 1814): uses index values outside Meter_Comp_N: (9,)`,
+and 199 more like it. The numbering moved as well as the count, which is worth knowing before
+pointing anything at a newer export: outputs are written `9` … `16` (`DGain_9_0` is output 1, and
+no `output = N` in a rig file or a plan means that), and `PEQ_1_1` is *input* 1's first slot where
+the older file used it for output 1 - the same name, a different word.
+
+That is a practical snag on a box at the new generation, not a footnote: if your Console writes
+`1.2.5`, the export you can get off the box is a file minirew cannot read yet, so today the
+preset path (§9 to §10) is untested ground there and the route below is the one that works. Both
+halves of that - what a `1.2.5` console exports for such a box, and whether it will import a
+preset minirew writes, which still carries the 690-element shape - are on the §14 list.
 
 **Or leave the template out altogether.** `minirew optimize` without `--template` still writes
 `plan.json`, the report, the plots and `peq/<channel>.rew.txt`, and those drive
@@ -952,7 +975,7 @@ HT, a real UMIK-2 and a real room, and no run of this page has had them yet:
 | §5 | the real `off-level` arithmetic against an actual amp gain, and typing the trims into the box |
 | §6 | real sweep length and clip retries (the fake room never clips) |
 | §8 §9 | a template exported from the box you own, and `xml diff` against a re-export |
-| §8.1 | a File → Export Settings from a box in its factory state (the replay stands in with the vendored preset that has no trims, no delays and no PEQ in it), and the bass-management routing the desktop console has to be left to set, because it is a mixer cell and mixer cells are preserved |
+| §8.1 | a File → Export Settings from a box in its factory state (the replay stands in with the vendored preset that has no trims, no delays and no PEQ in it), and the bass-management routing the desktop console has to be left to set, because it is a mixer cell and mixer cells are preserved. Also untested at the new settings generation: what a Console `1.2.5` exports for a box at DSP 1.14 / MCU 1.91, and whether it will import a preset `minirew` writes (which still carries the 690-element, `1.1.17`-era shape) |
 | §10 | the desktop console's Import Settings, and whether a preset survives a power cycle (ADR 0004's open question, and the reason writes are gated) |
 | §11 | the one thing that matters: does the re-measured room match the prediction |
 | §12 | the LAN path on a real network with TLS and a firewall |
