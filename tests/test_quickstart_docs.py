@@ -203,6 +203,26 @@ def test_the_physical_steps_rew_users_already_know_are_written_down(page: str) -
     assert not missing, f"docs/quickstart.md is missing: {missing}"
 
 
+def test_gain_staging_names_the_knobs_and_what_a_bad_stage_costs(page: str) -> None:
+    """§5.1 exists because a badly staged rig is silent: every tool is satisfied at -10 dB.
+
+    The claims worth pinning are the ones a reader might otherwise skip: which knob does the coarse
+    work, that a trim is defined *relative to the play level of the measurement*, and that the
+    device window is wide enough to hide the problem - `minirew.spl.TrimLimits` is -40 … +15 dB in
+    0.5 dB steps, so nothing has to complain.
+    """
+    text = " ".join(page.split())
+    assert "### 5.1 Which knob: gain staging" in page
+    for needle in (
+        "Stage analogue, correct digital",
+        "all reachable",
+        "0.5 dB steps",
+        "at the play level of the measurement",
+        "[docs/optimizer.md § signal-path head-room](optimizer.md#headroom)",
+    ):
+        assert needle in text, f"§5.1 no longer says: {needle!r}"
+
+
 def test_the_page_says_what_was_not_verified_on_hardware(page: str) -> None:
     """The ticket's honesty clause: no run of the page has had a Flex HT in front of it."""
     text = " ".join(page.split())  # prose wraps, the claim does not

@@ -29,6 +29,22 @@ tag.
 
 ### Added
 
+* **§5.1 of the quickstart: gain staging, the one setup step with no button.** The page already
+  promised "set the amp gains so the mic sees about 75 dB" and then never said which knob that was or
+  what happens if you leave the job to the trims - which matters on sensitive speakers behind a
+  high-power amp, where the device is perfectly content to hold the level down with −10 dB of trim on
+  every output (`TrimLimits` is −40 … +15 dB in 0.5 dB steps, and `minirew trims` calls that
+  *all reachable*). The new subsection says the coarse work belongs to the amp and the fine work to
+  the trims, why a trim is only meaningful relative to the play level it was measured at (so
+  `--level` is not a volume knob), and the three bills a hot stage sends later: the margin that lives
+  in a trim a preset switch can zero, the signal-path head-room the sub bus is already spending
+  (ADR/optimizer's own worked example, +2.74 and +6.94 dBFS), and the hiss of a small signal into a
+  high-gain amp - plus the two rig-shaped cautions, do not ear-balance a consolidated sub pair, and
+  MSO's `sub_trim + 10 dB` convention has to be reconciled with any master re-staging. `scripts/ci/quickstart_check.sh`
+  replays it as step **07b** (a rig played 10 dB hot: `off-level` verdicts, exit 1 with the gate, and
+  a feasible all-negative trim solve), so the page's central claim - that nothing here complains about
+  a badly staged rig - is a tested statement, and the replay is now 18 steps.
+
 * **A verdict for this box on its old firmware (`flex_htx_legacy_firmware`).** Upstream keyed
   `(32, 113)` as `FlexHtx` until commit `5c5d91be` and keys `(32, 115)` today, so a Flex HTx still on
   the firmware its 2024 presets came from is `Generic` to a current `minidspd`: same hardware, one

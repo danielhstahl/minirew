@@ -50,7 +50,9 @@ Two conventions this page keeps to, both inherited from REW:
 * **levels**: sweeps play at **-20 dBFS**, and every output is level-matched to **75 dB SPL**
   at the listening position (C-weighted, slow). Satellites sweep 100 Hz – 20 kHz, subwoofers
   10 – 150 Hz. Those are the defaults in the rig file the tool writes for you, so you do not
-  have to remember them; you only have to set the amp gains so the mic sees about 75 dB.
+  have to remember them; you only have to set the amp gains so the mic sees about 75 dB - and
+  [§5.1](#51-which-knob-gain-staging-and-what-a-badly-staged-rig-costs) is what that knob is for
+  and what skipping it costs.
 * **one output at a time**: always. `minirew measure` schedules one output per job and plays
   its sweep alone, which is the REW "wait for the right speaker" step done by the scheduler.
 
@@ -394,6 +396,89 @@ That `--level -45` is deliberate (a play level 25 dB low, and it overwrites the 
 use a different `--run-id` to keep it); the same refusal is what tells you your amp is off,
 your sub is muted, or your play level is wrong for the reference level. Once every row is
 within about a dB, go again with §6.
+
+### 5.1 Which knob: gain staging, and what a badly staged rig costs
+
+Everything above assumes the amp was already close. That assumption is §1's promise ("set the amp
+gains so the mic sees about 75 dB") and it is the one step in this page with no button, so here is
+what it costs when it is skipped - because a rig that runs 10 dB hot produces no complaint from
+anything in this pipeline.
+
+**Stage analogue, correct digital.** Coarse gain is the amp's job - its gain control, or its
+input-sensitivity switch if it has one - and the trims are the fine correction. Set the amp so each
+output, with its trim at `0.0`, lands within a couple of dB of its `spl_target_db`; then let
+`minirew trims` spend what is left. Aim for a trim column inside about ±3 dB of zero. The box will
+happily write −10 dB on every output (the writer's window is **−40 … +15 dB in 0.5 dB steps**,
+`minirew.spl.TrimLimits`), and the solve will call that *all reachable*:
+
+```console
+$ minirew measure spl --rig rigs/myroom.toml --root runs --run-id hot --positions mlp --level -8
+run hot: done=7 in 0.2s via fake
+
+channel   group     position   spl  target  err dB   peak  arrival ms   snr  clip  retry  notes
+--------  --------  --------  ----  ------  ------  -----  ----------  ----  ----  -----  -----
+L         mains     mlp       85.7    75.0   +10.7  -11.7     +19.368  69.0
+R         mains     mlp       85.7    75.0   +10.7  -11.7     +19.368  69.5
+…
+quality: FAILED (off-level=7)
+  L@mlp off-level: trim this channel at the Flex HT (-10.7 dB) and re-measure
+  …
+$ minirew trims --root runs --run-id hot
+7 channel trims, spread 1.3 dB, all reachable
+
+channel   meas  target  want   trim   clipped  resid  note
+--------  ----  ------  -----  -----  -------  -----  ----
+C         85.5    75.0  -10.5  -10.5           -0.01
+L         85.7    75.0  -10.7  -10.5           -0.19
+…
+SubFront  86.8    75.0  -11.8  -12.0           +0.19
+```
+
+Both commands are satisfied. Nothing there says "your amp is 10 dB too hot", and three bills come
+due later, none of them in that table:
+
+1. **Every margin now lives in a number a preset switch can erase.** A rig held down by −10 dB of
+   trim is 10 dB quieter than the same rig at 0 dB of trim, so the moment something defaults the
+   trims to zero - another preset slot, a console reset, a preset re-imported without the trims that
+   were typed by hand - sensitive satellites behind a high-power amp get the full 10 dB step,
+   instantly, as a surprise. A rig staged at ±2 dB has nothing of that size to lose - and note that
+   §8.1's factory-shaped starting point, whose trims are all `0.0`, is that step on a box that had
+   been staged by ear. This is the argument for trims near zero even though the device allows far more.
+2. **Head-room is the trim's, and the sub bus spends it first.** The writer's budget
+   ([docs/optimizer.md § signal-path head-room](optimizer.md#headroom)) sums every leg that reaches a
+   summing node *including* that output's trim, and in the reference fixture's own worked example the
+   front sub already lands at **+2.74 dBFS** worst case and the rear at **+6.94** - past clip, which
+   the default `[headroom] mode = "warn"` names and refuses nothing about. A **positive** trim walks
+   that up until `mode = "refuse"` starts refusing the write; a **negative** one buys it back, and the
+   budget offers the trim back in 0.1 dB steps precisely because that is how you pay for it. Buy the
+   attenuation at the amp instead and the same measured level costs you no trim at all.
+3. **The hiss moves closer.** A deep negative trim is a small signal on its way to a high-gain amp, so
+   the amp's noise floor and the DAC's sit higher against the music. §2's `mic-noise-floor` check and
+   §6's `snr` column are where you notice it first, and on sensitive satellites you will notice it.
+
+**Use the page's probe, not your own noise source** - and not only because white noise disagrees with
+a sweep by a dB or two once the mic's calibration and C-weighting get involved. The probe is the rig's
+own sweep (`-20 dBFS` per §1, one output at a time, the C-slow reading §4 calibrated), so it *is* the
+measurement §5's table, §6's QC and §11's verification are all built on. The arithmetic is the part
+worth writing down: **a trim is `target − measured` at the play level of the measurement**, so the play
+level is part of the reference and not a volume knob - `--level -14` earns +6 dB of trim, and every
+number in §8's plan is then solved around the wrong reference. Pick the play level once, stage the amp
+to it, and leave `--level` alone except for the deliberate `off-level` demo above.
+
+**Two rig-shaped cautions.** (a) Do not ear-balance the two subs first: §8 consolidates them into one
+entity (relative gain, relative delay, one joint PEQ set), so a hand-trimmed pair is paid for twice -
+keep both at `spl_target_db = 75.0` with equal trims and let
+[docs/optimizer-multisub.md](optimizer-multisub.md) do the arithmetic. (b) If MSO owns the sub
+filters, its device gains are `sub_trim + 10 dB` by MSO's own rule, which is why the reference
+preset's sub gains read `0.7` and `4.9` rather than `−9.3` and `−5.1`
+([docs/optimizer.md](optimizer.md#headroom)); restage the master gain after an MSO pass and the subs
+walk back in about 10 dB off, and §5's trims get blamed for MSO's bookkeeping.
+
+**And the master, if the amp has no gain control.** Then the box's master gain is the coarse knob:
+set it once, record the number in the run's note, and never move it again. `minirew device status`
+reads it back, and minirew will not write it (ADR 0004's gate) - which means nothing in this
+pipeline notices when it changes. Every trim, every `spl` row and every `off-level` verdict is
+relative to where the master sat while §5 ran.
 
 ---
 
@@ -922,7 +1007,7 @@ Three things to know about the remote path:
 | `cannot open device` / device busy | a desktop session has the card: mask PipeWire/WirePlumber for that user, or don't run a desktop ([docs/deployment.md §6.2](deployment.md#62-pipewirepulse-vs-the-alsa-hardware-device-and-the-two-naming-layers)) |
 | `not in group audio` / permission denied on `/dev/snd` | `sudo usermod -aG audio $USER`, then log out and back in; the udev rules are [docs/deployment.md §3.4](deployment.md#34-udev-names-and-autosuspend) |
 | every measurement is 8.8 % off in frequency, or the delays look wild | the UMIK is at 44.1 kHz, or you are on a `plug`/Pulse device: use the hardware device (`sample-rate` and `resampling-plugin` in `minirew audio probe`) |
-| `off-level` everywhere | play level vs amp gain (§5). `--level -26` for a quieter sweep, `--target` for a different reference level |
+| `off-level` everywhere | play level vs amp gain (§5, and **§5.1** for which knob to turn: if the whole trim column is one sign, the amp is doing the wrong amount of the work). `--level -26` for a quieter sweep, `--target` for a different reference level |
 | `clipping` on the subs | turn the amp down, or `-6` on the play level; clip-retry tries once and then tells you |
 | a plan `report --check` fails on `flex-ht XML` | the template is the wrong shape or the plan asked for more than the device allows: read `minirew xml validate`'s per-finding lines |
 | 401 over `--remote` | `MINIREW_API_TOKEN` (never a token in the URL), and `minirew ping` first - it needs no token |
@@ -951,6 +1036,11 @@ $ minirew measure spl --rig … --run-id badcal --positions mlp --quiet   (exit 
 minirew: CalibrationError: calibration file not found: cal/does-not-exist.txt
 manifest records the mic: serial 7103798, 615 points, Sens Factor -0.421 dB, AGain 18.0 dB
 …
+== 07b §5.1 gain staging: a rig 10 dB hot, where every tool is satisfied and the rig is not ==
+$ minirew measure spl --rig … --run-id hot --positions mlp --level -8 --quiet --fail-on-qc   (exit 1 expected)
+run hot: done=7 in 0.2s via fake
+hot rig solved to -12.0 … -10.5 dB of trim, feasible, inside -40…+15 dB - §5.1 holds
+…
 == 16 §12 the same page from a laptop: a real control API on a real socket ==
 $ minirew ping --remote http://127.0.0.1:41851
 ok minirew 0.1.0 at http://127.0.0.1:41851 (api minirew-api/1, backend fake, auth required)
@@ -959,14 +1049,14 @@ channel  verdict     pre  predicted  measured  delta
 -------  ----------  ---  ---------  --------  -----
 L        as-planned  1.9  1.6        1.9       +0.3
 
-== 17 hardware-only steps: not replayed, no Flex HT attached ==
+== 18 hardware-only steps: not replayed, no Flex HT attached ==
 The checks below need a real UMIK-2, a real Flex HT and a real room, and this script cannot
 pretend otherwise. docs/quickstart.md §14 keeps this list next to the commands:
 
   §2  the device strings, the measured round-trip delay, the noise floor, the udev/audio group
   …
 
-quickstart: PASS - 17 documented steps replayed on the fake backend, 1 hardware-only step left
+quickstart: PASS - 18 documented steps replayed on the fake backend, 1 hardware-only step left
 ```
 
 `scripts/ci/quickstart_check.sh` is that script (`--keep DIR` leaves the runs and the plan
@@ -982,7 +1072,7 @@ HTx, a real UMIK-2 and a real room, and no run of this page has had them yet:
 | --- | --- |
 | §2 | the device strings, the measured round-trip delay, the noise floor, the `audio-permissions` check (skipped in a container) |
 | §4 | that C-weighted slow at 90° incidence with the 90° file reproduces the SPL you get with a handheld meter |
-| §5 | the real `off-level` arithmetic against an actual amp gain, and typing the trims into the box. `minirew device probe` on the rig reports `hw_id 32, dsp_version 115` - a Flex **HTx**, which upstream supports natively - so the `--force-kind` half of §5 was written for the other box and has not been exercised here at all |
+| §5 §5.1 | the real `off-level` arithmetic against an actual amp gain, and typing the trims into the box. `minirew device probe` on the rig reports `hw_id 32, dsp_version 115` - a Flex **HTx**, which upstream supports natively - so the `--force-kind` half of §5 was written for the other box and has not been exercised here at all. §5.1's staging pass is the one check that no simulated run can make: the fake rig is staged by construction, so "the amp is 10 dB hot and every tool says ok" is an argument on this page, not a measurement |
 | §6 | real sweep length and clip retries (the fake room never clips) |
 | §8 §9 | a template exported from the box you own, and `xml diff` against a re-export |
 | §8.1 | a File → Export Settings from a box in its factory state (the replay stands in with the vendored preset that has no trims, no delays and no PEQ in it), and the bass-management routing the desktop console has to be left to set, because it is a mixer cell and mixer cells are preserved. What that export actually looks like is no longer a guess - [`data/upstream/factory-config.xml`](../data/upstream/README.md) is one, from this box at Console 1.2.5 - but it is a settings generation `minirew` cannot read yet, and whether that console will *import* a preset `minirew` writes (still the 690-element, `1.1.17`-era shape) is untested |

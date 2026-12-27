@@ -238,7 +238,7 @@ workflow that exercise an installed console script rather than the library:
   `xml diff`, the
   `minidsp-rs` payload review (and `--apply`'s refusal), the re-measure and `verify`, and a
   real `minirew serve` driven over `--remote` including the artefact download. It ends
-  `quickstart: PASS - N documented steps replayed …` and prints, as step 17, the hardware-only
+  `quickstart: PASS - N documented steps replayed …` and prints, as step 18, the hardware-only
   steps it could not fake. `--keep DIR` leaves the artefacts, `--verbose` keeps every command's
   output.
 

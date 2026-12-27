@@ -198,6 +198,37 @@ expect_exit 1 "${MINIREW[@]}" measure spl --rig "$RIG" --root "$RUNS" --run-id t
 count
 
 # --------------------------------------------------------------------------------------------
+step "07b §5.1 gain staging: a rig 10 dB hot, where every tool is satisfied and the rig is not"
+# The page's claim is that a badly staged rig produces no complaint. Replay it and check the
+# complaint really is absent: off-level verdicts yes, refusal no, and a negative trim on every
+# output that the solver calls reachable.
+expect_exit 1 "${MINIREW[@]}" measure spl --rig "$RIG" --root "$RUNS" --run-id hot \
+  --positions mlp --level -8 --quiet --fail-on-qc
+grep -q "off-level" "$WORK/last.log" || {
+  echo "--- a hot play level stopped being off-level: staging has become a verdict, §5.1 is wrong" >&2
+  exit 1
+}
+"${MINIREW[@]}" trims --root "$RUNS" --run-id hot --json >"$WORK/hot.json"
+"$PY" - "$WORK/hot.json" <<'PY'
+import json
+import sys
+
+data = json.load(open(sys.argv[1]))
+trims = [float(row["trim_db"]) for row in data["trims"]]
+assert trims and all(value < 0 for value in trims), f"expected all-negative trims: {trims}"
+assert data["feasible"] and not any(row["clipped"] for row in data["trims"]), (
+    f"the page claims the solver stays happy: {data['warnings']}"
+)
+limits = data["limits"]
+assert (limits["min_db"], limits["max_db"], limits["step_db"]) == (-40.0, 15.0, 0.5), limits
+print(
+    f"hot rig solved to {min(trims):.1f} … {max(trims):.1f} dB of trim, feasible, inside"
+    f" {limits['min_db']:+.0f}…{limits['max_db']:+.0f} dB - §5.1 holds"
+)
+PY
+count
+
+# --------------------------------------------------------------------------------------------
 step "08 §6 the measurement run: sweeps and impulse responses, every output at every seat"
 run "${MINIREW[@]}" measure --rig "$RIG" --root "$RUNS" --run-id pre --quiet
 count
@@ -385,14 +416,15 @@ SERVER_PID=""
 count
 
 # --------------------------------------------------------------------------------------------
-step "17 hardware-only steps: not replayed, no Flex HT attached"
+step "18 hardware-only steps: not replayed, no Flex HT attached"
 cat <<'TXT'
 The checks below need a real UMIK-2, a real Flex HT and a real room, and this script cannot
 pretend otherwise. docs/quickstart.md §14 keeps this list next to the commands:
 
   §2  the device strings, the measured round-trip delay, the noise floor, the udev/audio group
   §4  the 90-degree calibration against a handheld SPL meter
-  §5  the off-level arithmetic against a real amp gain, and typing a trim into the box
+  §5  the off-level arithmetic against a real amp gain, the staging pass of §5.1 (a rig 10 dB
+      hot is silent in every tool here), and typing a trim into the box
   §6  real sweep length, clip retries, XRUNs under scheduler load
   §8  a template exported from your own box, and xml diff against a re-export
   §8.1 a settings export from a box in its factory state (the replay stands in for it with
