@@ -45,7 +45,7 @@
     "delay_unit": "whole samples (hex word is the sample count written in hex; dec word is ms rounded to 2 dp)",
     "dgain_quantum_db": 0.1,
     "dspversion": "113",
-    "model": "miniDSP 2x4x9 Flex HT",
+    "model": "miniDSP 2x4x9 Flex HTx",
     "output_count": 8,
     "peq_sections_per_output": 10,
     "samplerate_hz": 48000,

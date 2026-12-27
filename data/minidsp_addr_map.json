@@ -2,7 +2,7 @@
   "device": {
     "dspversion": "113",
     "input_count": 8,
-    "model": "miniDSP 2x4x9 Flex HT",
+    "model": "miniDSP 2x4x9 Flex HTx",
     "output_count": 8,
     "sample_rate_hz": 48000,
     "sample_rate_note": "not stated in the file; derived from Delay_* whose hex word is round(dec_ms * 48) samples",

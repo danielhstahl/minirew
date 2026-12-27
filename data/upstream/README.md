@@ -64,26 +64,26 @@ for interoperability testing.
 | | |
 | --- | --- |
 | what it is | a Flex **HTx** settings export in its **factory state**: `<setting version="1.2.5" defn="2.0">`, `<dspversion>115</dspversion>`, 770 named elements (each carrying its own `addr`), 16 labels |
-| whose box | the same HTx the `tests/fixtures/minidsp/` reference presets came from, per its owner - the 2024 exports of that box stamp `1.1.17` / `113`, this one stamps `1.2.5` / `115` |
+| whose box | the same Flex **HTx** the `tests/fixtures/minidsp/` reference presets came from - `minirew device probe` reads it as `hw_id 32, dsp_version 115`; the 2024 exports of that box stamp `1.1.17` / `113`, this one stamps `1.2.5` / `115` |
 | firmware at export | MCU **1.91**, DSP **1.14**, miniDSP Console **1.2.5** |
 | exported | in its factory state on 2026-12-27 (`<lastsaved>` 1798375541905 = 2026-12-27T12:45:41Z) |
 | sha256 | `6c0319c79bfe22223a0f1471b1705ebb70c4b65916b076c009515454d58ff904` (113 407 bytes) |
 | licence | not third-party code: a device owner's own settings dump, kept for interoperability, with no upstream project or commit to cite |
 
-**One consequence that reaches past this file.** [ADR 0004](../../docs/adr/0004-minidsp-transport.md)
-Decision 4 calls the 2024 reference rig a Flex **HT** because its `<dspversion>` is 113, and pairs
-Flex **HTx** with 115. Evidence row **E3** of the same ADR already undercuts that inference: upstream's
-probe table read `(32, 113) => FlexHtx` until commit `5c5d91be` moved it to `(32, 115)`, so a 113 box
-was an HTx too and `dspversion` alone cannot tell the two products apart. If this export's owner is
-right, then the 690-element reference preset is a `32 / 113` HTx, the shape difference between the two
-files is a settings-generation difference on one product, and three pages need re-wording
-(`tests/fixtures/README.md` "Flex HT (2x4x9 HTx, DSP firmware 113)", ADR 0004 Decision 4's identity
-table, and the gate's "run on the real Flex HT (`hw_id` 31, `dsp_version` 113)"). The objective check
-is a probe, not a filename: `minirew device probe` reports `hw_id` and `dsp_version` straight from
-the box, and `minirew.device.classify` already has the other answer coded - a `32 / 115` box comes
-back `flex_htx`, "upstream's device matrix matches this box: minidspd needs no `--force-kind` for
-it", which is the opposite of what [docs/quickstart.md §5](../../docs/quickstart.md) tells a Flex HT
-operator to type.
+**One consequence that reaches past this file: it settled what the rig is.**
+[ADR 0004](../../docs/adr/0004-minidsp-transport.md) Decision 4 used to call the reference rig a Flex
+**HT**, because its `<dspversion>` is 113 and issue #698's Flex HT is `31 / 113`. Evidence row **E3**
+of that ADR had already undercut the inference - upstream's probe table read
+`(32, 113) => FlexHtx` until commit `5c5d91be` moved it to `(32, 115)`, so a `113` export could
+always have been this box - and `minirew device probe` has now closed it: **`hw_id 32`,
+`dsp_version 115`**. The rig is an HTx at both generations, `dspversion` is a settings-generation
+stamp rather than a product id, and the pages that had inherited the old reading -
+`tests/fixtures/README.md`, ADR 0004's Decision 4 table and its hardware gate, `docs/cli.md`'s
+probe page, [docs/quickstart.md §5](../../docs/quickstart.md) telling everyone to pass
+`--force-kind flexhtx`, and `deploy/udev/99-minirew-audio.rules` matching the product string
+`"Flex HT"` exactly - are corrected in ADR 0004's 2026-12-27 amendment and the commits with it. The
+box upstream supports natively needs no force; the box the force is written for is the `31 / 113`
+Flex HT.
 
 **Two generations of the same box, both in this repo.** That is what makes this file more than a
 second copy of the schema - it is the *later* export of the box whose *earlier* export is the
@@ -107,15 +107,20 @@ all verified with `named_elements()` from
 * all 690 elements of the 2024 preset appear in this file at the same word address - **490 under
   the same name, 200 under the `n + 8` name, 0 unexplained**, which is the ADR's own split
   recomputed against a second, independently obtained file;
-* the 80 names the 2024 file does not have are exactly the input PEQ bank, `PEQ_1_1` … `PEQ_8_10`.
+* the 200 names this file has that the 2024 file does not are the `9…16` half of the output
+  families - 80 of them `PEQ_9_1 … PEQ_16_10`, the output PEQ bank under its HTx names, and 120
+  more (`BPF_9_* … BPF_16_*`, `polarity_out_9_0 … polarity_out_16_0`, …). The 160 PEQ slots sort
+  themselves: `9…16` are the outputs, `1…8` the inputs.
 
-**The trap in that last row, spelled out.** Those 80 names are not *new* names - they are old names
-that changed meaning. In the 2024 preset `PEQ_1_1` is output 1's first slot at word 838; in this
-file `PEQ_1_1` is input 1's first slot at word 1656, and output 1's first slot has moved to
-`PEQ_9_1`. Any tool that keys off element names across both generations will read the input bank as
-the output bank and never notice. `TestTheVendoringIsHonest`'s neighbour
-`test_the_one_name_that_means_two_things_is_the_peq_prefix` pins that pair; nothing here pins the
-rest of the 80.
+**The trap in that last row, spelled out.** The nastier half is the names that did *not* change. In
+the 2024 preset `PEQ_1_1` is output 1's first slot at word 838; in this file `PEQ_1_1` is **input**
+1's first slot at word 1656, and output 1's first slot has moved to `PEQ_9_1` (still word 838). So
+the same name means two different things in the two generations, at different addresses, and the
+address is the one that stayed put. Any tool that keys off element names across both generations will
+read the input bank as the output bank and never notice. `TestWhichBoxTheRigIs` pins both halves of
+that pair (`PEQ_1_1`'s word moves, `PEQ_9_1`'s does not), and
+`TestTheTwoMapsAreOneMap::test_the_one_name_that_means_two_things_is_the_peq_prefix` pins the prefix
+against upstream's map.
 
 **What "factory state" means in the file** (read from the file, not assumed): every `DGain_*` and
 `Delay_*` word is `0`, every `BM_DGain_*` is `0`, every crossover - `BM_BPF_<out>_<slot>`, `BPF_*`
@@ -152,3 +157,12 @@ Reading and writing it needs a second device profile: index ranges widened to `9
 output families, both PEQ banks, `1.2.5` / `115` added to the known version stamps, and output
 addressing in the writer mapped through `minirew.device.OUTPUT_INDEX_OFFSET` (which already
 carries the rule ADR 0004 uses).
+
+**What this file is *not* evidence for: what the box is called.** It is a box with an HTx address
+map exported by a `1.2.5` console, which does not by itself separate "HTx on newer firmware" from
+"HT on newer firmware" - `dspversion` moves when the console assigns a new definition (`113` in
+upstream's 2024 snapshot, `115` here, and upstream's own vendored map is `1.2.3` / `115`), and a
+product id comes from the hardware, not from a stamp. That is why the claim above cites a probe
+rather than this file: `minirew device probe` reports `hw_id` and `dsp_version` straight from the
+box, and `minirew.device.classify` keys its verdicts on them - `(32, 115)` comes back `flex_htx`,
+"upstream's device matrix matches this box: minidspd needs no `--force-kind` for it".

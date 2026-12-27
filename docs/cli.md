@@ -420,6 +420,29 @@ authentication), so the default is the unix socket `/tmp/minidsp.sock` if it exi
 between calls, so a daemon restart is not an event to handle. `--timeout` on these two commands is
 the *daemon* timeout and defaults to 3 s, not the 120 s `--remote` client uses.
 
+Two transcripts, because the repo has evidence for two boxes and only one of them is the rig. The
+first is what the box this repo is built around answers today (a Flex **HTx**, firmware MCU 1.91 /
+DSP 1.14; the serial and USB path are elided here and it is the shape, not the serial, that matters):
+
+```console
+$ minirew device probe
+minidsp-rs daemon  unix:///tmp/minidsp.sock
+live writes        disabled (ADR 0004 gate)
+
+[0] FlexHtx at …
+     hw_id 32, dsp_version 115, serial …  ->  flex_htx
+     - upstream's device matrix matches this box: minidspd needs no --force-kind for it
+```
+
+No force, no caveats: upstream keys `(32, 115)` to its `FlexHtx` definition, so the source table,
+the meters and the whole writable word space are the real ones. Note that the *preset files* in
+this repo came off that same box on older firmware and stamp `<dspversion>113</dspversion>` - the
+file stamp does not identify a product, which is exactly why `probe` exists.
+
+The second is the Flex **HT** of minidsp-rs issue #698 (`31 / 113`), a different product; this is
+what the fake daemon answers with, and it is the case all the `--force-kind` prose in this repo is
+about:
+
 ```console
 $ minirew device probe
 minidsp-rs daemon  unix:///tmp/minidsp.sock
@@ -442,13 +465,15 @@ live writes        disabled (ADR 0004 gate)
 
 Five notes, and they are the ticket's findings in the order the argument runs: the identity gap,
 why closing it is defensible, and the three things that still do not work afterwards (ADR 0004
-Decision 4). `--json` gives the same as data, with `verdict` as one of `flex_ht_needs_force_kind`,
-`flex_ht_forced`, `flex_htx`, `other`, and exit codes `0` found / `1` not reachable or nothing
-usable.
+Decision 4). `--json` gives the same as data, with `verdict` as one of `flex_htx`,
+`flex_htx_legacy_firmware` (an HTx on the firmware from before upstream's `5c5d91be`, which today's
+table leaves `Generic`), `flex_ht_forced_as_flexhtx`, `flex_ht_needs_force_kind`, `not_a_flex_htx`,
+and exit codes `0` found / `1` not reachable or nothing usable.
 
-That verdict is the useful part. miniDSP's Flex HT - the box every fixture in this repo came from,
-`<dspversion>113</dspversion>` - is **not** in minidsp-rs' device matrix: it probes as `Generic`,
-which can change master gain, mute and the active preset and nothing else. Driving its PEQs, delays
+That verdict is the useful part. miniDSP's Flex HT - issue #698's box, and the reason this repo
+learned the difference the hard way - is **not** in minidsp-rs' device matrix: it probes as
+`Generic`, which can change master gain, mute and the active preset and nothing else. Driving its
+PEQs, delays
 and trims needs `--force-kind flexhtx`, and that in turn is only defensible because the Flex HTx
 memory map and this repo's reverse-engineered Flex HT map turned out to be the same map for all 690
 named elements of a real preset (490 at the same name and word address, 200 more under one

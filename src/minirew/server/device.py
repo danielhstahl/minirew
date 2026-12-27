@@ -464,10 +464,10 @@ def list_sources(
 ) -> dict[str, Any]:
     """The source list is the *box's*, read from upstream's own table, never invented here.
 
-    A Flex HT (``hw_id`` 31) has no row in upstream's ``Source::mapping``, so it offers nothing and
-    the reason says so: switching one would write ``0`` - which on that box means
-    ``NotInstalled`` - and report success.  That is why the console shows a locked control here
-    rather than a dropdown of hopeful names.
+    A **Flex HT** (``hw_id`` 31) has no row in upstream's ``Source::mapping``, so it offers nothing
+    and the reason says so: switching one would write ``0`` - which on that box means
+    ``NotInstalled`` - and report success.  The Flex **HTx** this repo's rig reports (``hw_id`` 32)
+    does have a row, so the console gets a real dropdown there instead of a locked control.
     """
     report = read_status(client_for(request, url), device_index)
     if report.error is not None:

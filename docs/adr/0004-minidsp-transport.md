@@ -68,8 +68,8 @@ are recomputable from this repository are recomputed by
 | --- | --- | --- |
 | E1 | The published device matrix has "miniDSP Flex" at full support and **no Flex HT or Flex HTx at any tier**. | `docs/src/devices.md`, `README.md` |
 | E2 | A `FlexHtx` device *definition* exists and is compiled into the shipped binaries: `device_flexhtx` is in `all_devices`, which is in `protocol`'s `default`, which `minidsp`'s `default = ["hid","devices","mock"]` pulls in; the release workflow builds `minidsp` + `minidspd` (and `.deb`s) for armhf, x86_64/aarch64 Linux, macOS and Windows. | `protocol/Cargo.toml`, `minidsp/Cargo.toml`, `.github/workflows/release-build.yml` |
-| E3 | The **probe table does not match our box**: `(32, 115) => FlexHtx` with the source comment `//get from minidsp probe`; everything unmapped is `Generic`. The same line read `(32, 113)` until commit `5c5d91be` (2026-04-15, "Fix Flex HTx Input PEQ mapping and device detection") moved it to 115. | `protocol/src/device/probe.rs::probe_kind` |
-| E4 | Somebody with our hardware confirmed the consequence: a Flex HT reports `hw_id: 31, dsp_version: 113` (USB `2752:004b`) and is found as **Generic** - "Basic control (config, volume) works ok as generic, but it is impossible to change source and no input or output levels are reported." | issue #698 (2025-01-30) |
+| E3 | The probe table keys `(32, 115) => FlexHtx` with the source comment `//get from minidsp probe`; everything unmapped is `Generic`. The same line read `(32, 113)` until commit `5c5d91be` (2026-04-15, "Fix Flex HTx Input PEQ mapping and device detection") moved it to 115. *Amended 2026-12-27: this row was written as "does not match our box" on the assumption that our rig was the `31 / 113` box below. A probe says it does match - see the amendment at the end of this ADR.* | `protocol/src/device/probe.rs::probe_kind` |
+| E4 | Somebody with a Flex HT confirmed the consequence: it reports `hw_id: 31, dsp_version: 113` (USB `2752:004b`) and is found as **Generic** - "Basic control (config, volume) works ok as generic, but it is impossible to change source and no input or output levels are reported." *This row was written as "somebody with our hardware", which is how a `113` stamp got mistaken for a product; the rig is `32 / 115`. See the amendment at the end of this ADR.* | issue #698 (2025-01-30) |
 | E5 | The same issue records the workaround working for DSP data: `minidsp --force-kind flexhtx` on a Flex HT - "Source is always listed `NotInstalled` and can't be changed. I also can't adjust the input bank of PEQ filters, only the output bank. Other than that, it seems to work ok." | issue #698, comment 2025-09-30 |
 | E6 | **Our address map and upstream's agree, completely.** Against the vendored HTx codegen config: 490 of the 690 named elements of our preset have the same name *and* the same word address, and the remaining 200 line up under one rule - the HTx names an output's controls with index `n + 8` (`DGain_1_0` ↔ `DGain_9_0` = 826, `COMP_1_0_ratio` ↔ `COMP_9_0_ratio` = 829, `Delay_1_0` ↔ `Delay_9_0` = 833, `Meter_Out_1` ↔ `Meter_Out_9` = 816, `PEQ_1_1` ↔ `PEQ_9_1` = 838). Zero elements fail to line up. The bass-management block (`BM_DGain_*`, `BM_Mixer_*_*`, `BM_BPF_*`), the output mixers and the input meters are named identically at identical addresses, which independently confirms ADR 0001's word space and ADR 0002's `_1`/`_5` LR4 pair convention. | this table's two files |
 | E7 | What upstream has that our preset does not: the **input PEQ bank**, `PEQ_1_1 … PEQ_8_10` at word 1656…2055, i.e. entirely outside our preset's word space (0…1655). That is the region E5 could not write on a Flex HT, and it is the one region a `flexhtx`-forced writer must never touch. | E6 file, `data/minidsp_addr_map.json` (`word_space`) |
@@ -164,11 +164,18 @@ reference, is honest; a hidden env var that works is not.
 
 | `hw_id` / `dsp_version` | what it is | verdict |
 | --- | --- | --- |
-| 31 / 113 | **Flex HT** - the rig this repo is built around (our fixtures' `<dspversion>` is 113) | `flex_ht_needs_force_kind`: upstream maps it to `Generic`, so PEQ/delay/gain writes need `minidspd` started against the device with `--force-kind flexhtx`; the adapter states that, states the three things that then do not work, and still refuses to write (Decision 3) |
-| 32 / 115 | **Flex HTx** | `upstream_full_support` (E2/E3) - the only case where upstream's matrix and the device agree today |
-| anything else | some other miniDSP product | `not_this_project` - the Flex HT word map is not portable (ADR 0003, non-goals: "a second device … and an ADR of its own") |
+| 32 / 115 | **Flex HTx** - the rig this repo is built around (identity read off the box by `minirew device probe`; see the amendment at the end of this ADR). Its 2024 preset exports stamp `113`; the current firmware stamps `115`. | `flex_htx` (E2/E3) - upstream's matrix matches the box, so `minidspd` needs no `--force-kind`, and the three limits below do not apply to it |
+| 32 / 113 | **Flex HTx on the pre-`5c5d91be` firmware** - the same hardware as above, and the stamp every preset under `tests/fixtures/minidsp/` carries | `flex_htx_legacy_firmware`: today's table keys only `(32, 115)`, so a pre-update unit is `Generic` and needs `--force-kind flexhtx`; upstream's source table is keyed on `hw_id 32`, so input source works either way |
+| 31 / 113 | **Flex HT** - the box minidsp-rs issue #698 reports, a different product that shares the `113` stamp. Not this repo's rig. | `flex_ht_needs_force_kind`: upstream maps it to `Generic`, so PEQ/delay/gain writes need `minidspd` started against the device with `--force-kind flexhtx`; the adapter states that, states the three things that then do not work, and still refuses to write (Decision 3) |
+| anything else | some other miniDSP product | `not_a_flex_htx` - the Flex HT word map is not portable (ADR 0003, non-goals: "a second device … and an ADR of its own") |
 
-The three limits of `--force-kind flexhtx` on a Flex HT, from E5/E7 and stated in every report the
+The four verdict strings are `minirew.device`'s `VERDICT_*` constants, and
+`tests/test_minidsp_transport_evidence.py::TestWhichBoxTheRigIs` checks that this table and
+`docs/cli.md` both still carry every one of them - a verdict a doc invents and the code does not
+return is the same class of drift this ADR's amendment exists to record.
+
+The three limits of `--force-kind flexhtx` on a Flex HT - a `31 / 113` box, not this repo's rig,
+which is a `32 / 115` HTx and needs no force at all - from E5/E7 and stated in every report the
 adapter prints:
 
 1. **input source** is reported `NotInstalled` and cannot be changed - which is a direct answer to
@@ -238,9 +245,11 @@ different reason:
 | 2 | `minirew device push --plan … --dry-run` → reviewable JSON payload + the same commands as step 1 | this ticket; nothing is written | yes |
 | 3 | `minirew device push --apply` | the gate at the bottom of this ADR, run on a real Flex HT, and the checklist results pasted into issue-tracked notes | **no** - deliberately |
 | 4 | `minirew verify` drops `--preset-loaded` when a push confirmed the write, i.e. the closed loop closes itself | step 3, plus one honest answer to "is this volatile?" (checklist 1) | no, and this is the point |
-| 5 | the on-device controls in the CLI and the console: `device status/preset/source/master/label`, `/api/device/*`, the "the box" fieldset (`mini-pep.7`) | preset recall and master gain/mute are step-2 payloads with a front end on them; source switching still waits on issue #698, and the control says so on a Flex HT | yes, gated - and the label half needed no gate at all (see the amendment below) |
+| 5 | the on-device controls in the CLI and the console: `device status/preset/source/master/label`, `/api/device/*`, the "the box" fieldset (`mini-pep.7`) | preset recall and master gain/mute are step-2 payloads with a front end on them; source switching on a Flex HT still waits on issue #698, and the control says so there - on this repo's HTx rig upstream has the row, so it is a live control | yes, gated - and the label half needed no gate at all (see the amendment below) |
 
-And the way this stops being somebody else's gap: our vendored preset **is** the file format
+And the way this stops being somebody else's gap: the *Flex HT* owner's gap, that is - this repo's own
+HTx rig is already in upstream's matrix, so what follows is for the other box and for the limits in
+Decision 4 that are its story rather than ours. Our vendored preset **is** the file format
 `devtools/src/codegen/flexht/` would consume - the same schema, the same `addr` space, one of the
 two inputs E6 lined up element for element. Contributing a `flexht` device definition upstream is
 therefore a concrete, small follow-up (a codegen config from `tests/fixtures/minidsp/`, the
@@ -298,6 +307,62 @@ not move - not because the CLI grew nothing, but because `cli_flags()` counts lo
 existed. A gate that cannot see a change says nothing about it either way, so the sentence is here
 instead of being quietly absent.
 
+## Amendment (2026-12-27): the rig is a Flex HTx, `hw_id 32 / dsp_version 115`
+
+Decision 4 called `(31, 113)` "the rig this repo is built around", and E3 said upstream's table
+"does not match our box". Both were an inference from a file stamp: every preset under
+`tests/fixtures/minidsp/` carries `<dspversion>113</dspversion>`, issue #698's box was `31 / 113`,
+and the two were assumed to be the same product. `minirew device probe` on the box has now been run,
+and it reports:
+
+| reading | value |
+| --- | --- |
+| `hw_id` | **32** |
+| `dsp_version` | **115** |
+| firmware | MCU 1.91, DSP 1.14 (updated shortly before the probe) |
+| MiniDSP console | 1.2.5, whose factory-state export (`data/upstream/factory-config.xml`) stamps `<dspversion>115</dspversion>` |
+
+So the rig is the Flex **HTx** row, upstream's matrix matches it, and `(31, 113)` is somebody
+else's box - the Flex HT of issue #698. E3's own note was the evidence that had been sitting
+against the claim: upstream keyed `(32, 113)` until `5c5d91be`, so a `113` export could always have
+come from an HTx on the older firmware. The file names said it too - the reference presets are
+`tests/fixtures/minidsp/Flex HTx-settings-2.xml`, named by the console that wrote them, while this
+repo's prose called the same box a Flex HT. **A preset's `<dspversion>` does not identify a
+product**; a probe does, which is Decision 4's whole point and this repo failed to apply to itself.
+
+What changes, and what does not:
+
+* **Decision 4's table** is rewritten above: `32 / 115` is this rig and needs no `--force-kind`; a
+  new `flex_htx_legacy_firmware` verdict covers this hardware on the pre-`5c5d91be` firmware (the
+  state the fixtures came from), where today's table leaves it `Generic` and the force is needed;
+  `31 / 113` stays documented as the Flex HT, because upstream's limits on it are still the reason
+  the source and input-PEQ rules in this module exist.
+* **The three limits of `--force-kind flexhtx` are about the Flex HT, not this rig.** Upstream's
+  `Source::mapping` has a row for `hw_id 32` (Analog, Toslink, Spdif, Usb, Hdmi), so source control
+  is live here; meters report when the device is recognised, and it is; and the input PEQ bank at
+  words 1656..2055 is not "outside this box's address space" after all - the current console's
+  export of this very box contains that bank (`PEQ_1_1 … PEQ_8_10`), which E7 had already spotted
+  as the only region upstream has that our presets do not.
+* **The gate below retargets to `32 / 115`.** That makes it easier to read, not easier to pass: the
+  questions are about persistence, where coefficients land, the output index on the wire and the
+  JSON spelling of a delay, and on a box upstream natively supports none of them come with the
+  "driven as something it is not" caveat. The gate stays shut until they are answered.
+* **Nothing about the preset-format work changes.** The vendored `1.1.17` / `113`-generation files
+  remain the evidence `data/minidsp_addr_map.json` was derived from, and every address, budget and
+  round-trip claim built on it still holds for files of that generation. The new `1.2.5` / `115`
+  generation - 770 elements instead of 690, output indices `9..16` as well as `1..8`, both PEQ
+  banks - is a format gap this repo has *not* closed, and `minirew xml validate` still refuses that
+  export as `unknown name`. "Upstream supports the box" and "minirew can read the box's current
+  export" are two different claims; the rig now proves the first and disproves the second.
+
+Two things the correction had to reach outside this ADR, both fixed with it: `deploy/udev/99-minirew-audio.rules`
+matched `ATTRS{product}=="Flex HT"` exactly, which on an HTx silently switched the USB-autosuspend
+pin off (the vendor-wide rule still named the card, so nothing looked broken), and ADR 0003's non-goal
+row about "a second device" named the wrong second device. What it deliberately did *not* reach: the
+`Flex HT` wording in this document's and its neighbours' titles, in ADR 0001's filename and in the
+`flex_ht_*` helper names - a format's name is not a product's name, and `docs/minidsp-xml.md` §0 says
+so where a reader will meet it first.
+
 ## Consequences
 
 * **What got cheaper:** the closed loop has a named, tested path from plan to box (steps 1–2), with
@@ -323,9 +388,10 @@ instead of being quietly absent.
 
 ## The gate: what must be true before `WRITES_ENABLED` flips
 
-Run on the real Flex HT (`hw_id` 31, `dsp_version` 113), with the amp at a sensible level and the
-template preset to hand. Each item is one command and one observation; paste the observations into
-the ticket that flips the flag.
+Run on the real box - a Flex **HTx** at `hw_id` 32, `dsp_version` 115 (see the amendment below; this
+line used to say `hw_id` 31 / `dsp_version` 113, which is a different product), with the amp at a
+sensible level and the template preset to hand. Each item is one command and one observation; paste
+the observations into the ticket that flips the flag.
 
 1. **Is a write volatile?** Push one 100 Hz −3 dB peaking filter on one output, confirm it acoustically
    (`minirew verify`, or an SPL sweep), power-cycle the box, measure again. If it is gone at boot,

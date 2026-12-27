@@ -431,13 +431,17 @@ $ minirew device probe                     # what is attached, and what it can b
 $ minirew device push --template A.xml --plan plan.toml --dry-run
 ```
 
-`probe` matters because the Flex HT every fixture here came from - `hw_id 31`, `dsp_version 113` -
-is **not** in minidsp-rs' device matrix: it probes as `Generic`, which can change master gain, mute
+`probe` matters because the two Flex boxes miniDSP sells are not the same amount of use to this
+repo. The rig every fixture here came from is a **Flex HTx** - `minirew device probe` reads it as
+`hw_id 32`, `dsp_version 115` - and that pair *is* in minidsp-rs' device matrix, so nothing needs
+forcing and the source table, the meters and the whole word space are the real ones. A **Flex HT**
+(`hw_id 31`, `dsp_version 113`) is not: it probes as `Generic`, which can change master gain, mute
 and the active preset and nothing else. Driving its PEQs and delays means `--force-kind flexhtx`,
-and `probe` is the command that tells you that, plus the three things that then do not work. That
-forcing is only defensible because upstream's Flex HTx map and this repo's reverse-engineered map
-proved to be the same map for all 690 elements of a real preset - a comparison kept honest by
-`tests/test_minidsp_transport_evidence.py` against the vendored upstream file in `data/upstream/`.
+and `probe` is the command that tells you which box you are holding - plus, on the HT, the three
+things that then still do not work. That forcing is only defensible because upstream's Flex HTx map
+and this repo's reverse-engineered map proved to be the same map for all 690 elements of a real
+preset - a comparison kept honest by `tests/test_minidsp_transport_evidence.py` against the vendored
+upstream file in `data/upstream/`.
 `push --dry-run` then prints the exact `POST /devices/{i}/config` bodies (the same five coefficients
 the preset's `<hex>` words hold, every PEQ slot owned so no stale filter survives) and the
 `minidsp output N peq all import …` commands that say the same thing without minirew. `--apply`

@@ -29,6 +29,14 @@ tag.
 
 ### Added
 
+* **A verdict for this box on its old firmware (`flex_htx_legacy_firmware`).** Upstream keyed
+  `(32, 113)` as `FlexHtx` until commit `5c5d91be` and keys `(32, 115)` today, so a Flex HTx still on
+  the firmware its 2024 presets came from is `Generic` to a current `minidspd`: same hardware, one
+  flag away from working, and *not* the "not this project" refusal it used to fall into. It sits
+  between `flex_htx` and the two Flex HT verdicts, says why it is legacy and that a firmware update
+  retires the flag, and counts as Flex-family so `minirew device probe` reports it instead of
+  shrugging at it.
+
 * **The whole calibration in one test, and the map that says where each clause lives
   (`mini-pep`).** `tests/test_remote_control_acceptance.py` performs the epic's sentence once,
   against a live `minirew serve` on a real socket with the simulated room: put the reference
@@ -107,6 +115,38 @@ tag.
   amendment next to its head-room decision.
 
 ### Fixed
+
+* **This repo has been describing the wrong box.** Everything device-facing said the rig was a
+  miniDSP **Flex HT** at `hw_id 31 / dsp_version 113`, because that is what the preset exports in
+  `tests/fixtures/minidsp/` look like: they stamp `<dspversion>113</dspversion>`, and minidsp-rs
+  issue #698's Flex HT is `31 / 113`, so a file stamp was read as a product id. `minirew device
+  probe` on the box says **`hw_id 32, dsp_version 115`** - a **Flex HTx** (firmware MCU 1.91 / DSP
+  1.14, console 1.2.5), which is the one pair upstream's own probe table matches, so this box needs
+  no `--force-kind flexhtx` at all and the three limits ADR 0004 attaches to that flag (no source
+  control, no input PEQ bank, no meters) are about the *other* product. ADR 0004 now carries a dated
+  amendment with the readings and what they change; its Decision 4 table and its hardware gate are
+  retargeted to `32 / 115`, and E3/E4 say where the inference went wrong. Corrected in
+  `src/minirew/device.py` (identity constants, gate message, `classify`'s refusal),
+  `src/minirew/server/device.py` (the source list, which the HTx *does* have: Analog, Toslink,
+  Spdif, Usb, Hdmi), `docs/cli.md`, `docs/quickstart.md` §5 and §14,
+  `tests/fixtures/README.md` and `data/upstream/README.md`. The string `minirew xml inspect` prints
+  as the file's device, `miniDSP 2x4x9 Flex HT`, is the same mistake in machine-readable form and now
+  reads `miniDSP 2x4x9 Flex HTx` - regenerated through `scripts/dev/minidsp_addrmap.py`, golden
+  included. One live consequence outside the docs:
+  `deploy/udev/99-minirew-audio.rules` matched `ATTRS{product}=="Flex HT"` exactly, so on an HTx the
+  USB-autosuspend pin was a silent no-op - both of its product matches now glob `Flex HT*`, which
+  covers the HT and the HTx and nothing else invented. `113` turns out to be shared by two products,
+  which is the lesson: a preset's version stamp is a settings generation, and only a probe names a
+  box. Guarded by `TestWhichBoxTheRigIs`, which pins the probe identity against the file stamps and
+  checks the ADR and the CLI page still carry it. Same file, same over-eager sentence: `data/upstream/README.md`
+  had called the factory export's 200 unfamiliar names "the input PEQ bank". They are not - 80 are
+  `PEQ_9_1 … PEQ_16_10`, the *output* bank under its HTx names, and 120 are the other families'
+  `9..16` half; the input bank is worse than that, it *reuses* the `1..8` names at different words
+  (`PEQ_1_1` is word 838 in the 2024 preset and 1656 in the 1.2.5 one, while output 1's first slot
+  moved name to `PEQ_9_1` and kept the word). Both halves are asserted now, in
+  `test_the_factory_export_agrees_with_upstreams_map_element_for_element`, along with the 770/770
+  name-and-address agreement with upstream's symbol table and the recorded sha256, which the
+  vendoring guard now checks for every file in `data/upstream/` instead of the two it named.
 
 * **The documentation that had drifted from the code it describes.** `docs/api.md` documented a
   `GET /api/exports/{id}/csv` that no commit ever wrote (the CSV is `summary.csv` in the run

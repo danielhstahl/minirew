@@ -528,7 +528,7 @@ class InspectionReport:
         return {
             "source": self.source,
             "device": {
-                "model": "miniDSP 2x4x9 Flex HT",
+                "model": "miniDSP 2x4x9 Flex HTx",
                 "settings_version": self.settings_version,
                 "settings_defn": self.settings_defn,
                 "dspversion": self.dspversion,

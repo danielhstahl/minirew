@@ -17,17 +17,22 @@ What this module deliberately is not:
 
 Two facts from the ADR are load-bearing in the code, so they are stated where the code can point:
 
-**Identity.** Upstream's probe table maps ``(hw_id 32, dsp_version 115)`` to its ``FlexHtx``
-definition and leaves ``(31, 113)`` - the Flex HT this repo is built around, the ``<dspversion>`` of
-every fixture in ``tests/fixtures/minidsp/`` - as ``Generic``, which means no PEQ/delay access at
-all.  A Flex HT therefore has to be driven with ``minidspd``/``minidsp --force-kind flexhtx``, and
-:func:`classify` says so rather than discovering it later.
+**Identity.** The rig this repo is built around is a Flex **HTx** reporting ``hw_id 32,
+dsp_version 115`` (read off the box with ``minirew device probe``, firmware MCU 1.91 / DSP 1.14,
+Console 1.2.5), and that is the one pair upstream's probe table maps to its ``FlexHtx`` definition
+- so *this* box needs no ``--force-kind`` at all.  The older exports in ``tests/fixtures/minidsp/``
+came off the same box before its firmware update and stamp ``<dspversion>113</dspversion>``, and
+upstream keyed ``(32, 113)`` until commit ``5c5d91be``, so a pre-update unit of this hardware is
+``Generic`` to today's table and does need the force - :func:`classify` separates the three cases
+rather than discovering them at write time.  ``(31, 113)`` is the Flex **HT** of issue #698, a
+different product that shares the ``113`` stamp; confusing the two is what ADR 0004's amendment
+corrects.
 
-**The map.** Forcing that definition onto a Flex HT is defensible because the two memory maps were
-shown to be the same map: all 690 named elements of a real Flex HT preset line up with upstream's
-HTx symbol table, 490 under the same name at the same word address and 200 under one rule - the HTx
-names an output's controls with index ``n + 8`` (``DGain_1_0`` ↔ ``DGain_9_0``, ``PEQ_1_1`` ↔
-``PEQ_9_1`` = word 838).  ``tests/test_minidsp_transport_evidence.py`` recomputes that from the
+**The map.**  Forcing that definition onto hardware upstream has not keyed is defensible because the
+two memory maps were shown to be the same map: all 690 named elements of this box's own 2024 preset
+line up with upstream's HTx symbol table, 490 under the same name at the same word address and 200
+under one rule - the HTx names an output's controls with index ``n + 8`` (``DGain_1_0`` ↔
+``DGain_9_0``, ``PEQ_1_1`` ↔ ``PEQ_9_1`` = word 838).  ``tests/test_minidsp_transport_evidence.py`` recomputes that from the
 vendored files.  One consequence is built in here: the daemon's 0-based output index *is* the array
 index of that 8-output definition, so Flex HT output 1 is daemon index 0 (:data:`OUTPUT_INDEX_OFFSET`
 documents the name offset the two maps differ by).
@@ -64,6 +69,7 @@ __all__ = [
     "DEFAULT_DAEMON_URL",
     "ENV_DAEMON_URL",
     "VERDICT_FLEX_HTX",
+    "VERDICT_FLEX_HTX_LEGACY",
     "VERDICT_FLEX_HT_FORCED",
     "VERDICT_FLEX_HT_NEEDS_FORCE",
     "VERDICT_OTHER",
@@ -104,13 +110,25 @@ DEFAULT_DAEMON_SOCKET = "/tmp/minidsp.sock"
 #: dead socket a fast failure instead of a hung CI job.
 DEFAULT_TIMEOUT_S = 5.0
 
-#: The Flex HT this repo is built around (E3/E4 of ADR 0004, and every fixture's ``<dspversion>``).
-FLEX_HT_HW_ID = 31
-FLEX_HT_DSP_VERSION = 113
-
-#: ... and the Flex HTx, which is the one upstream's probe table actually matches.
+#: **The rig this repo is built around**: a Flex **HTx** reporting ``hw_id 32, dsp_version 115``,
+#: read off the box with ``minirew device probe`` (firmware MCU 1.91 / DSP 1.14, Console 1.2.5).
+#: Upstream's probe table keys this pair as ``FlexHtx``, so nothing here needs ``--force-kind``.
 FLEX_HTX_HW_ID = 32
 FLEX_HTX_DSP_VERSION = 115
+
+#: ... and the same box on the firmware it shipped with: the 2024 preset exports under
+#: ``tests/fixtures/minidsp/`` stamp ``<dspversion>113</dspversion>``, and upstream keyed
+#: ``(32, 113)`` until commit ``5c5d91be`` (2026-04-15) moved the line to 115.  A unit still on
+#: that firmware is ``Generic`` to today's table, so it needs the force even though it is the
+#: same hardware - ADR 0004's amendment.
+FLEX_HTX_DSP_VERSION_LEGACY = 113
+FLEX_HTX_DSP_VERSIONS = (FLEX_HTX_DSP_VERSION, FLEX_HTX_DSP_VERSION_LEGACY)
+
+#: The Flex **HT** of minidsp-rs issue #698 - a different product that carries the same ``113``
+#: ``<dspversion>`` the 2024 fixtures stamp, which is how this repo called its own box a Flex HT
+#: for as long as the identity came from a file stamp instead of a probe.
+FLEX_HT_HW_ID = 31
+FLEX_HT_DSP_VERSION = 113
 
 #: Outputs and PEQ slots of the Flex HT's output block (docs/minidsp-xml.md §5).
 OUTPUT_COUNT = 8
@@ -130,16 +148,19 @@ WRITES_ENABLED = False
 WRITE_GATE_REASON = (
     "writing to the device is switched off in this build: WRITES_ENABLED is False in"
     " src/minirew/device.py, because the hardware checklist at the end of"
-    " docs/adr/0004-minidsp-transport.md has not been run on a real Flex HT (persistence over a"
-    " power cycle, where the coefficient words actually land, the output index on the wire, and the"
-    " JSON spelling of a delay). A --dry-run push shows exactly what would be sent."
+    " docs/adr/0004-minidsp-transport.md has not been run on the real box (a Flex HTx at hw_id 32,"
+    " dsp_version 115) - persistence over a power cycle, where the coefficient words actually"
+    " land, the output index on the wire, and the JSON spelling of a delay. A --dry-run push"
+    " shows exactly what would be sent."
 )
 
 #: Verdicts :func:`classify` returns, so a caller branches on a name and not on prose.
+VERDICT_FLEX_HTX = "flex_htx"
+#: The same hardware on the pre-``5c5d91be`` firmware: real HTx, ``Generic`` to today's table.
+VERDICT_FLEX_HTX_LEGACY = "flex_htx_legacy_firmware"
 VERDICT_FLEX_HT_FORCED = "flex_ht_forced_as_flexhtx"
 VERDICT_FLEX_HT_NEEDS_FORCE = "flex_ht_needs_force_kind"
-VERDICT_FLEX_HTX = "flex_htx"
-VERDICT_OTHER = "not_a_flex_ht"
+VERDICT_OTHER = "not_a_flex_htx"
 
 # --------------------------------------------------------------------------------------------
 # input sources: the one table upstream owns
@@ -214,6 +235,9 @@ def source_table(identity: DeviceIdentity) -> tuple[tuple[str, int], ...]:
     ``--force-kind flexhtx`` workaround does **not** change this: the table is keyed on the
     *probed* ``hw_id``, not on the definition the daemon was told to drive the box with, which is
     why issue #698's reporter found source unchangeable even with the force in use.
+
+    The rig this repo is built around - a Flex **HTx** at ``hw_id 32`` - does have a row (Analog,
+    Toslink, Spdif, Usb, Hdmi) at either firmware, so its source control is live.
     """
     exception = SOURCE_TABLE_EXCEPTIONS.get((identity.hw_id, identity.dsp_version))
     table = exception or SOURCE_TABLES.get(identity.hw_id, ())
@@ -362,6 +386,18 @@ def classify(identity: DeviceIdentity, product_name: str = "") -> tuple[str, tup
         return VERDICT_FLEX_HTX, (
             "upstream's device matrix matches this box: minidspd needs no --force-kind for it",
         )
+    if (identity.hw_id, identity.dsp_version) == (FLEX_HTX_HW_ID, FLEX_HTX_DSP_VERSION_LEGACY):
+        return VERDICT_FLEX_HTX_LEGACY, (
+            f"Flex HTx hardware on the pre-update firmware (dsp_version {FLEX_HTX_DSP_VERSION_LEGACY},"
+            " the stamp every preset under tests/fixtures/minidsp/ carries): upstream keyed"
+            " (32, 113) until commit 5c5d91be and keys (32, 115) today, so today's probe leaves this"
+            " box Generic and the daemon needs --force-kind flexhtx",
+            f"updating the firmware to the current DSP build moves it to the ({FLEX_HTX_HW_ID},"
+            f" {FLEX_HTX_DSP_VERSION}) row above and the force goes away",
+            f"input source does work at either firmware: upstream's Source::mapping is keyed on"
+            f" hw_id {FLEX_HTX_HW_ID}, which this box has, unlike a Flex HT (hw_id"
+            f" {FLEX_HT_HW_ID}) - see FORCE_KIND_NOTES, which are about the HT",
+        )
     if (identity.hw_id, identity.dsp_version) == (FLEX_HT_HW_ID, FLEX_HT_DSP_VERSION):
         if forced:
             return VERDICT_FLEX_HT_FORCED, (
@@ -380,8 +416,9 @@ def classify(identity: DeviceIdentity, product_name: str = "") -> tuple[str, tup
             *FORCE_KIND_NOTES,
         )
     return VERDICT_OTHER, (
-        "not the Flex HT this project is built for: the Flex HT word map is device-specific"
-        " evidence (ADR 0003's non-goals), so minirew will not plan for it",
+        "not a Flex HTx (hw_id 32) and not a Flex HT (hw_id 31): the word map in"
+        " data/minidsp_addr_map.json is device-specific evidence (ADR 0003's non-goals), so"
+        " minirew will not plan for this box",
     )
 
 

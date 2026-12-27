@@ -39,7 +39,7 @@ default, so you can rehearse the pipeline before you trust it with the room.
 
 | thing | notes |
 | --- | --- |
-| miniDSP Flex HT | 5.2 on outputs 1–7: 1 L, 2 R, 3 C, 4 SL, 5 SR, 6 SubFront, 7 SubBack. Other numbers are fine - they go in the rig file. |
+| miniDSP Flex HTx | 5.2 on outputs 1–7: 1 L, 2 R, 3 C, 4 SL, 5 SR, 6 SubFront, 7 SubBack. Other numbers are fine - they go in the rig file. A Flex **HT** works through this page too, with one extra flag on the `minidsp` commands; §5 says what to type and `minirew device probe` says which box you have. |
 | UMIK-2 (or UMIK-1) on USB | plus the calibration `.txt` file that came with it (`7103798.txt` style). REW's auto-generated 90-degree file works too and is what §4 tells you to use. |
 | one Linux box | Debian/Ubuntu is what [docs/deployment.md](deployment.md) is written against. It needs `libportaudio2` and `alsa-utils`, and no desktop session holding the card. |
 | a tape measure, a mic stand | the mic goes at the main listening position, at ear height. |
@@ -348,12 +348,21 @@ clipping. Apply them on the box, then re-run the same two commands to confirm.
 
 * the miniDSP console: output gain, per channel; or
 * [minidsp-rs](https://minidsp-rs.pages.dev/) from a shell, remembering that it numbers
-  outputs from **0** while the rig file numbers them from **1** (output 1 = `output 0`), and
-  that a Flex HT needs `--force-kind flexhtx` ([ADR 0004](adr/0004-minidsp-transport.md)):
+  outputs from **0** while the rig file numbers them from **1** (output 1 = `output 0`):
 
   ```bash
-  minidsp --url http://127.0.0.1:5380 --force-kind flexhtx output 0 gain 1.5
+  minidsp --url http://127.0.0.1:5380 output 0 gain 1.5
   ```
+
+  On a Flex **HTx** that is the whole command - `minirew device probe` reading
+  `hw_id 32, dsp_version 115` is the pair upstream's own table calls `FlexHtx`, so
+  `minidspd` needs no `--force-kind` and gains, delays and PEQs all work. A Flex **HT**
+  (`hw_id 31, dsp_version 113`) is the box that needs
+  `minidsp --url … --force-kind flexhtx …`, and even forced it cannot change input source,
+  write the input PEQ bank or report meters
+  ([ADR 0004](adr/0004-minidsp-transport.md) Decision 4). `probe` is one command and it is
+  the only way to know which of the two you are standing in front of; a preset's
+  `<dspversion>` does not tell you.
 
 `minirew device push --dry-run` prints exactly those commands for a plan, and `--apply`
 refuses: a live write to the box is gated until ADR 0004's hardware checklist has been run, so
@@ -740,8 +749,9 @@ agreeing with the plan, in words you can read. (This matters because minirew del
 not write to USB: the box cannot be read back to confirm a write, so ADR 0004 gates live
 writes and the file - plus this round trip through the console's own export - is the contract.
 The alternative for the filters, if you would rather not use the desktop app at all, is
-`minidsp --url … --force-kind flexhtx output 0 peq all import plan-out/peq/L.rew.txt` plus
-one `gain` and one `delay` per output; `minirew device push --dry-run` prints the whole set,
+`minidsp --url … output 0 peq all import plan-out/peq/L.rew.txt` plus
+one `gain` and one `delay` per output (a Flex **HT** needs `--force-kind flexhtx` on those
+commands, an HTx does not - §5); `minirew device push --dry-run` prints the whole set,
 and ADR 0004 Decision 6 explains the index arithmetic. What a preset does *not* carry is the
 input side of the matrix - source selection, input PEQ, mixer cells.)
 
@@ -966,16 +976,16 @@ any command or flag in this page that the parser does not accept, and any relati
 that does not resolve.
 
 **What could not be tested here, and is therefore not claimed.** These steps need a real Flex
-HT, a real UMIK-2 and a real room, and no run of this page has had them yet:
+HTx, a real UMIK-2 and a real room, and no run of this page has had them yet:
 
 | step | what a hardware run must check |
 | --- | --- |
 | §2 | the device strings, the measured round-trip delay, the noise floor, the `audio-permissions` check (skipped in a container) |
 | §4 | that C-weighted slow at 90° incidence with the 90° file reproduces the SPL you get with a handheld meter |
-| §5 | the real `off-level` arithmetic against an actual amp gain, and typing the trims into the box |
+| §5 | the real `off-level` arithmetic against an actual amp gain, and typing the trims into the box. `minirew device probe` on the rig reports `hw_id 32, dsp_version 115` - a Flex **HTx**, which upstream supports natively - so the `--force-kind` half of §5 was written for the other box and has not been exercised here at all |
 | §6 | real sweep length and clip retries (the fake room never clips) |
 | §8 §9 | a template exported from the box you own, and `xml diff` against a re-export |
-| §8.1 | a File → Export Settings from a box in its factory state (the replay stands in with the vendored preset that has no trims, no delays and no PEQ in it), and the bass-management routing the desktop console has to be left to set, because it is a mixer cell and mixer cells are preserved. Also untested at the new settings generation: what a Console `1.2.5` exports for a box at DSP 1.14 / MCU 1.91, and whether it will import a preset `minirew` writes (which still carries the 690-element, `1.1.17`-era shape) |
+| §8.1 | a File → Export Settings from a box in its factory state (the replay stands in with the vendored preset that has no trims, no delays and no PEQ in it), and the bass-management routing the desktop console has to be left to set, because it is a mixer cell and mixer cells are preserved. What that export actually looks like is no longer a guess - [`data/upstream/factory-config.xml`](../data/upstream/README.md) is one, from this box at Console 1.2.5 - but it is a settings generation `minirew` cannot read yet, and whether that console will *import* a preset `minirew` writes (still the 690-element, `1.1.17`-era shape) is untested |
 | §10 | the desktop console's Import Settings, and whether a preset survives a power cycle (ADR 0004's open question, and the reason writes are gated) |
 | §11 | the one thing that matters: does the re-measured room match the prediction |
 | §12 | the LAN path on a real network with TLS and a firewall |

@@ -40,6 +40,17 @@ derived expectations live in [`tests/fixtures/README.md`](../tests/fixtures/READ
 commit). Where this document says "the upstream notes", it means the READMEs that came with those
 presets and that `expected.json` transcribes.
 
+One naming note, because this file's title says **Flex HT** and the box is a **Flex HTx**
+(`minirew device probe`: `hw_id 32, dsp_version 115`; the `<dspversion>113</dspversion>` these three
+files stamp is the settings generation, not the product - [ADR 0004's amendment](adr/0004-minidsp-transport.md)).
+The console that exported them named its own files `Flex HTx-settings-2.xml`, which is the witness
+this repo's prose should have followed; this document's title and the `flex_ht_*` helper names keep
+the older wording because renaming them would break citations in six other documents for no gain,
+while `data/minidsp_addr_map.json`'s `device.model` - the machine-readable half - says
+`miniDSP 2x4x9 Flex HTx` and names the generation in the fields next to it. What a reader needs from this document - the words, the addresses,
+the budgets - is unaffected: the map describes the format generation, and the generation is still
+`1.1.17` / `113`.
+
 Two facts about the three files do most of the interpreting work:
 
 * A and B differ in **one** configuration word — the right satellite's gain, +1 dB, at

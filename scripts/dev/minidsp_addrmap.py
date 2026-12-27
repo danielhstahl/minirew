@@ -649,7 +649,7 @@ def build() -> dict[str, Any]:
         "generated_by": "scripts/dev/minidsp_addrmap.py",
         "hand_edit": "no - regenerate with `scripts/dev/minidsp_addrmap.py`",
         "device": {
-            "model": "miniDSP 2x4x9 Flex HT",
+            "model": "miniDSP 2x4x9 Flex HTx",
             "settings_version": "1.1.17",
             "settings_defn": "2.0",
             "dspversion": "113",

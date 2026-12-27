@@ -361,14 +361,21 @@ def test_benchmark_workflow_is_the_benchmark_job() -> None:
     ), artifacts
 
 
-def test_workflow_uploads_the_coverage_report_and_codecov_only_with_a_token() -> None:
+def test_workflow_uploads_coverage_and_gates_codecov() -> None:
+    """`coverage.xml` is the record; a Codecov upload is allowed only if it is credentialed.
+
+    Codecov was dropped from this repo's CI (the token was never set on a fork, so the step was a
+    permanent skip - a step that can never run is not a gate). What the guard keeps is the part that
+    was load-bearing: the XML has to be uploaded as an artifact, and if a Codecov step ever comes
+    back it must be conditional on `secrets.CODECOV_TOKEN`, because an uncredentialed upload from a
+    fork is noise at best and a leak of build metadata at worst.
+    """
     steps = [step for job in _workflow()["jobs"].values() for step in job.get("steps", [])]
     artifact = [s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact")]
     assert artifact, "coverage.xml must be uploaded as a build artifact"
     assert any("coverage.xml" in str(s.get("with", {}).get("path", "")) for s in artifact)
 
     codecov = [s for s in steps if "codecov" in str(s.get("uses", ""))]
-    assert codecov, "no Codecov step"
     for step in codecov:
         assert "secrets.CODECOV_TOKEN" in str(step.get("with", {}))
         assert "secrets.CODECOV_TOKEN" in str(step.get("if", "")), "Codecov must be conditional"

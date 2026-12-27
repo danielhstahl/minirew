@@ -33,9 +33,16 @@ they are optimal.
 
 ## The rig behind the numbers
 
-miniDSP **Flex HT** (2x4x9 HTx, DSP firmware 113, settings format `version="1.1.17"
-defn="2.0"`) driving five satellites plus two subwoofers, measured with a **UMIK-1
-(serial 7103798)** through REW, with the subwoofers optimised in **MiniDSP MSO**.
+miniDSP **Flex HTx** - `minirew device probe` reads it as `hw_id 32, dsp_version 115` on firmware
+MCU 1.91 / DSP 1.14 with console 1.2.5 - driving five satellites plus two subwoofers, measured with
+a **UMIK-1 (serial 7103798)** through REW, with the subwoofers optimised in **MiniDSP MSO**. The
+files below were exported before that firmware update, so they stamp `version="1.1.17"
+defn="2.0"` and `<dspversion>113</dspversion>`: the box has been an HTx throughout, `113` is the
+settings generation the console of that date wrote, and
+[`data/upstream/README.md`](../../data/upstream/README.md) is the same box exported at `115` by
+console 1.2.5. ADR 0004's
+[2026-12-27 amendment](../../docs/adr/0004-minidsp-transport.md) is where this repo's earlier
+"Flex HT, firmware 113" reading of these files was corrected.
 The workflow upstream documents, in order:
 
 1. **gains by speaker** - REW SPL calibration against an arbitrary 68 dB reference, at

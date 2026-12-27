@@ -14,8 +14,8 @@ checks them the way CI does:
 | `deploy/systemd/minirew.service` | the service: `Type=exec`, `User=minirew` + `audio`, `EnvironmentFile`, hardening |
 | `deploy/systemd/minirew.env.example` | the `EnvironmentFile` - bind, port, **token** |
 | `deploy/systemd/minidspd.service` | optional sidecar: the minidsp-rs daemon (ADR 0004) |
-| `deploy/udev/99-minirew-audio.rules` | stable ALSA card names + no USB autosuspend for the mic and the Flex HT |
-| `deploy/udev/99-minirew-minidsp.rules` | `/dev/hidraw*` for the Flex HT control interface, one group, `0660` |
+| `deploy/udev/99-minirew-audio.rules` | stable ALSA card names + no USB autosuspend for the mic and the Flex HT/HTx (the product matches glob `Flex HT*`, because `"Flex HT"` would not match a Flex **HTx**) |
+| `deploy/udev/99-minirew-minidsp.rules` | `/dev/hidraw*` for the Flex HT/HTx control interface, one group, `0660` |
 | `deploy/container/Containerfile` | the OCI image (same settings, no systemd) |
 | `scripts/deploy/install.sh` | all of the below, idempotently, in one command |
 
@@ -519,7 +519,11 @@ There are **two device-name layers** and mixing them up is a whole afternoon of 
 
 Practical consequences: prefer a name fragment to an index in the rig file (the index moves with
 probe order, and a PortAudio index is not the ALSA card number); run `minirew --backend alsa
-audio list` after any replug and read the names you actually have; and if you want a stable ALSA
+audio list` after any replug and read the names you actually have; and note that a fragment is not a
+name - `output_device = "Flex HT"` matches a Flex **HTx** as happily as a Flex HT, which is usually
+what you want and is never a way to tell them apart. `minirew device probe` is (`hw_id 32` is an
+HTx, `31` an HT, and the difference is what `--force-kind` means for: see
+[ADR 0004](adr/0004-minidsp-transport.md) Decision 4); and if you want a stable ALSA
 name for a loopback alias or an `arecord` one-liner, that is the udev rule's job, not the rig
 file's.
 

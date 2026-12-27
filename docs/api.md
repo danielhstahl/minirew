@@ -418,7 +418,9 @@ labelled as the file's numbers (`read_from: "preset"`), and a box that reports n
 says `meters_reported: false` instead of showing silence. An input source on a Flex HT is the
 honest no of the whole surface: upstream has no `Source::mapping` row for `hw_id` 31, so a write
 would select `NotInstalled` silently rather than fail, and the API says so (`sources.reason`)
-instead of offering the control.
+instead of offering the control. A Flex HTx (`hw_id` 32, which is what `minirew device probe` reports
+for this repo's rig) *does* have that row - Analog, Toslink, Spdif, Usb, Hdmi - and gets a live
+control, at either firmware.
 
 `tests/test_server_device.py` runs all of this against a fake daemon that answers with
 minidsp-rs' own JSON bodies, including the gate open, a Flex HTx with a real source table, and a

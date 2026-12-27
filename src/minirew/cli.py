@@ -28,8 +28,9 @@ Five families of subcommands live here:
   and device-limit checks with a non-zero exit and a line/addr pointer per finding
   (``minirew.minidsp.inspection``);
 * ``device``, the live control path (``minirew.device``, ``mini-yyl.6`` / ADR 0004): ``probe``
-  classifies what the minidsp-rs daemon has attached - a Flex HT is ``Generic`` upstream and needs
-  ``--force-kind flexhtx``, which is worth knowing before a session is planned around it - and
+  classifies what the minidsp-rs daemon has attached - a Flex HTx (``32 / 115``, this repo's rig)
+  is matched by upstream as it is, a Flex HT (``31 / 113``) is ``Generic`` and needs
+  ``--force-kind flexhtx``, and either is worth knowing before a session is planned around it - and
   ``push`` renders a write plan as the ``POST /devices/{i}/config`` bodies that would carry it.
   Nothing is written: ``--apply`` refuses until the hardware checklist of ADR 0004 has been run,
   so a live write is a decision with a name, not a flag a user can reach by mistake;
@@ -1323,11 +1324,12 @@ def cmd_device_probe(args: argparse.Namespace) -> int:
     """``minirew device probe``: what is on the minidsp-rs daemon, and what it can be driven as.
 
     A read, always: one ``GET /devices`` and nothing else (ADR 0004 Decision 3).  The value it adds
-    over ``minidsp probe`` is the verdict - a Flex HT (``hw_id`` 31, ``dsp_version`` 113) is
-    ``Generic`` to upstream, and saying so with the ``--force-kind`` remedy and its three limits is
-    the difference between a working session and an afternoon of wondering why nothing changed.
-    Exits ``1`` when the daemon is unreachable or holds no Flex-HT-family box, so a script can branch
-    on it.
+    over ``minidsp probe`` is the verdict - the difference between a working session and an
+    afternoon of wondering why nothing changed.  ``32 / 115`` is a Flex HTx and upstream's own table
+    matches it, so nothing needs forcing; ``32 / 113`` is the same box on older firmware and does;
+    ``31 / 113`` is a Flex HT, ``Generic`` to upstream, and comes with the ``--force-kind`` remedy and
+    its three limits spelled out.  Exits ``1`` when the daemon is unreachable or holds no
+    Flex-HT-family box, so a script can branch on it.
     """
     report = probe(DaemonClient.connect(args.url))
     return _emit_as(

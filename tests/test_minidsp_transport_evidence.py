@@ -29,12 +29,15 @@ from typing import Any
 import pytest
 
 from minirew import device
+from minirew.minidsp.inspection import inspect_file
 
 REPO = Path(__file__).resolve().parents[1]
 FLEX_HT_PRESET = REPO / "tests" / "fixtures" / "minidsp" / "Flex HTx-settings-2.xml"
+UPSTREAM_DIR = REPO / "data" / "upstream"
 UPSTREAM_MAP = REPO / "data" / "upstream" / "minidsp-rs-flexhtx-codegen-config.xml"
 UPSTREAM_SOURCE = REPO / "data" / "upstream" / "minidsp-rs-source-mapping.rs"
 UPSTREAM_README = REPO / "data" / "upstream" / "README.md"
+FACTORY_EXPORT = REPO / "data" / "upstream" / "factory-config.xml"
 ADR = REPO / "docs" / "adr" / "0004-minidsp-transport.md"
 ADR_TEXT = ADR.read_text(encoding="utf-8")
 ADDR_MAP = REPO / "data" / "minidsp_addr_map.json"
@@ -43,6 +46,14 @@ ADDR_MAP = REPO / "data" / "minidsp_addr_map.json"
 #: the two products.  Anything not matched by this pattern has to match name-for-name.
 INDEXED = re.compile(r"^(?P<family>[A-Za-z]+(?:_[A-Za-z]+)?)_(?P<index>\d+)_(?P<tail>.+)$")
 SINGLE_INDEX = re.compile(r"^(?P<family>Meter_Out|Meter_Comp)_(?P<index>\d+)$")
+DSPVERSION = re.compile(r"<dspversion>(\d+)</dspversion>")
+SETTING_VERSION = re.compile(r'<setting version="([\d.]+)"')
+
+
+def dspversion(path: Path) -> tuple[str, str]:
+    """``(<setting version>, <dspversion>)`` of a settings export - the two stamps, as strings."""
+    text = path.read_text(encoding="utf-8")
+    return SETTING_VERSION.search(text)[1], DSPVERSION.search(text)[1]
 
 
 def named_elements(path: Path) -> dict[str, int]:
@@ -232,7 +243,13 @@ class TestTheVendoringIsHonest:
         )
         assert recorded, "data/upstream/README.md must record the sha256 of each file"
         names = dict(recorded)
-        assert names[UPSTREAM_MAP.name] == hashlib.sha256(UPSTREAM_MAP.read_bytes()).hexdigest()
+        for path in sorted(UPSTREAM_DIR.glob("*")):
+            if path.suffix in {".xml", ".rs"}:
+                assert path.name in names, f"{path.name} is vendored but not recorded"
+                assert names[path.name] == hashlib.sha256(path.read_bytes()).hexdigest(), path
+        assert names[UPSTREAM_MAP.name] == hashlib.sha256(UPSTREAM_MAP.read_bytes()).hexdigest(), (
+            "the two files ADR 0004 rests on are named here as well as covered above"
+        )
         assert (
             names[UPSTREAM_SOURCE.name] == hashlib.sha256(UPSTREAM_SOURCE.read_bytes()).hexdigest()
         )
@@ -421,11 +438,116 @@ class TestTheAdrQuotesThisData:
     def test_the_identity_constants_are_the_adrs(self) -> None:
         assert (device.FLEX_HT_HW_ID, device.FLEX_HT_DSP_VERSION) == (31, 113)
         assert (device.FLEX_HTX_HW_ID, device.FLEX_HTX_DSP_VERSION) == (32, 115)
+        assert (device.FLEX_HTX_HW_ID, device.FLEX_HTX_DSP_VERSION_LEGACY) == (32, 113)
         assert device.OUTPUT_INDEX_OFFSET == 8
 
     def test_the_write_gate_is_shut(self) -> None:
         assert device.WRITES_ENABLED is False
         assert "0004-minidsp-transport.md" in device.WRITE_GATE_REASON
+
+
+class TestWhichBoxTheRigIs:
+    """The rig's identity is a probe reading, and code, ADR and docs have to agree on it.
+
+    This repo called its own box a Flex HT for as long as the identity came from a file stamp:
+    every fixture says ``<dspversion>113</dspversion>``, and issue #698's Flex HT was ``31 / 113``,
+    so the two were taken to be the same product. ``minirew device probe`` answers it directly -
+    **hw_id 32, dsp_version 115**, firmware MCU 1.91 / DSP 1.14, console 1.2.5 - and the files that
+    made the old reading plausible are still vendored here, so which is which gets pinned:
+    ``113`` and ``115`` are the *same product* two settings generations apart, and the pair that is
+    a different product is ``31``, which no file in this repo came from.
+    """
+
+    def test_the_rig_is_the_flex_htx_pair_the_probe_reports(self) -> None:
+        assert (device.FLEX_HTX_HW_ID, device.FLEX_HTX_DSP_VERSION) == (32, 115)
+        verdict, notes = device.classify(device.DeviceIdentity(32, 115))
+        assert verdict == device.VERDICT_FLEX_HTX
+        assert notes == (
+            "upstream's device matrix matches this box: minidspd needs no --force-kind for it",
+        )
+
+    def test_both_settings_generations_of_this_box_are_htx(self) -> None:
+        assert device.FLEX_HTX_DSP_VERSIONS == (115, 113)
+        assert device.FLEX_HT_DSP_VERSION == device.FLEX_HTX_DSP_VERSION_LEGACY == 113, (
+            "the whole mix-up rested on 113 being shared by two products - if that stops being "
+            "true, the amendment's explanation of it stops making sense"
+        )
+        verdict, notes = device.classify(device.DeviceIdentity(32, 113))
+        assert verdict == device.VERDICT_FLEX_HTX_LEGACY
+        assert any("5c5d91be" in note for note in notes), "say why it is the legacy case"
+
+    def test_the_vendored_files_are_the_two_generations_of_one_box(self) -> None:
+        assert dspversion(FACTORY_EXPORT) == ("1.2.5", "115"), (
+            "the rig, as console 1.2.5 exports it"
+        )
+        assert dspversion(FLEX_HT_PRESET) == ("1.1.17", "113"), "the same box, as it was in 2024"
+        assert dspversion(UPSTREAM_MAP) == ("1.2.3", "115"), (
+            "upstream's own map is the newer generation too, which is why the factory export lines "
+            "up with it element for element and the 2024 fixture is the one out of date"
+        )
+        assert str(device.FLEX_HTX_DSP_VERSION) == dspversion(FACTORY_EXPORT)[1]
+        assert str(device.FLEX_HTX_DSP_VERSION_LEGACY) == dspversion(FLEX_HT_PRESET)[1]
+
+    def test_the_adr_and_the_cli_doc_carry_the_probe_identity(self) -> None:
+        assert "hw_id 32 / dsp_version 115" in ADR_TEXT, "ADR 0004's amendment has gone missing"
+        for verdict in (
+            device.VERDICT_FLEX_HTX,
+            device.VERDICT_FLEX_HTX_LEGACY,
+            device.VERDICT_FLEX_HT_NEEDS_FORCE,
+            device.VERDICT_OTHER,
+        ):
+            assert verdict in ADR_TEXT, f"ADR 0004's Decision 4 table lost the {verdict} row"
+        cli = (REPO / "docs" / "cli.md").read_text(encoding="utf-8")
+        for verdict in (
+            device.VERDICT_FLEX_HTX,
+            device.VERDICT_FLEX_HTX_LEGACY,
+            device.VERDICT_FLEX_HT_FORCED,
+            device.VERDICT_FLEX_HT_NEEDS_FORCE,
+            device.VERDICT_OTHER,
+        ):
+            assert verdict in cli, f"docs/cli.md does not document the {verdict} verdict"
+
+    def test_the_fixture_readme_no_longer_calls_the_rig_a_flex_ht(self) -> None:
+        text = (REPO / "tests" / "fixtures" / "README.md").read_text(encoding="utf-8")
+        assert "**Flex HTx**" in text and "hw_id 32, dsp_version 115" in text
+
+    def test_the_generated_map_names_the_box_it_came_from(self) -> None:
+        """`minirew xml inspect` prints this string, so it had better name the right product."""
+        assert json.loads(ADDR_MAP.read_text(encoding="utf-8"))["device"]["model"] == (
+            "miniDSP 2x4x9 Flex HTx"
+        )
+        assert inspect_file(FLEX_HT_PRESET).to_mapping()["device"]["model"] == (
+            "miniDSP 2x4x9 Flex HTx"
+        )
+
+    def test_the_factory_export_agrees_with_upstreams_map_element_for_element(self) -> None:
+        """The three arithmetic claims `data/upstream/README.md` makes about the two new files.
+
+        They are the device-side witness ADR 0004 did not have: the factory export of the rig agrees
+        with upstream's own symbol table on every one of its 770 names *and* addresses, contains all
+        690 elements of the 2024 preset under the same 490 / shifted-200 split, and its 80 extra
+        names are exactly the input PEQ bank - the region a `flexhtx`-forced writer must never touch
+        (Decision 4's second limit).
+        """
+        factory = named_elements(FACTORY_EXPORT)
+        upstream = named_elements(UPSTREAM_MAP)
+        ours = named_elements(FLEX_HT_PRESET)
+        assert len(factory) == len(upstream) == 770 and len(ours) == 690
+        assert {n: a for n, a in factory.items() if upstream.get(n) != a} == {}
+        exact = {n: a for n, a in ours.items() if factory.get(n) == a}
+        shifted = {
+            n: a
+            for n, a in ours.items()
+            if factory.get(n) != a and factory.get(htx_name(n) or "") == a
+        }
+        assert (len(exact), len(shifted)) == (490, 200)
+        extra = sorted(set(factory) - set(ours))
+        assert len(extra) == 200, "the 9..16 half of the output families"
+        assert sum(1 for n in extra if n.startswith("PEQ_")) == 80, extra[:5]
+        # ...and the trap: PEQ_1_1 means output 1's first slot in the old file and input 1's in the
+        # new one, while output 1's slot moved name (PEQ_9_1) and kept its word.
+        assert factory["PEQ_1_1"] == 1656 and ours["PEQ_1_1"] == 838
+        assert factory["PEQ_9_1"] == ours["PEQ_1_1"], "the output bank moved name, not address"
 
 
 def test_the_addr_map_and_the_fixture_agree_on_the_word_space() -> None:

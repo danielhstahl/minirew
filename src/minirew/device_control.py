@@ -516,7 +516,7 @@ def apply_control(
 
     The order is the order of the questions: is writing enabled in this build (the ADR gate), does
     *this* control make sense on this box (the source table), is the box one minirew will drive at
-    all (``not_a_flex_ht`` - Decision 4's refusal to plan for hardware it has no evidence for).
+    all (``not_a_flex_htx`` - Decision 4's refusal to plan for hardware it has no evidence for).
     All three are :class:`~minirew.errors.DeviceWriteGated`, so a caller handles one exception
     type and the message carries which one it was.
     """

@@ -176,9 +176,11 @@ git config mact.require-mcp true    # never fall back to the local runner
   To run one on your own box: `act push --self-hosted -j <job>`, or as root after
   `--device /dev/snd -device /dev/bus/usb` (which is `ACT_EXTRA_ARGS`), and that is still only
   honest if the rig is actually plugged in.
-* **secrets are not there.**  `secrets.CODECOV_TOKEN` is unset, so the Codecov step is
-  skipped (the `if:` on it is evaluated locally: no token, no step).  The `coverage.xml`
-  artifact is the record either way, and it lands in `.ci/artifacts/ci/`.
+* **secrets are not there.**  Nothing in the commit workflows reads a secret any more: the Codecov
+  upload was dropped (its token is never set on a fork, so the step was a permanent skip), and
+  `coverage.xml` is the record either way - it lands in `.ci/artifacts/ci/` as an artifact. If a
+  Codecov step ever comes back it has to be conditional on `secrets.CODECOV_TOKEN`, and
+  `tests/test_ci_contract.py` is what says so.
 * **the release workflow is a no-op here**, and says so: its steps ask `release_mode.sh` what
   kind of run this is, find a branch instead of a `v*` tag, and exit 0. Point `RELEASE_REF` at a
   tag to rehearse one (§ [5](#5-releases-versioning-the-changelog-and-the-tag)).

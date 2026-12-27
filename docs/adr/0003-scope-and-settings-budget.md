@@ -259,7 +259,11 @@ refuses with exit 2, because a flag that is honest about being gated is a decisi
 switch that works is not. Writing to the device is therefore *open* work with a decision
 (`docs/parity.md`'s row for it stays `open`), not a new non-goal - and Decision 2's rows are
 unchanged, including the one that refuses a second device model: `device probe` says
-`not_a_flex_ht` and stops rather than planning for hardware this repo has no evidence for.
+`not_a_flex_htx` and stops rather than planning for hardware this repo has no evidence for.
+(The identity behind that row was corrected after the amendment to
+[ADR 0004](0004-minidsp-transport.md): the rig is a Flex **HTx** at `hw_id 32 / dsp_version 115`,
+so the second model this repo has presets for and no transport evidence for is the Flex **HT**,
+`31 / 113`.)
 
 **Which step of Decision 1's sentence needs it.** The last one, *"and verify it by
 re-measuring"* - the clause `minirew verify` currently covers by asking the operator to promise the

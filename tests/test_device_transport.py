@@ -9,8 +9,9 @@ bodies, and records what was posted.  The client side is the code that would shi
 What is pinned, in the order the ticket's argument runs:
 
 * **identity classification** - a Flex HT (``hw_id`` 31 / ``dsp_version`` 113) is ``Generic`` to
-  upstream and needs ``--force-kind flexhtx``; a Flex HTx (32/115) is matched; anything else is
-  refused as another product;
+  upstream and needs ``--force-kind flexhtx``; a Flex HTx (32/115) - the box this repo is built
+  around, per ``minirew device probe`` - is matched as it is; the same hardware on the firmware of
+  ``5c5d91be``'s day (32/113) is a case of its own; anything else is refused as another product;
 * ``device probe`` over HTTP and over a unix socket, its exit codes (``0`` found, ``1`` not
   reachable / nothing usable), and its ``--json`` contract;
 * the transport's error paths: connection refused, an error envelope, a non-JSON answer, and the
@@ -39,6 +40,7 @@ from minirew.device import (
     VERDICT_FLEX_HT_FORCED,
     VERDICT_FLEX_HT_NEEDS_FORCE,
     VERDICT_FLEX_HTX,
+    VERDICT_FLEX_HTX_LEGACY,
     VERDICT_OTHER,
     DaemonClient,
     DeviceIdentity,
@@ -47,6 +49,7 @@ from minirew.device import (
     classify,
     probe,
     resolve_daemon_url,
+    source_names,
 )
 from minirew.errors import DeviceTransportError, DeviceWriteGated, MinirewError
 
@@ -58,8 +61,11 @@ PLAN = REPO / "tests" / "golden" / "minidsp" / "plan.toml"
 # the fake daemon
 # ---------------------------------------------------------------------------------
 
-#: Exactly what ``GET /devices`` said for the Flex HT in minidsp-rs issue #698 (hw_id 31 = 0x1f,
-#: dsp_version 113 = 0x71, USB 2752:004b), which is why the product name is ``Generic``.
+#: Exactly what ``GET /devices`` said for a Flex HT in minidsp-rs issue #698 (hw_id 31 = 0x1f,
+#: dsp_version 113 = 0x71, USB 2752:004b), which is why the product name is ``Generic``.  This is
+#: *not* this repo's rig - the rig probes as ``32 / 115`` - but it stays the default payload because
+#: it is the case the ``--force-kind`` story is written for, and every limit ADR 0004 names hangs
+#: off it.
 FLEX_HT_ENTRY: dict[str, Any] = {
     "product_name": "Generic",
     "url": "usb:3-1%3A1.3?vid=2752&pid=004b",
@@ -70,11 +76,19 @@ FLEX_HT_ENTRY: dict[str, Any] = {
 #: definition the daemon is driving it with.
 FLEX_HT_FORCED_ENTRY: dict[str, Any] = {**FLEX_HT_ENTRY, "product_name": "FlexHtx"}
 
-#: A real Flex HTx, which upstream's probe table matches without help.
+#: The Flex HTx upstream's probe table matches without help - and what ``minirew device probe``
+#: reports for the box this repo is built on (the serial and USB path here are the fake's).
 FLEX_HTX_ENTRY: dict[str, Any] = {
     "product_name": "FlexHtx",
     "url": "usb:2-1%3A1.2?vid=2752&pid=004b",
     "version": {"hw_id": 32, "dsp_version": 115, "serial": 912345},
+}
+
+#: ... and the same hardware on the firmware this repo's preset fixtures were exported from.
+FLEX_HTX_LEGACY_ENTRY: dict[str, Any] = {
+    **FLEX_HTX_ENTRY,
+    "product_name": "Generic",
+    "version": {"hw_id": 32, "dsp_version": 113, "serial": 912345},
 }
 
 #: Something else in the house.
@@ -265,18 +279,47 @@ class TestIdentity:
         assert verdict == VERDICT_FLEX_HTX
         assert "no --force-kind" in " ".join(notes)
 
+    def test_the_same_box_on_the_older_firmware_is_its_own_case(self) -> None:
+        """``32 / 113`` is the rig before its firmware update: HTx hardware, ``Generic`` to today.
+
+        Not pedantry - it is the difference between "this box is a mystery box" and "this box needs
+        one flag", and it is the state every preset under ``tests/fixtures/minidsp/`` came from.
+        """
+        verdict, notes = classify(DeviceIdentity(32, 113), "Generic")
+        assert verdict == VERDICT_FLEX_HTX_LEGACY
+        text = " ".join(notes)
+        assert "Flex HTx hardware" in text and "5c5d91be" in text and "--force-kind flexhtx" in text
+
+    def test_an_htx_can_be_told_what_input_to_listen_to_and_an_ht_cannot(self) -> None:
+        """The source table is keyed on ``hw_id``, the one place 31 and 32 diverge hardest."""
+        assert source_names(DeviceIdentity(32, 115)) == (
+            "Analog",
+            "Toslink",
+            "Spdif",
+            "Usb",
+            "Hdmi",
+        )
+        assert source_names(DeviceIdentity(32, 113)) == source_names(DeviceIdentity(32, 115))
+        assert source_names(DeviceIdentity(31, 113)) == ()
+
     def test_another_product_is_not_planable(self) -> None:
         verdict, notes = classify(DeviceIdentity(10, 100), "2x4HD")
         assert verdict == VERDICT_OTHER
         assert "ADR 0003" in " ".join(notes)
 
-    def test_our_fixture_preset_is_the_31_113_box(self) -> None:
-        """The identity gate is about *this* rig: the fixtures' ``<dspversion>`` is 113."""
+    def test_the_fixture_preset_is_this_box_on_the_older_firmware(self) -> None:
+        """The fixtures' ``<dspversion>`` is 113, which is *not* a Flex HT: the rig is a 32.
+
+        The assertion this repo lacked while it called its own box a Flex HT: 113 is a settings
+        generation two products share, so only a probe settles the identity.
+        """
         text = TEMPLATE.read_text(encoding="utf-8")
         assert re.search(r"<dspversion>113</dspversion>", text)
-        assert DeviceIdentity(device_module.FLEX_HT_HW_ID, device_module.FLEX_HT_DSP_VERSION) == (
-            DeviceIdentity(31, 113)
+        assert (device_module.FLEX_HTX_HW_ID, device_module.FLEX_HTX_DSP_VERSION_LEGACY) == (
+            32,
+            113,
         )
+        assert DeviceIdentity(31, 113) != DeviceIdentity(32, 113), "the two 113s are not one box"
 
 
 class TestDaemonUrlResolution:
@@ -328,12 +371,14 @@ class TestProbeAgainstTheDaemon:
         assert DaemonClient(tcp_daemon.url).status(0)["master"]["preset"] == 1
 
     def test_a_forced_box_and_a_real_htx_are_both_planable(self, tcp_daemon: FakeDaemon) -> None:
-        tcp_daemon.set_devices(FLEX_HT_FORCED_ENTRY, FLEX_HTX_ENTRY)
+        tcp_daemon.set_devices(FLEX_HT_FORCED_ENTRY, FLEX_HTX_ENTRY, FLEX_HTX_LEGACY_ENTRY)
         report = probe(DaemonClient(tcp_daemon.url))
         assert [entry.verdict for entry in report.devices] == [
             VERDICT_FLEX_HT_FORCED,
             VERDICT_FLEX_HTX,
+            VERDICT_FLEX_HTX_LEGACY,
         ]
+        assert report.ok, "three Flex-family boxes, one verdict each"
 
     def test_an_unrelated_device_is_not_a_result(self, tcp_daemon: FakeDaemon) -> None:
         tcp_daemon.set_devices(TWO_BY_FOUR_ENTRY)
