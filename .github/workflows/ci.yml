@@ -135,15 +135,7 @@ jobs:
             smoke-report.json
             headless-report.json
           if-no-files-found: warn
-      # Codecov only when the repo has a token; the artifact above is always the record.
-      - name: Upload coverage to Codecov
-        if: ${{ always() && hashFiles('coverage.xml') != '' && secrets.CODECOV_TOKEN != '' }}
-        uses: codecov/codecov-action@v4
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: coverage.xml
-          flags: unittests
-          fail_ci_if_error: false
+
 
   # The Linux deployment (mini-pep.5): the systemd unit, the EnvironmentFile, the udev rules,
   # the installer and the Containerfile.  One call into scripts/ci, like every other job.
