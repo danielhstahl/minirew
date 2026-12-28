@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .calibration import WEIGHTINGS
+from .calibration import WEIGHTINGS, normalise_mic_model
 from .errors import ConfigError, PlanningError
 from .signals import DEFAULT_SWEEPS, SweepSpec
 from .spl import ChannelTarget
@@ -152,18 +152,20 @@ class ChannelSpec:
     @classmethod
     def from_mapping(cls, data: dict[str, Any]) -> ChannelSpec:
         sweep = data.get("sweep")
+        kind = str(data.get("kind", "satellite"))
         return cls(
             name=str(data["name"]),
             output=int(data["output"]),
-            kind=str(data.get("kind", "satellite")),
-            group=str(
-                data.get(
-                    "group", "mains" if str(data.get("kind", "satellite")) != "sub" else "subs"
-                )
-            ),
+            kind=kind,
+            group=str(data.get("group", "mains" if kind != "sub" else "subs")),
             spl_target_db=float(data.get("spl_target_db", 75.0)),
             enabled=bool(data.get("enabled", True)),
-            sweep=None if sweep is None else SweepSpec.from_mapping(dict(sweep)),
+            # A partial ``sweep`` table edits the kind's reference sweep, it does not replace
+            # it: writing ``sweep = { level_dbfs = -30 }`` on a sub to measure it quieter must
+            # keep 10-150 Hz rather than inherit ``SweepSpec()``'s satellite band.
+            sweep=None
+            if sweep is None
+            else SweepSpec.from_mapping(dict(sweep), base=DEFAULT_SWEEPS.get(kind)),
             position_m=None
             if data.get("position_m") is None
             else tuple(float(v) for v in data["position_m"]),  # type: ignore[arg-type]
@@ -384,6 +386,13 @@ class Rig:
         pos_names = [p.name for p in self.positions]
         if len(pos_names) != len(set(pos_names)):
             raise ConfigError(f"duplicate mic position names: {pos_names}")
+        # The mic model is not cosmetic: it is what turns dBFS into pascals (see
+        # `calibration.MIC_MODELS`), so an unrecognised value would otherwise surface as a
+        # ValueError from deep inside a measurement instead of a config error naming the key.
+        try:
+            self.mic_model = normalise_mic_model(self.mic_model)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
         if self.mic_capsule not in ("left", "right", "first", "mean"):
             raise ConfigError(
                 f"mic_capsule must be left/right/first/mean, got {self.mic_capsule!r}"

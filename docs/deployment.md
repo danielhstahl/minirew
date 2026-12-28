@@ -210,7 +210,8 @@ cover the rest):
 [audio]
 backend = "alsa"           # "fake" is the CI default: a service on fake happily serves a UI and
                            # measures nothing
-input_device = "UMIK-2"    # a fragment of the PortAudio name, or the device index
+input_device = "UMIK-2"    # a fragment of the PortAudio name, or the device index (a UMIK-1 is
+                           # usually "UMIK1"; `minirew audio list` prints the exact string)
 output_device = "Flex HT"
 samplerate = 48000         # see §6.1: a UMIK that stays at 44.1k makes every delay 8% wrong
 blocksize = 256            # 5.33 ms per callback at 48k; see §6.3
@@ -473,8 +474,9 @@ the box after every kernel or firmware update, and put its round-trip number in 
 
 ### 6.1 Sample rate: the UMIK sits at 44.1 kHz and ALSA will not tell you
 
-The UMIK-2's default rate is not the rig's 48 kHz, and the failure is silent in two different
-ways:
+The UMIK's default rate is not the rig's 48 kHz, and the failure is silent in two different
+ways. A UMIK-1 is the easier one to get wrong: besides 44.1 and 48 it exposes 88.2, 96 and 192 kHz,
+so whatever the last program asked for is what ALSA hands you.
 
 * capture at 44.1 kHz read as 48 kHz shifts every measured delay by 48/44.1 ≈ **8.8 %** and
   stretches the whole frequency axis - a 1 kHz null lands at 918 Hz. The smoke check

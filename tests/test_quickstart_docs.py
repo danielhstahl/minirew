@@ -219,8 +219,32 @@ def test_gain_staging_names_the_knobs_and_what_a_bad_stage_costs(page: str) -> N
         "0.5 dB steps",
         "at the play level of the measurement",
         "[docs/optimizer.md § signal-path head-room](optimizer.md#headroom)",
+        # The rival convention: a high-power amp aligned to -20 dBFS = 85 dB SPL is told to move
+        # the probe, not the amp, so the near-zero trims survive.
+        "85 dB SPL",
+        "105 dB SPL",
+        "level_dbfs = -30",
     ):
         assert needle in text, f"§5.1 no longer says: {needle!r}"
+
+
+def test_the_mic_model_is_documented_as_the_spl_scale(page: str) -> None:
+    """`mic_model` turns dBFS into dB SPL, so the page has to price a wrong one.
+
+    The page is written around a box with a UMIK-1 while the tool writes `umik2`, which is a 12 dB
+    error with an `AGain = 18dB` calibration file - the sort of constant offset every internal
+    verdict happily agrees with. Pin the numbers and the check that catches them.
+    """
+    text = " ".join(page.split())
+    assert 'mic_model = "umik2"' in page, "§3's rig listing stopped showing the key the tool writes"
+    for needle in (
+        "120.98 dB SPL",
+        "108.98 dB SPL",
+        "12 dB",
+        "mic-model",  # the probe check, not just the rig key
+        "mic_model must be one of",
+    ):
+        assert needle in text, f"the page no longer says: {needle!r}"
 
 
 def test_the_page_says_what_was_not_verified_on_hardware(page: str) -> None:

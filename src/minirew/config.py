@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self, cast
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from .calibration import normalise_mic_model
 from .delay import DEFAULT_HEADROOM_MS
 from .errors import ConfigError
 from .util import dumps
@@ -172,9 +173,12 @@ class MicConfig(_Model):
     @field_validator("model")
     @classmethod
     def _known_model(cls, value: str) -> str:
-        if value not in ("umik1", "umik2"):
-            raise ValueError(f"mic.model must be 'umik1' or 'umik2', got {value!r}")
-        return value
+        # One vocabulary with the rig file's `mic_model` - the value that actually sets the dB SPL
+        # scale - so the two surfaces cannot disagree about what a model name means.
+        try:
+            return normalise_mic_model(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
 
     @field_validator("smoothing", mode="before")
     @classmethod

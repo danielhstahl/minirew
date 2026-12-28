@@ -40,7 +40,13 @@ tag.
   in a trim a preset switch can zero, the signal-path head-room the sub bus is already spending
   (ADR/optimizer's own worked example, +2.74 and +6.94 dBFS), and the hiss of a small signal into a
   high-gain amp - plus the two rig-shaped cautions, do not ear-balance a consolidated sub pair, and
-  MSO's `sub_trim + 10 dB` convention has to be reconciled with any master re-staging. `scripts/ci/quickstart_check.sh`
+  MSO's `sub_trim + 10 dB` convention has to be reconciled with any master re-staging. It also names
+  the convention the page rests on (-20 dBFS ⇒ 75 dB ⇒ 0 dBFS ≈ 95 dB SPL at the seat) and the rival a
+  high-power amp is usually aligned to (-20 dBFS ⇒ 85 dB, 0 dBFS ⇒ 105 dB SPL, the LFE's 115 dB peak),
+  with the advice that the second stage is repaired by playing the probe at −30 dBFS rather than by
+  attenuating the amp - per run with `--level`, or per channel with `sweep = { level_dbfs = -30 }` so
+  §6 and §11 measure at the level §5 solved at - and the measured price of that, 10 dB of SNR (the
+  fake's `snr` column: 57.0 → 47.0 dB). `scripts/ci/quickstart_check.sh`
   replays it as step **07b** (a rig played 10 dB hot: `off-level` verdicts, exit 1 with the gate, and
   a feasible all-negative trim solve), so the page's central claim - that nothing here complains about
   a badly staged rig - is a tested statement, and the replay is now 18 steps.
@@ -131,6 +137,43 @@ tag.
   amendment next to its head-room decision.
 
 ### Fixed
+
+* **A wrong `mic_model` was a silent, constant error in every dB SPL number, with nothing to catch
+  it.** `mic_model` is the nominal dBV/Pa the dBFS→pascal scale is built from (UMIK-1: −45 dBV/Pa
+  with 18 dB internal gain; UMIK-2: −33 dBV/Pa at 0), and the calibration file's `Sens Factor` is
+  only a per-unit correction on top of it - so describing this box's **UMIK-1** as the default
+  `umik2`, with its own `AGain = 18dB` file overriding the UMIK-2's zero-gain nominal, put 0 dBFS at
+  108.98 dB SPL instead of 120.98: every level read 12 dB low and `minirew trims` answered by
+  boosting every output by 12 dB. Nothing downstream could see it, because §5's gate, §6's QC and
+  §11's verification all share the scale and agree with each other perfectly. Three changes: a
+  `mic-model` check in `minirew audio probe` that compares the attached capture device (its
+  `umik_model`, parsed from the USB product string, was already available and unused) against
+  `rig.mic_model` and **fails** with the dB consequence in the hint; `mic_model` is validated and
+  normalised at rig load (`minirew: ConfigError: mic_model must be one of ['umik1', 'umik2'], got
+  'umik3'`, exit 2) instead of surfacing as a bare `ValueError` mid-measurement on real hardware -
+  the simulated backend ignored the key entirely, so CI could never have found it either; and the
+  capture-device fallback now searches for the model the rig names instead of a hardcoded `"2"`, so
+  a stale `input_device = "UMIK-2"` no longer blames a mic you do not own. `normalise_mic_model`
+  is public so `config.py`'s `[mic] model` and the rig file agree, and the 12 dB figure is pinned as
+  a test against the vendored `7103798` file. In the runbook: §2 now captures the `mic-model` row and
+  says what changes for a mono UMIK-1, §3 shows the key it used to omit, §4 prices a wrong model and
+  names the manifest fields that would tell on it, and §13 gains the row. `docs/deployment.md` and
+  `docs/cli.md` stopped asserting a stereo mic where it does not matter.
+
+* **A partial `sweep` table in a rig file reset the channel's band to the satellite's.** Writing
+  `sweep = { level_dbfs = -30 }` on a subwoofer - the honest way to measure a hot system quieter, which
+  [docs/quickstart.md §5.1](quickstart.md#51-which-knob-gain-staging-and-what-a-badly-staged-rig-costs)
+  now recommends - built the spec from bare `SweepSpec()` defaults instead of that channel *kind*'s
+  reference sweep, so SubFront silently went from `10-150` Hz to `100-20000` Hz at 6 s. The file read
+  fine, the sub got swept up into its cone break-up, and the band column was the only thing that
+  changed. A partial table now edits `DEFAULT_SWEEPS[kind]` (`ChannelSpec.from_mapping`), so naming any
+  subset of `fstart`/`fend`/`duration_s`/`level_dbfs` keeps the rest of the kind's reference; naming
+  them all still overrides, an unknown kind still reports `kind must be one of (...)` rather than a
+  lookup error, and full-table rigs round-trip as before. The inheritance is the kind's *whole*
+  reference sweep, which for a sub includes its 0.5 s ring-out tail - on the CI acceptance rig, whose
+  sub sweeps are shortened to 0.6 s, that inherited tail moved the level reading by about a dB and
+  turned two `ok` verdicts into `off-level`, so the fixture now names `trailing_silence_s` rather than
+  inheriting it: a rig that shortens a sweep should say so completely.
 
 * **This repo has been describing the wrong box.** Everything device-facing said the rig was a
   miniDSP **Flex HT** at `hw_id 31 / dsp_version 113`, because that is what the preset exports in

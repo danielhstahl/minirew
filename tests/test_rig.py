@@ -102,6 +102,83 @@ def test_duplicate_output_rejected() -> None:
         rig.validate()
 
 
+def test_a_partial_sweep_table_edits_the_kind_reference() -> None:
+    """`sweep = { level_dbfs = -30 }` edits the kind's reference sweep; it does not replace it.
+
+    Naming only a level is how a rig with a hot amp measures the room quieter (docs/quickstart.md
+    §5.1). It used to inherit the bare `SweepSpec()` defaults, which silently retuned a sub from
+    its 10-150 Hz band to the satellite's 100 Hz-20 kHz - a rig file that reads fine and measures
+    nothing useful.
+    """
+    rig = Rig.from_mapping(
+        {
+            "name": "quiet",
+            "channels": [
+                {"name": "L", "output": 1, "sweep": {"level_dbfs": -30}},
+                {"name": "SubFront", "output": 6, "kind": "sub", "sweep": {"level_dbfs": -30}},
+            ],
+        }
+    )
+    sub = rig.channel("SubFront").default_sweep()
+    assert (sub.low_hz, sub.high_hz) == pytest.approx((10.0, 150.0))
+    assert sub.duration_s == pytest.approx(8.0)
+    assert sub.level_dbfs == pytest.approx(-30.0)
+    main = rig.channel("L").default_sweep()
+    assert (main.low_hz, main.high_hz) == pytest.approx((100.0, 20_000.0))
+    assert main.duration_s == pytest.approx(6.0)
+    assert main.level_dbfs == pytest.approx(-30.0)
+
+
+def test_an_unknown_mic_model_is_a_config_error_at_load(tmp_path: Path) -> None:
+    """`mic_model` is the dBFS-to-dB-SPL scale, so a typo must not ride silently into a measurement.
+
+    Before this it loaded happily, was ignored entirely by the simulated backend, and surfaced as a
+    bare `ValueError` from inside the calibration path on real hardware.
+    """
+    rig = reference_rig()
+    rig.mic_model = "umik3"
+    with pytest.raises(ConfigError, match=r"mic_model must be one of"):
+        rig.validate()
+
+
+def test_mic_model_aliases_are_normalised_on_load(tmp_path: Path) -> None:
+    """`UMIK-1` in the file and `umik1` in the manifest are the same mic."""
+    rig = reference_rig()
+    rig.mic_model = "UMIK-1"
+    path = tmp_path / "mic.toml"
+    rig.save(path)
+    assert Rig.load(path).mic_model == "umik1"
+
+
+def test_a_full_sweep_table_still_overrides_everything() -> None:
+    """The other half: naming the band must win over the kind's reference, as before."""
+    rig = Rig.from_mapping(
+        {
+            "name": "explicit",
+            "channels": [
+                {
+                    "name": "SubFront",
+                    "output": 6,
+                    "kind": "sub",
+                    "sweep": {"fstart": 20.0, "fend": 120.0, "duration_s": 4.0},
+                }
+            ],
+        }
+    )
+    spec = rig.channel("SubFront").default_sweep()
+    assert (spec.low_hz, spec.high_hz) == pytest.approx((20.0, 120.0))
+    assert spec.duration_s == pytest.approx(4.0)
+    assert spec.level_dbfs == pytest.approx(-20.0)
+
+
+def test_an_unknown_kind_reports_the_rig_error_even_with_a_sweep_table() -> None:
+    """The kind is checked before the sweep, so the message stays the useful one."""
+    with pytest.raises(ConfigError, match="kind must be one of"):
+        ChannelSpec.from_mapping(
+            {"name": "X", "output": 1, "kind": "satelite", "sweep": {"level_dbfs": -30}}
+        )
+
+
 def test_toml_round_trip(tmp_path: Path) -> None:
     rig = reference_rig()
     rig.spl_weighting = "a"

@@ -24,6 +24,7 @@ from __future__ import annotations
 import math
 import os
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,7 @@ from .audio_io import (
     measure_round_trip_latency,
     resolve_device,
 )
+from .calibration import normalise_mic_model
 from .errors import BackendError, MinirewError
 from .fake import fake_backend_for
 from .impulse import ImpulseOptions, check_clipping, measure_impulse_response
@@ -142,6 +144,50 @@ def _rate_in_hint(wrong: list[str], wanted: float) -> float:
     return wanted
 
 
+def _check_mic_model(report: SmokeReport, rig: Rig, device: Any, *, backend_name: str) -> None:
+    """Does the capture device match the mic model the rig describes?
+
+    ``rig.mic_model`` is not a label: it is the nominal dBV/Pa that the dBFS-to-dB-SPL scale is
+    built from (see :data:`minirew.calibration.MIC_MODELS`), so a wrong one moves *every* level in
+    the run by a constant - and every trim solved from those levels inherits it. Nothing downstream
+    notices, because §5's gate, the QC verdicts and the verification pass all share the same wrong
+    scale and agree with each other perfectly. That is why this is a failed check rather than a note.
+    """
+    claimed = str(rig.mic_model)
+    with suppress(ValueError):  # pragma: no cover - Rig.validate rejects these before we get here
+        claimed = normalise_mic_model(claimed)
+    if "fake" in str(backend_name).lower():
+        report.add(
+            "mic-model",
+            True,
+            f"simulated capture device; the rig describes a {claimed}",
+            skipped=True,
+        )
+        return
+    found = getattr(device, "umik_model", None)
+    if not found:
+        report.add(
+            "mic-model",
+            True,
+            f"{device.name} is not a UMIK; levels use mic_model = {claimed}",
+            skipped=True,
+        )
+        return
+    if found == claimed:
+        report.add("mic-model", True, f"{device.name} matches mic_model = {claimed}")
+        return
+    report.add(
+        "mic-model",
+        False,
+        f"the rig says mic_model = {claimed} but the capture device is {found.upper()}",
+        hint=(
+            "the model is the nominal dBV/Pa behind every dB SPL number: a UMIK-1 described as "
+            "umik2 reads 12 dB low with an `AGain = 18dB` calibration file (6 dB without one), and "
+            "every trim from `minirew trims` inherits that offset. Fix mic_model in the rig file."
+        ),
+    )
+
+
 def _check_samplerate(
     report: SmokeReport, rig: Rig, in_dev: DeviceInfo, out_dev: DeviceInfo
 ) -> None:
@@ -236,7 +282,7 @@ def run_smoke(
     rig: Rig | None = None,
     output_device: str | None = None,
     input_device: str | None = None,
-    mic_model: str = "2",
+    mic_model: str | None = None,
     level_dbfs: float = -20.0,
     quick_sweep: bool = True,
     check_outputs: bool = True,
@@ -244,9 +290,16 @@ def run_smoke(
     groups: set[str] | None = None,
     dev_snd: Path | None = None,
 ) -> SmokeReport:
-    """Run every smoke check and return the report (never raises)."""
+    """Run every smoke check and return the report (never raises).
+
+    ``mic_model`` is the model digit the capture-device fallback searches for (``"1"``, ``"2"``);
+    it defaults to the digit in ``rig.mic_model``, because the rig - not this function - is what
+    the operator configured.
+    """
     timer = Duration.start()
     rig = rig or reference_rig()
+    if mic_model is None:
+        mic_model = normalise_mic_model(rig.mic_model).removeprefix("umik") or None
     backend_name = getattr(backend, "name", str(backend))
     report = SmokeReport(backend=str(backend_name))
 
@@ -299,6 +352,9 @@ def run_smoke(
             )
             report.duration_s = timer.seconds
             return report
+    # 2b. the mic that answered against the mic the rig describes.
+    _check_mic_model(report, rig, in_dev, backend_name=str(backend_name))
+
     try:
         out_dev = resolve_device(devices, want_out, kind="output")
         report.add(

@@ -50,9 +50,10 @@ Two conventions this page keeps to, both inherited from REW:
 * **levels**: sweeps play at **-20 dBFS**, and every output is level-matched to **75 dB SPL**
   at the listening position (C-weighted, slow). Satellites sweep 100 Hz – 20 kHz, subwoofers
   10 – 150 Hz. Those are the defaults in the rig file the tool writes for you, so you do not
-  have to remember them; you only have to set the amp gains so the mic sees about 75 dB - and
-  [§5.1](#51-which-knob-gain-staging-and-what-a-badly-staged-rig-costs) is what that knob is for
-  and what skipping it costs.
+  have to remember them; you only have to set the amp gains so the mic sees about 75 dB. Both of
+  those numbers are a convention with a rival, and
+  [§5.1](#51-which-knob-gain-staging-and-what-a-badly-staged-rig-costs) is which knob to turn, what
+  skipping it costs, and when to move the probe instead of the amp.
 * **one output at a time**: always. `minirew measure` schedules one output per job and plays
   its sweep alone, which is the REW "wait for the right speaker" step done by the scheduler.
 
@@ -130,13 +131,14 @@ the number you have to write down are the same on the box:
 
 ```console
 $ minirew audio probe --self-test
-smoke (fake): 14 ok, 2 skipped, 0 failed
+smoke (fake): 14 ok, 3 skipped, 0 failed
 
  status               detail
 ------  -------------------------------------------------------------
 ok      backend-available                fake backend ready
 ok      enumerate-devices                1 capture / 1 playback device(s)
 ok      capture-device                   1: UMIK-2 (fake) (1 ch)
+skip    mic-model                        simulated capture device; the rig describes a umik2
 ok      playback-device                  0: Flex HT (fake) (7 ch)
 ok      sample-rate                      capture and playback default to 48000 Hz
 skip    audio-permissions                no /dev/snd nodes visible (container or software device)
@@ -153,21 +155,39 @@ round trip 10.67 ms; rig file entry: input_latency_correction_s = 0.010666
 PASS: audio probe on fake
 ```
 
-Dropped `--self-test` and run on the box, the same sixteen checks fill in the two skips:
+Dropped `--self-test` and run on the box, the same seventeen checks fill in the skips:
 `audio-permissions` names the `/dev/snd` nodes (and tells you to join the `audio` group if it
-cannot), and `mic-capsule` reports which capsule of the stereo UMIK-2 is measuring - which is
-the value for the rig's `mic_capsule` key. The device rows, the noise floor, the round-trip
-number and the per-output SNR become yours; the `hint` column tells you what to do when one of
-them fails.
+cannot), `mic-capsule` reports which capsule of a stereo UMIK-2 is measuring - which is
+the value for the rig's `mic_capsule` key, and skips on a mono mic - and `mic-model` compares
+the UMIK the operating system says is attached against the rig's `mic_model`, and **fails** if
+they disagree. Why that one is a failure and not a note: `mic_model` is not a label, it is the
+nominal dBV/Pa that every dB SPL number is built from, and a mismatch is a constant error that
+nothing downstream can see ([§4](#4-load-the-microphone-calibration)). The device rows, the noise
+floor, the round-trip number and the per-output SNR become yours; the `hint` column tells you what
+to do when one of them fails.
+
+**If your microphone is a UMIK-1** - mono, one capsule - two lines of the rig file change, and the
+capture above is the simulated *stereo* mic, so read it with that in mind:
+
+* `mic_model = "umik1"` (§3: the tool writes `umik2`, and getting it wrong is a 12 dB level error,
+  not a cosmetic one); and
+* `input_device` set to whatever `minirew audio list` prints - `UMIK1 (1 input)` on most boxes.
+  The probe's fallback searches for the model in the rig, so a stale `UMIK-2` here now tells you
+  `no UMIK-1 capture device found` instead of blaming a mic you do not own.
+
+`mic_capsule = "left"` then does nothing at all, and `mic-capsule` skips the way it does in the
+capture above.
 
 Three numbers to keep from that run:
 
 1. **`input_latency_correction_s = 0.010666`** - the fixed playback→capture delay. Write it
    into the rig file (§3). It is why the delays in §7 are absolute rather than "all of them
    plus 40 ms".
-2. **the sample rate**. The UMIK-2's default is not always 48 kHz, and a 44.1 kHz capture read
-   as 48 kHz stretches the whole frequency axis (a 1 kHz null lands at 918 Hz). `sample-rate`
-   compares the two and names both; the cure is making the device do 48 kHz, never a resampler
+2. **the sample rate**. The UMIK's default is not always 48 kHz, and a 44.1 kHz capture read
+   as 48 kHz stretches the whole frequency axis (a 1 kHz null lands at 918 Hz). A UMIK-1 makes
+   this easier to get wrong than a UMIK-2: it also exposes 88.2, 96 and 192 kHz, and whatever the
+   last program left it at is what ALSA hands you. `sample-rate` compares the two and names both;
+   the cure is making the device do 48 kHz, never a resampler
    ([docs/deployment.md §6.1](deployment.md#61-sample-rate-the-umik-sits-at-441-khz-and-alsa-will-not-tell-you)).
 3. **the noise floor and the per-output SNR**. A sub that never shows up in `sweep[SubFront]`
    is an amp that is off, not a measurement.
@@ -196,6 +216,7 @@ output_device = "Flex HT"          # the string from `minirew audio list`
 input_device = "UMIK-2"
 input_channels = 1                 # 2 only if you wired an electrical loopback
 mic_capsule = "left"               # which capsule of a stereo UMIK-2 does the measuring
+mic_model = "umik2"                # umik1 | umik2 - this is the dB SPL scale, not a label (§4)
 calibration_file = "cal/7103798_90deg.txt"   # §4
 spl_weighting = "c"                # C-weighted,
 spl_time_weight = "slow"           # slow: REW's SPL-meter convention
@@ -211,6 +232,7 @@ output = 1                         # the Flex HT output number it is plugged int
 kind = "satellite"                 # satellite | sub - it decides the sweep band
 spl_target_db = 75.0               # what the SPL step aims at
 position_m = [-1.5, 2.6, 0.9]      # tape-measured, from the MLP
+# sweep = { level_dbfs = -30 }     # optional: edits this kind's sweep (§5.1's quieter probe)
 ```
 
 Read it back - a bad file is one line on stderr naming the key, and that *is* the validator:
@@ -298,6 +320,35 @@ $ python3 -c 'import json;m=json.load(open("runs/level/manifest.json"));print(js
 `[mic] calibration_path` in `minirew.toml` is the same file for whatever the *server* builds its
 own rig from; for the commands you type, the rig file is the source of truth
 ([§14, deviation 3](#14-how-this-page-was-tested-and-every-deviation-found-while-writing-it)).
+
+**The model is the scale; the file is the trim on top of it.** The manifest answers "which file, which
+serial" but never says which `mic_model` was believed - and the two fields that would tell on it,
+`spl_calibration.full_scale_spl_db` and `source`, are the ones nobody reads. On the box `source` reads
+`nominal umik1 sensitivity`; on the simulated rig it says `simulated mic`, which is also why CI can
+never catch a wrong model. That is easy to miss, because the model, not the file, is what the
+dBFS→pascal conversion is built from - UMIK-1 is −45 dBV/Pa with 18 dB of internal gain, UMIK-2 is
+−33 dBV/Pa at 0 dB - while the file's `Sens Factor` (here `−0.421 dB`) corrects the *individual*
+microphone against that nominal, and its `AGain` overrides the model's gain when it names one. A
+wrong `mic_model` is therefore a flat, permanent offset on every level you measure:
+
+| rig says | with your file (`AGain = 18dB`) | what §5's solve does |
+| --- | --- | --- |
+| `umik1` (correct) | 0 dBFS = 120.98 dB SPL | trims come out where the amp staging put them (§5.1) |
+| `umik2` | 0 dBFS = 108.98 dB SPL | every reading is 12 dB low, so it **boosts every output by 12 dB** |
+| `umik2`, a file with no `AGain` | 0 dBFS = 126.98 dB SPL | every reading is 6 dB high, so it attenuates by 6 dB |
+
+Nothing downstream can see this: §5's gate, §6's QC and §11's verification all share the same wrong
+scale and agree with each other perfectly, which is why a trim column that is one sign and large has
+two candidate causes - the amp (§5.1) and the mic label - and why `minirew audio probe` fails the
+`mic-model` check rather than mentioning it politely. A typo is also refused at load rather than
+surfacing mid-measurement - put `umik3` in the rig file and the very first read of it is:
+
+```console
+$ minirew rig --rig rigs/myroom.toml
+minirew: ConfigError: mic_model must be one of ['umik1', 'umik2'], got 'umik3'
+$ echo $?
+2
+```
 
 ---
 
@@ -464,6 +515,54 @@ worth writing down: **a trim is `target − measured` at the play level of the m
 level is part of the reference and not a volume knob - `--level -14` earns +6 dB of trim, and every
 number in §8's plan is then solved around the wrong reference. Pick the play level once, stage the amp
 to it, and leave `--level` alone except for the deliberate `off-level` demo above.
+
+**Why 75 dB at −20 dBFS - and the other convention.** Both halves of that pairing are chosen, not
+measured: −20 dBFS is the digital-cinema reference (the optimizer's `program_dbfs`, §9) and 75 dB is
+the level REW-style home calibration aims every channel at, which is a level you can sit in for an
+hour. Together they imply **0 dBFS ≈ 95 dB SPL** at the seat, and the pairing is written into every
+rig file the tool generates:
+
+```toml
+# Levels follow the workflow of record: -20 dBFS sweeps at 75 dB SPL, satellites
+# 100 Hz - 20 kHz, subwoofers 10 - 150 Hz.
+```
+
+A second convention is just as standard, and it is the one a high-power amp is usually aligned to:
+**−20 dBFS pink reads 85 dB SPL** per main channel (C-slow), which puts **0 dBFS at 105 dB SPL** and
+leaves the LFE its usual 115 dB peak. That stage is exactly the hot rig above: minirew's −20 dBFS
+probe walks in 10 dB over target and the solver answers −10 dB on every output. So if your master
+sits at 0.0 for a reason, do not chase §5.1's advice by attenuating the amp 10 dB - **play the probe
+10 dB quieter instead**, which gets the same near-zero trims with the amp left alone:
+
+```console
+$ minirew measure spl --rig rigs/myroom.toml --root runs --run-id level --level -30
+```
+
+| stage | probe | 0 dBFS at the seat | what the trims solve to | what it costs |
+| --- | --- | --- | --- | --- |
+| home convention (minirew's default) | −20 dBFS ⇒ 75 dB | ≈ 95 dB SPL | near 0 | the amp sits 10 dB below its reference position |
+| cinema/pro convention | −30 dBFS ⇒ 75 dB | ≈ 105 dB SPL | near 0 | 10 dB of SNR at the mic |
+| cinema stage, home probe | −20 dBFS ⇒ 85 dB | ≈ 105 dB SPL | −10 dB everywhere | the margin moves into the trims |
+
+Make it permanent in the rig rather than in shell history, because §6, §7 and §11 have to measure at
+**the level §5 solved at** - and a channel table naming only the level keeps that kind's band (10–150 Hz
+for a sub, 100 Hz–20 kHz for a satellite):
+
+```toml
+[[channels]]
+name = "SubFront"
+output = 6
+kind = "sub"
+spl_target_db = 75.0
+sweep = { level_dbfs = -30 }     # edits the kind's sweep; the band stays 10-150 Hz
+```
+
+The cost of the quieter probe is real and it is 1:1: 10 dB less drive is 10 dB less signal over the
+same room noise, and the simulated rig says so - output 1's `snr` column goes **57.0 → 47.0 dB**
+between −20 dBFS and −30 dBFS. Subwoofers feel it least (10–150 Hz is far from the mic's noise floor),
+the rears feel it most. Note too that the simulated box is staged to the *home* convention, so the
+−30 probe above reads about 11 dB cold on it and asks for +11.5 dB of trim; on a box aligned to the
+cinema reference the same command is what lands you at 75 dB with nothing to trim.
 
 **Two rig-shaped cautions.** (a) Do not ear-balance the two subs first: §8 consolidates them into one
 entity (relative gain, relative delay, one joint PEQ set), so a hand-trimmed pair is paid for twice -
@@ -1008,6 +1107,7 @@ Three things to know about the remote path:
 | `not in group audio` / permission denied on `/dev/snd` | `sudo usermod -aG audio $USER`, then log out and back in; the udev rules are [docs/deployment.md §3.4](deployment.md#34-udev-names-and-autosuspend) |
 | every measurement is 8.8 % off in frequency, or the delays look wild | the UMIK is at 44.1 kHz, or you are on a `plug`/Pulse device: use the hardware device (`sample-rate` and `resampling-plugin` in `minirew audio probe`) |
 | `off-level` everywhere | play level vs amp gain (§5, and **§5.1** for which knob to turn: if the whole trim column is one sign, the amp is doing the wrong amount of the work). `--level -26` for a quieter sweep, `--target` for a different reference level |
+| every SPL number is a constant out, and the trims are all one sign | `mic_model` names the wrong microphone (a UMIK-1 described as `umik2` is 12 dB out with an `AGain = 18dB` calibration file, 6 dB out without one) or `input_device` names a mic that is not attached. `minirew audio probe` fails `mic-model` and says by how much (§4); §4's handheld-meter check is the only thing that catches it if the *file* is for a different microphone |
 | `clipping` on the subs | turn the amp down, or `-6` on the play level; clip-retry tries once and then tells you |
 | a plan `report --check` fails on `flex-ht XML` | the template is the wrong shape or the plan asked for more than the device allows: read `minirew xml validate`'s per-finding lines |
 | 401 over `--remote` | `MINIREW_API_TOKEN` (never a token in the URL), and `minirew ping` first - it needs no token |
@@ -1019,7 +1119,8 @@ Three things to know about the remote path:
 
 **What was actually run.** Every `minirew` command on this page was executed on a fresh Linux
 container (the same image CI uses), against the simulated rig (`--backend fake`), with the
-vendored UMIK calibration file `tests/fixtures/mic/7103798_90deg.txt` and the vendored Flex HT
+vendored UMIK-1 calibration file `tests/fixtures/mic/7103798_90deg.txt` (its header is
+`Sens Factor =-0.421dB, AGain =18dB, SERNO: 7103798`, which is why `mic_model` matters, §4) and the vendored Flex HT
 preset `tests/fixtures/minidsp/Flex HTx-settings-2.xml` as the template. The replay is a
 script, so this page is not a list of commands somebody hoped would work:
 
@@ -1070,7 +1171,7 @@ HTx, a real UMIK-2 and a real room, and no run of this page has had them yet:
 
 | step | what a hardware run must check |
 | --- | --- |
-| §2 | the device strings, the measured round-trip delay, the noise floor, the `audio-permissions` check (skipped in a container) |
+| §2 | the device strings, the measured round-trip delay, the noise floor, the `audio-permissions` check (skipped in a container), and the `mic-model` check: this box has a **UMIK-1** (mono) while every capture above was made with the simulated stereo mic |
 | §4 | that C-weighted slow at 90° incidence with the 90° file reproduces the SPL you get with a handheld meter |
 | §5 §5.1 | the real `off-level` arithmetic against an actual amp gain, and typing the trims into the box. `minirew device probe` on the rig reports `hw_id 32, dsp_version 115` - a Flex **HTx**, which upstream supports natively - so the `--force-kind` half of §5 was written for the other box and has not been exercised here at all. §5.1's staging pass is the one check that no simulated run can make: the fake rig is staged by construction, so "the amp is 10 dB hot and every tool says ok" is an argument on this page, not a measurement |
 | §6 | real sweep length and clip retries (the fake room never clips) |

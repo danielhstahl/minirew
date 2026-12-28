@@ -361,6 +361,18 @@ class TestShippedExample:
 
 
 class TestBridges:
+    def test_mic_model_shares_the_rig_vocab_and_normalises(self) -> None:
+        """`[mic] model` and the rig file's `mic_model` are one vocabulary, not two.
+
+        The value is the nominal dBV/Pa behind every dB SPL number, so both surfaces have to accept
+        the same names and canonicalise them the same way - and reject the rest before a measurement.
+        """
+        config = AppConfig.from_toml('[mic]\nmodel = "UMIK-1"\n')
+        assert config.mic.model == "umik1"
+        assert config.to_rig().mic_model == "umik1"
+        with pytest.raises(Exception, match="must be one of"):
+            AppConfig.from_toml('[mic]\nmodel = "umik3"\n')
+
     def test_to_rig_carries_devices_mic_and_layout(self) -> None:
         config = AppConfig.from_toml(
             "\n".join(

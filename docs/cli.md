@@ -62,7 +62,7 @@ Exit codes are the contract a shell loop branches on:
 | `delays` | REW time alignment: arrivals, direct-path distance, per-output delays. `--reference`/`--headroom-ms` here have twins on `optimize --delay-reference`/`--delay-headroom-ms`, so a delay table and a plan can be given one convention | no - analyse a fetched run |
 | `merge` | merge or average a run's positions, with coherence; `--rew-out DIR` writes the merged curves back as REW measurement exports | no - analyse a fetched run |
 | `identify` | which output drives which speaker | no |
-| `smoke` | the hardware smoke test (UMIK-2 + Flex HT) | no - it is the local hardware test |
+| `smoke` | the hardware smoke test (UMIK + Flex HT) | no - it is the local hardware test |
 | `rig` | show the rig definition (`--rig FILE`), or write one (`--out PATH`; with no `--rig` that is the built-in 5.2 rig, which is how you start a rig file). Loading a file *is* the validation: a bad key or a bad coordinate is one line on stderr. | no |
 | `config` | the resolved configuration, TOML on stdout (`--format`, `--out` to write it) | no |
 | `xml write/inspect/diff/validate` | the Flex HT preset codec (§ [docs/minidsp-xml.md](minidsp-xml.md)) | no - it is a file tool |

@@ -143,7 +143,17 @@ def epic_rig_document() -> dict[str, Any]:
     this module is about the remote surface, not about sweep length.
     """
     satellite = {"fstart": 150.0, "fend": 8000.0, "duration_s": 0.6, "level_dbfs": -18.0}
-    sub = {"fstart": 20.0, "fend": 120.0, "duration_s": 0.6, "level_dbfs": -18.0}
+    # ``trailing_silence_s`` is pinned on purpose. A partial sweep table edits the sub kind's
+    # reference sweep, and that reference rings out for 0.5 s; on a 0.6 s CI sweep the slow-C
+    # window does not fit the tail, so an inherited 0.5 s moves the level reading by about a dB and
+    # the verdicts below were set against a short tail. Name it, do not inherit it.
+    sub = {
+        "fstart": 20.0,
+        "fend": 120.0,
+        "duration_s": 0.6,
+        "level_dbfs": -18.0,
+        "trailing_silence_s": 0.3,
+    }
 
     def output(
         name: str, number: int, kind: str, group: str, xyz: list[float], sweep: dict[str, float]

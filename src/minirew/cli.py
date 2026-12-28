@@ -2739,7 +2739,8 @@ def _measure_args(parser: argparse.ArgumentParser, *, kinds: bool = True) -> Non
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="minirew", description="REW-style measurement for a UMIK-2 + miniDSP Flex HT"
+        prog="minirew",
+        description="REW-style measurement for a UMIK (1 or 2) + miniDSP Flex HT",
     )
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument(
@@ -3118,7 +3119,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--write-rig", metavar="PATH", help="apply the mapping and save the rig to PATH")
     p.set_defaults(func=cmd_identify)
 
-    p = sub.add_parser("smoke", help="hardware smoke test (UMIK-2 + Flex HT)")
+    p = sub.add_parser("smoke", help="hardware smoke test (UMIK + Flex HT)")
     p.add_argument("--rig")
     p.add_argument("--input", help="capture device name or index")
     p.add_argument("--output", help="playback device name or index")

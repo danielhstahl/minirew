@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -11,6 +13,7 @@ from minirew.calibration import (
     exponential_average_db,
     leq_db,
     load_calibration,
+    normalise_mic_model,
     parse_rew_cal,
     parse_umik_calibration,
     synthetic_flat_calibration,
@@ -21,6 +24,10 @@ from minirew.errors import CalibrationError
 from minirew.util import db_to_lin, lin_to_db, rms
 
 SR = 48_000
+
+#: The vendored UMIK-1 calibration file - the operator's actual microphone. Its header carries
+#: `AGain = 18dB`, which is what turns a wrong `mic_model` into a 12 dB error instead of a 6 dB one.
+UMIK1_FILE = Path(__file__).resolve().parent / "fixtures" / "mic" / "7103798_90deg.txt"
 
 UMIK_TEXT = """\
 Calibration file for MiniDSP UMIK-2
@@ -241,6 +248,30 @@ class TestSPLScale:
             assert umik2.spl_from_rms_fs(umik2.rms_fs_from_spl(spl)) == pytest.approx(spl, abs=1e-6)
         with pytest.raises(ValueError):
             SPLCalibration.from_mic_model("cardboard")
+
+    def test_a_umik1_labelled_umik2_is_a_12_db_level_error_with_a_real_umik1_file(self) -> None:
+        """The trap the vendored file falls into, pinned as a number.
+
+        UMIK-1 calibration files carry `AGain = 18dB` (the vendored 7103798 file does), and the
+        file's gain overrides the model's nominal gain. So a UMIK-1 described as `umik2` keeps the
+        18 dB but loses the -45 dBV/Pa: every dB SPL number is 12 dB low, and `minirew trims`
+        answers by boosting every output by the same amount.
+        """
+        mic = load_calibration(UMIK1_FILE)
+        assert mic.analog_gain_db == pytest.approx(18.0)
+        wrong = SPLCalibration.from_mic_model("umik2", mic=mic)
+        right = SPLCalibration.from_mic_model("umik1", mic=mic)
+        assert right.full_scale_spl_db - wrong.full_scale_spl_db == pytest.approx(12.0)
+        # Same 12 dB on any measured level, which is what makes it invisible downstream.
+        assert (right.spl_from_rms_fs(0.004) - wrong.spl_from_rms_fs(0.004)) == pytest.approx(12.0)
+
+    def test_mic_model_aliases_normalise(self) -> None:
+        assert normalise_mic_model("UMIK-1") == normalise_mic_model("umik_1") == "umik1"
+        assert normalise_mic_model("umik") == "umik1"
+        assert normalise_mic_model("UMIK-2") == normalise_mic_model("umik2") == "umik2"
+        for bad in ("cardboard", "umik3", ""):
+            with pytest.raises(ValueError, match="mic_model must be one of"):
+                normalise_mic_model(bad)
 
     def test_mic_calibration_file_is_carried_and_used(self) -> None:
         cal = parse_umik_calibration(UMIK_TEXT)

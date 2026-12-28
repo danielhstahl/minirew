@@ -27,7 +27,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 from scipy import signal as sps
@@ -61,6 +61,29 @@ _C_F2 = _A_F4
 UMIK1_NOMINAL_SENS_DBV_PER_PA = -45.0
 UMIK2_NOMINAL_SENS_DBV_PER_PA = -33.0
 UMIK2_DEFAULT_ANALOG_GAIN_DB = 0.0
+#: The UMIK-1 carries 18 dB of internal gain; the calibration file's own ``AGain`` wins over it.
+UMIK1_DEFAULT_ANALOG_GAIN_DB = 18.0
+
+#: The mic models with a known nominal sensitivity.  This is not a cosmetic list: the model is what
+#: turns dBFS into pascals, so a wrong one is a constant offset on every dB SPL number (6 dB between
+#: these two models, or 12 dB when the calibration file carries its own ``AGain = 18dB``, as UMIK-1
+#: files do - the file's gain then overrides the UMIK-2's zero-gain nominal).
+MIC_MODELS: Final[tuple[str, ...]] = ("umik1", "umik2")
+
+
+def normalise_mic_model(model: str) -> str:
+    """Canonical ``mic_model`` name: ``UMIK-1``/``umik_1``/``umik`` -> ``umik1``.
+
+    Raises:
+        ValueError: for a model with no known nominal sensitivity.
+    """
+    text = str(model).lower().replace("-", "").replace("_", "").replace(" ", "")
+    if text in ("umik1", "umik"):
+        return "umik1"
+    if text in ("umik2", "umik2stereo"):
+        return "umik2"
+    raise ValueError(f"mic_model must be one of {list(MIC_MODELS)}, got {model!r}")
+
 
 _HEADER_RE = re.compile(
     r"sens(?:or)?\s*factor\s*[=:]\s*(-?\d+(?:\.\d+)?)\s*dB"
@@ -649,16 +672,14 @@ class SPLCalibration:
         analog_gain_db: float | None = None,
     ) -> SPLCalibration:
         """Nominal UMIK-1 / UMIK-2 calibration, refined by a calibration file."""
-        model = str(model).lower().replace("-", "").replace("_", "")
+        model = normalise_mic_model(model)
         gain = None
-        if model in ("umik1", "umik"):
+        if model == "umik1":
             sens = UMIK1_NOMINAL_SENS_DBV_PER_PA
-            gain = 18.0
-        elif model in ("umik2", "umik-2", "umik2stereo"):
+            gain = UMIK1_DEFAULT_ANALOG_GAIN_DB
+        else:
             sens = UMIK2_NOMINAL_SENS_DBV_PER_PA
             gain = UMIK2_DEFAULT_ANALOG_GAIN_DB
-        else:
-            raise ValueError(f"unknown mic model {model!r} (expected umik1 or umik2)")
         if mic is not None and mic.analog_gain_db:
             gain = mic.analog_gain_db
         if analog_gain_db is not None:

@@ -149,6 +149,65 @@ class TestVerdicts:
         entry = next(c for c in report.checks if c.name == "capture-device")
         assert entry.ok and "found by UMIK search" in entry.detail
 
+    def test_a_mic_that_is_not_the_model_the_rig_describes_is_a_failure(self) -> None:
+        """The model is the SPL scale, so this check exists to make a constant level error loud.
+
+        A UMIK-1 described as `umik2` (or the reverse) moves every dB SPL number by 12 dB with a
+        real UMIK-1 calibration file, and every internal verdict still agrees with every other one -
+        so the only place it can be caught is where the device name meets the rig file.
+        """
+        devices = [
+            device("UMIK-2 (2 input, 1 output)", 3, inputs=2),
+            device("Flex HT", 4, outputs=8),
+        ]
+        rig = mini_rig(input_device="UMIK-2", mic_model="umik1")
+        backend = stub_with_real_room(rig)
+        report = run_smoke(
+            backend=StubBackend(devices, inner=backend.inner), rig=rig, check_outputs=False
+        )
+        entry = next(c for c in report.checks if c.name == "mic-model")
+        assert not entry.ok and not entry.skipped, entry
+        assert "12 dB" in entry.hint and "mic_model" in entry.hint
+        assert report.ok is False
+
+    def test_a_matching_device_and_rig_model_passes(self) -> None:
+        devices = [device("UMIK1 (1 input)", 3, inputs=1), device("Flex HT", 4, outputs=8)]
+        rig = mini_rig(input_device="UMIK1", mic_model="umik1")
+        backend = stub_with_real_room(rig)
+        report = run_smoke(
+            backend=StubBackend(devices, inner=backend.inner), rig=rig, check_outputs=False
+        )
+        entry = next(c for c in report.checks if c.name == "mic-model")
+        assert entry.ok and not entry.skipped, entry.detail
+
+    def test_a_non_umik_capture_device_skips_the_model_check(self) -> None:
+        devices = [device("USB Audio CODEC", 3, inputs=2), device("Flex HT", 4, outputs=8)]
+        rig = mini_rig(input_device="USB Audio CODEC")
+        backend = stub_with_real_room(rig)
+        report = run_smoke(
+            backend=StubBackend(devices, inner=backend.inner), rig=rig, check_outputs=False
+        )
+        entry = next(c for c in report.checks if c.name == "mic-model")
+        assert entry.skipped and "not a UMIK" in entry.detail
+
+    def test_the_simulated_backend_skips_the_model_check(self) -> None:
+        """The fake's device is named UMIK-2 whatever the rig says, so the check must not fire."""
+        report = run_smoke(backend="fake", rig=mini_rig(mic_model="umik1"), check_outputs=False)
+        entry = next(c for c in report.checks if c.name == "mic-model")
+        assert entry.skipped and "simulated" in entry.detail
+
+    def test_the_umik_search_fallback_follows_the_rig_model(self) -> None:
+        """The fallback used to search for a UMIK-2 by fiat, blaming the wrong mic."""
+        devices = [device("UMIK1 (1 input)", 3, inputs=1), device("Flex HT", 4, outputs=8)]
+        rig = mini_rig(input_device="HDMI Audio", mic_model="umik1")
+        backend = stub_with_real_room(rig)
+        report = run_smoke(
+            backend=StubBackend(devices, inner=backend.inner), rig=rig, check_outputs=False
+        )
+        entry = next(c for c in report.checks if c.name == "capture-device")
+        assert entry.ok and "found by UMIK search" in entry.detail, entry.detail
+        assert next(c for c in report.checks if c.name == "mic-model").ok
+
     def test_missing_playback_output_stops_the_run_with_a_hint(self) -> None:
         devices = [device("UMIK-2", 1, inputs=1)]
         report = run_smoke(backend=StubBackend(devices), rig=mini_rig(), check_outputs=False)
