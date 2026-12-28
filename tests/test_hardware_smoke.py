@@ -18,6 +18,7 @@ from minirew.hardware_smoke import (
     AUDIO_GROUPS,
     Check,
     SmokeReport,
+    kernel_card_names,
     run_smoke,
 )
 from minirew.rig import Rig, reference_positions, reference_rig
@@ -213,6 +214,62 @@ class TestVerdicts:
         report = run_smoke(backend=StubBackend(devices), rig=mini_rig(), check_outputs=False)
         entry = next(c for c in report.checks if c.name == "playback-device")
         assert not entry.ok and "--output" in entry.hint
+
+    def test_a_kernel_card_that_portaudio_skipped_says_so(self, tmp_path: Path) -> None:
+        """ "No such device" and "the kernel has it, PortAudio did not list it" are different faults.
+
+        The second one is the common USB-DAC case - something else owns the card, or its audio
+        interface is up and down - and it is invisible to an audio-only probe, so the kernel's own
+        card list is the only witness.
+        """
+        cards = tmp_path / "cards"
+        cards.write_text(
+            " 0 [PCH            ]: HDA-Intel - HDA Intel PCH\n"
+            "                      HDA Intel PCH at 0xdf341000 irq 138\n"
+            " 2 [HT             ]: USB-Audio - Flex HT\n"
+            "                      BMC Media Solutions Flex HT at usb-0000:00:14.0-1, high speed\n",
+            encoding="utf-8",
+        )
+        devices = [device("UMIK-2", 1, inputs=1), device("HDA Intel PCH HDMI", 0, outputs=2)]
+        report = run_smoke(
+            backend=StubBackend(devices),
+            rig=mini_rig(),
+            check_outputs=False,
+            asound_cards=cards,
+        )
+        entry = next(c for c in report.checks if c.name == "playback-device")
+        assert not entry.ok
+        assert "the kernel does have a card named 'Flex HT'" in entry.detail, entry.detail
+        assert "fuser" in entry.hint and "power-cycle" in entry.hint, entry.hint
+
+    def test_a_card_the_kernel_does_not_have_either_stays_a_plain_miss(
+        self, tmp_path: Path
+    ) -> None:
+        """No card in the kernel: do not invent a PipeWire explanation, just say what to pass."""
+        cards = tmp_path / "cards"
+        cards.write_text(" 0 [PCH ]: HDA-Intel - HDA Intel PCH\n", encoding="utf-8")
+        devices = [device("UMIK-2", 1, inputs=1), device("HDA Intel PCH HDMI", 0, outputs=2)]
+        report = run_smoke(
+            backend=StubBackend(devices),
+            rig=mini_rig(),
+            check_outputs=False,
+            asound_cards=cards,
+        )
+        entry = next(c for c in report.checks if c.name == "playback-device")
+        assert not entry.ok and "--output" in entry.hint and "kernel" not in entry.detail
+
+    def test_kernel_card_names_survive_the_real_file_format(self, tmp_path: Path) -> None:
+        """The parser reads the actual two-line-per-card layout, not a tidy version of it."""
+        cards = tmp_path / "cards"
+        cards.write_text(
+            " 0 [PCH            ]: HDA-Intel - HDA Intel PCH\n"
+            "                      HDA Intel PCH at 0xdf341000 irq 138\n"
+            " 1 [Device         ]: USB-Audio - USB Microphone\n"
+            "                      BMIC Media Solutions USB Microphone at usb-..., full speed\n",
+            encoding="utf-8",
+        )
+        assert kernel_card_names(cards) == ["HDA Intel PCH", "USB Microphone"]
+        assert kernel_card_names(tmp_path / "absent") == [], "a container must read as no-opinion"
 
     def test_loud_room_fails_the_noise_floor_check(self) -> None:
         rig = mini_rig()

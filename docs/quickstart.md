@@ -134,6 +134,21 @@ and device - `Flex HT (hw:2,0)`, `UMIK-2 (hw:1,0)` - and either spelling is what
 PortAudio's naming, not ALSA's (`arecord -l` speaks the other layer, and mixing the two up is
 [its own afternoon](deployment.md#62-pipewirepulse-vs-the-alsa-hardware-device-and-the-two-naming-layers)).
 
+If a card you can hear is missing from that table, the first thing to know is what the table *is*:
+this command prints what PortAudio enumerated, nothing else - no filtering, no preference for one
+card over another. So a card can be bound in the kernel, appear in `/proc/asound/cards` and
+`aplay -l`, and still be absent here, because PortAudio silently drops any ALSA device it cannot
+open: another process owns the PCM (PipeWire reserving the card is the usual one), or this user
+cannot open `/dev/snd/*` at all. `minirew audio list` now says so instead of leaving you with a short table: the listing ends with
+a `note:` line naming the cards the kernel bound that the backend did not list (`Flex HT`, in this
+case) and pointing at `sudo fuser -v /dev/snd/*` and the `audio` group. PortAudio drops a device it
+cannot open and says nothing while doing it; the note is ours, so at least the silence has a name.
+
+That note is the whole difference between "the box is dead" and "something else is holding the
+box", and it is why `minirew audio probe` reads the same kernel list rather than asking anything
+with a stake in the answer - the minidsp daemon is a *control*-plane thing (it is how PEQ gets
+written, see §9), and the audio path has no business depending on it.
+
 Now the smoke test, which is the honest answer to "is this rig wired and quiet enough to
 measure". This capture is the simulated rig - `minirew audio probe --self-test`, which is what
 CI runs - because no run of this page has had hardware; the check list, the verdict line and
@@ -1113,7 +1128,7 @@ Three things to know about the remote path:
 | symptom | first thing |
 | --- | --- |
 | `audio list` shows no UMIK / no Flex HT | `libportaudio2` and `alsa-utils` installed? `lsmod \| grep snd_usb_audio`? Is PipeWire holding it (`sudo fuser -v /dev/snd/*`)? |
-| `audio list` prints `backend: fake`, or a run summary ends `via fake`, although the UMIK is in your hand | nobody asked for ALSA yet: the first line of `audio list` names the backend it listed, and `fake` means neither `--backend` nor `[audio] backend` in the file `minirew config` prints said otherwise. Fix it in the config (§2) or say it per command: `minirew --backend alsa audio list` - the flag goes **before** the subcommand. There is no `MINIREW_BACKEND`, and a rig file cannot carry `backend` at all |
+| the card is in `/proc/asound/cards` (and maybe `aplay -l`) but not in `minirew audio list` | PortAudio drops ALSA devices it cannot open, quietly. `sudo fuser -v /dev/snd/*` for whoever owns it (PipeWire reserving the card is the usual), `ls -l /dev/snd` plus `id` for the group, then `minirew audio probe` - its `playback-device` row names the kernel card it could not reach. `audio list` prints the same thing as a `note:` |
 | `cannot open device` / device busy | a desktop session has the card: mask PipeWire/WirePlumber for that user, or don't run a desktop ([docs/deployment.md §6.2](deployment.md#62-pipewirepulse-vs-the-alsa-hardware-device-and-the-two-naming-layers)) |
 | `not in group audio` / permission denied on `/dev/snd` | `sudo usermod -aG audio $USER`, then log out and back in; the udev rules are [docs/deployment.md §3.4](deployment.md#34-udev-names-and-autosuspend) |
 | every measurement is 8.8 % off in frequency, or the delays look wild | the UMIK is at 44.1 kHz, or you are on a `plug`/Pulse device: use the hardware device (`sample-rate` and `resampling-plugin` in `minirew audio probe`) |

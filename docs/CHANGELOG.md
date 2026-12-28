@@ -138,6 +138,17 @@ tag.
 
 ### Fixed
 
+* **A card the kernel had bound could be missing from `minirew audio list` with nothing to explain
+  it.** `devices`/`audio list` print exactly what PortAudio enumerated, and PortAudio silently drops
+  any ALSA device it cannot open - another process owns the PCM, or the user cannot open
+  `/dev/snd/*` - so a Flex HT sitting in `/proc/asound/cards` and `aplay -l` produced a two-row
+  table and no reason, which reads exactly like a dead box. `audio list` now appends
+  `note: N kernel card(s) the kernel bound but this backend did not list: <card>` with the two
+  commands that settle it (`sudo fuser -v /dev/snd/*`, the group check), and `audio probe`'s
+  `playback-device` failure says the same thing when the rig names a card that is not there. Both
+  read :file:`/proc/asound/cards`; neither consults the minidsp daemon, which is control-plane
+  (§9) and has no business in the audio path.
+
 * **The config file's `[audio] backend` did not choose the backend, so every command quietly ran on
   the simulated rig.** `--backend` carried a hard argparse default of the string `"fake"`, which
   meant no command could tell "the operator said fake" from "nobody said anything", and the value

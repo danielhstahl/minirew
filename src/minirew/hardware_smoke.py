@@ -144,6 +144,70 @@ def _rate_in_hint(wrong: list[str], wanted: float) -> float:
     return wanted
 
 
+#: Where the kernel says which sound cards are bound.  Read-only, and the only way to tell
+#: "no such device" from "the kernel has it and PortAudio did not list it".
+ASOUND_CARDS = Path("/proc/asound/cards")
+
+
+def kernel_card_names(path: Path = ASOUND_CARDS) -> list[str]:
+    """The long card names the kernel has bound, from ``/proc/asound/cards``.
+
+    ``[ 2]\tFlex HT`` and ``[ 0]\tHDA-Intel PCH`` - which is a different string from whatever
+    PortAudio calls the same card, so matching is by shared word, not equality.  An empty list
+    means the file is not there (a container), not that the machine has no audio.
+    """
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    names: list[str] = []
+    for match in re.finditer(r"^\s*\[?\s*\d+\]?\s+(.+?)\s*$", text, flags=re.MULTILINE):
+        name = match.group(1)
+        # Lines look like "1 [U0x65f0x273    ]: USB-Audio - USB Microphone"; the useful part is
+        # after the " - ", or the whole bracket-less remainder on the shorter format.
+        names.append(name.rsplit(" - ", 1)[-1].strip() or name.strip())
+    return [n for n in names if n]
+
+
+def _kernel_has_card(wanted: str, cards: list[str]) -> str | None:
+    """The kernel card that corresponds to a device name the backend did not offer, if any.
+
+    ``"Flex HT"`` has to match both the kernel's ``Flex HT`` and a PortAudio name like
+    ``Flex HT: USB Audio (hw:2,0)``, so this compares significant words either way and is
+    deliberately loose: the question is only "is the box on the bus at all".
+    """
+    want = {w for w in re.split(r"[^0-9a-z]+", wanted.lower()) if len(w) > 2}
+    if not want:
+        return None
+    for card in cards:
+        have = {w for w in re.split(r"[^0-9a-z]+", card.lower()) if len(w) > 2}
+        if want & have:
+            return card
+    return None
+
+
+def unlisted_kernel_cards(devices: list[Any], cards: list[str]) -> list[str]:
+    """Kernel cards that the audio backend did not offer a device for.
+
+    This is the gap a USB DAC lands in when the driver bound the card but PortAudio refused to
+    enumerate it - the card is in :file:`/proc/asound/cards`, ``aplay -l`` may even see it, and
+    every audio tool built on PortAudio (this one included) simply never offers it. Naming the card
+    is the whole diagnosis; without it the operator concludes the box is dead.
+    """
+    names = " ".join(str(getattr(d, "name", d)) for d in devices).lower()
+    missing: list[str] = []
+    for card in cards:
+        if _kernel_has_card(card, [card]) is not None and not _shares_word(card, names):
+            missing.append(card)
+    return missing
+
+
+def _shares_word(card: str, haystack: str) -> bool:
+    """Does any significant word of ``card`` appear anywhere in the backend's device names?"""
+    words = {w for w in re.split(r"[^0-9a-z]+", card.lower()) if len(w) > 2}
+    return any(w in haystack for w in words)
+
+
 def _check_mic_model(report: SmokeReport, rig: Rig, device: Any, *, backend_name: str) -> None:
     """Does the capture device match the mic model the rig describes?
 
@@ -289,6 +353,7 @@ def run_smoke(
     channels: list[str] | None = None,
     groups: set[str] | None = None,
     dev_snd: Path | None = None,
+    asound_cards: Path | None = None,
 ) -> SmokeReport:
     """Run every smoke check and return the report (never raises).
 
@@ -298,6 +363,7 @@ def run_smoke(
     """
     timer = Duration.start()
     rig = rig or reference_rig()
+    asound_cards = ASOUND_CARDS if asound_cards is None else asound_cards
     if mic_model is None:
         mic_model = normalise_mic_model(rig.mic_model).removeprefix("umik") or None
     backend_name = getattr(backend, "name", str(backend))
@@ -363,12 +429,21 @@ def run_smoke(
             f"{out_dev.index}: {out_dev.name} ({out_dev.max_output_channels} ch)",
         )
     except DeviceNotFoundError as exc:
-        report.add(
-            "playback-device",
-            False,
-            str(exc),
-            hint="pass --output with the exact ALSA name or index",
-        )
+        # "no such playback device" has two opposite causes, and only the audio backend cannot tell
+        # them apart: the box is not on the bus, or it is on the bus (the kernel bound it) and
+        # PortAudio refused to list it.  The kernel's own card list settles which.
+        detail, hint = str(exc), "pass --output with the exact ALSA name or index"
+        card = _kernel_has_card(str(want_out), kernel_card_names(asound_cards))
+        if card is not None:
+            detail += f"; the kernel does have a card named {card!r}"
+            hint = (
+                "the kernel bound the card but PortAudio did not list it, which almost always means "
+                "another process owns it: `sudo fuser -v /dev/snd/*`, and check whether PipeWire has "
+                "the profile for this card switched off (docs/deployment.md \u00a76.2). It can also be "
+                "the card's audio interface simply not being up - power-cycle the box and re-read "
+                "/proc/asound/cards"
+            )
+        report.add("playback-device", False, detail, hint=hint)
         report.duration_s = timer.seconds
         return report
 

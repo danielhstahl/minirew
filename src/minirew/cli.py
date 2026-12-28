@@ -83,7 +83,7 @@ from .device_control import (
 )
 from .errors import ConfigError, DeviceWriteGated, MinirewError
 from .fake import fake_backend_for
-from .hardware_smoke import run_smoke
+from .hardware_smoke import kernel_card_names, run_smoke, unlisted_kernel_cards
 from .history import RetentionPolicy
 from .identify import IdentificationAssistant, IdentificationReview
 from .kinds import cli_kinds, rig_for_kinds
@@ -266,6 +266,19 @@ def cmd_devices(args: argparse.Namespace) -> int:
     # Say which world this is. Listing two `(fake)` devices on a box with a UMIK plugged in is only
     # confusing if you do not know the listing was taken from the simulated rig at all.
     text = f"backend: {backend_of(args)} ({len(devices)} device(s))\n\n{text}"
+    # And say what the backend refused to show. This listing is a straight pass-through of what
+    # PortAudio enumerated, so a card the kernel bound can be absent from it with nothing on screen
+    # to explain why - which is where "my DAC is dead" comes from.
+    missing = unlisted_kernel_cards(devices, kernel_card_names())
+    if missing:
+        text += (
+            "\n\nnote: "
+            + str(len(missing))
+            + " kernel card(s) the kernel bound but this backend did not list: "
+            + ", ".join(missing)
+            + ". PortAudio drops a device it cannot open and says nothing while doing it: who owns"
+            " the PCM (`sudo fuser -v /dev/snd/*`), and is this user in the `audio` group?"
+        )
     return _emit([d.to_json_dict() for d in devices], args.json, text)
 
 
