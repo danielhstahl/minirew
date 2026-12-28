@@ -111,11 +111,21 @@ Plug both in, then ask what the machine actually enumerated:
 
 ```console
 $ minirew audio list
+backend: fake (2 device(s))
+
 idx       name       in  out  rate   umik
 ---  --------------  --  ---  -----  -----
 0    Flex HT (fake)  0     8  48000
 1    UMIK-2 (fake)   1     0  48000  umik2
 ```
+
+That first line is the whole point of the command: it names the backend the listing came from.
+Two `(fake)` devices on a box with a UMIK in your hand is not a wiring fault, it is the command
+answering a question about the simulated rig, and the answer is chosen in this order -
+`--backend` on the command line, then `[audio] backend` in the config file `minirew config` prints,
+then `fake`. Nothing reaches for hardware unless you or your config file asked for it, which is why
+the default is `fake` and why `minirew config` alone used to be able to disagree with what
+`audio list` did.
 
 On the box itself the same table names each card by its USB product string plus its ALSA card
 and device - `Flex HT (hw:2,0)`, `UMIK-2 (hw:1,0)` - and either spelling is what the rig file's
@@ -1103,6 +1113,7 @@ Three things to know about the remote path:
 | symptom | first thing |
 | --- | --- |
 | `audio list` shows no UMIK / no Flex HT | `libportaudio2` and `alsa-utils` installed? `lsmod \| grep snd_usb_audio`? Is PipeWire holding it (`sudo fuser -v /dev/snd/*`)? |
+| `audio list` prints `backend: fake`, or a run summary ends `via fake`, although the UMIK is in your hand | nobody asked for ALSA yet: the first line of `audio list` names the backend it listed, and `fake` means neither `--backend` nor `[audio] backend` in the file `minirew config` prints said otherwise. Fix it in the config (§2) or say it per command: `minirew --backend alsa audio list` - the flag goes **before** the subcommand. There is no `MINIREW_BACKEND`, and a rig file cannot carry `backend` at all |
 | `cannot open device` / device busy | a desktop session has the card: mask PipeWire/WirePlumber for that user, or don't run a desktop ([docs/deployment.md §6.2](deployment.md#62-pipewirepulse-vs-the-alsa-hardware-device-and-the-two-naming-layers)) |
 | `not in group audio` / permission denied on `/dev/snd` | `sudo usermod -aG audio $USER`, then log out and back in; the udev rules are [docs/deployment.md §3.4](deployment.md#34-udev-names-and-autosuspend) |
 | every measurement is 8.8 % off in frequency, or the delays look wild | the UMIK is at 44.1 kHz, or you are on a `plug`/Pulse device: use the hardware device (`sample-rate` and `resampling-plugin` in `minirew audio probe`) |

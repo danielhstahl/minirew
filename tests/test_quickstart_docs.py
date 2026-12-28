@@ -228,6 +228,24 @@ def test_gain_staging_names_the_knobs_and_what_a_bad_stage_costs(page: str) -> N
         assert needle in text, f"§5.1 no longer says: {needle!r}"
 
 
+def test_the_page_says_which_backend_a_listing_came_from(page: str) -> None:
+    """§2's device listing has to name its own world, and say who chose it.
+
+    `--backend`'s default used to outrank the config file, so a box whose `minirew.toml` said
+    `backend = "alsa"` still saw `Flex HT (fake)` / `UMIK-2 (fake)` and had no way to notice it was
+    looking at the simulation. The first line of the listing is the fix; the precedence sentence is
+    the part an operator can act on.
+    """
+    text = " ".join(page.split())
+    for needle in (
+        "backend: fake (2 device(s))",
+        "it names the backend the listing came from",
+        "`[audio] backend` in the config file",
+        "then `fake`",
+    ):
+        assert needle in text, f"the page no longer says: {needle!r}"
+
+
 def test_the_mic_model_is_documented_as_the_spl_scale(page: str) -> None:
     """`mic_model` turns dBFS into dB SPL, so the page has to price a wrong one.
 

@@ -200,6 +200,15 @@ def rig_from_args(args: argparse.Namespace) -> Rig:
     return _load_rig(getattr(args, "rig", None))
 
 
+def backend_of(args: argparse.Namespace) -> str:
+    """The backend name a command runs on, for callers that skipped :func:`main`.
+
+    ``main`` fills this in from the config file; ``build_parser().parse_args()`` users (tests,
+    embedding code) get the historical ``fake`` default instead of an ``AttributeError``.
+    """
+    return str(getattr(args, "backend", None) or "fake")
+
+
 def channels_from_args(args: argparse.Namespace) -> list[str] | None:
     """``--channel L --channel C`` (the ticket's singular spelling) and ``--channels L C``.
 
@@ -240,7 +249,7 @@ def _emit_as(payload: Any, as_json: bool, text: str, code: int) -> int:
 
 
 def cmd_devices(args: argparse.Namespace) -> int:
-    backend = get_backend(args.backend)
+    backend = get_backend(backend_of(args))
     devices = backend.devices()
     rows = [
         [
@@ -254,6 +263,9 @@ def cmd_devices(args: argparse.Namespace) -> int:
         for d in devices
     ]
     text = format_table(["idx", "name", "in", "out", "rate", "umik"], rows, align="<^<>^")
+    # Say which world this is. Listing two `(fake)` devices on a box with a UMIK plugged in is only
+    # confusing if you do not know the listing was taken from the simulated rig at all.
+    text = f"backend: {backend_of(args)} ({len(devices)} device(s))\n\n{text}"
     return _emit([d.to_json_dict() for d in devices], args.json, text)
 
 
@@ -266,7 +278,7 @@ def cmd_measure(args: argparse.Namespace) -> int:
     positions = None if not args.positions else args.positions
     session = MeasurementSession(
         rig,
-        args.backend,
+        backend_of(args),
         root=args.root,
         run_id=args.resume or args.run_id,
         resume=bool(args.resume),
@@ -281,7 +293,7 @@ def cmd_measure(args: argparse.Namespace) -> int:
         session.run_id,
         len(session.plan()),
         rig.name,
-        args.backend,
+        backend_of(args),
     )
     if args.dry_run:
         rows = [
@@ -329,7 +341,7 @@ def cmd_measure(args: argparse.Namespace) -> int:
         text += "\n\nfailed jobs:\n" + "\n".join(
             f"  {job.id}: {job.error}" for job in report.failed
         )
-        text += f"\n\nresume with: minirew measure --rig {args.rig or '<rig>'} --backend {args.backend} --resume {report.run_id}"
+        text += f"\n\nresume with: minirew measure --rig {args.rig or '<rig>'} --backend {backend_of(args)} --resume {report.run_id}"
     payload = report.to_json_dict()
     payload["kinds"] = list(kinds)
     # The QC verdicts of the run that just finished, on disk as verdicts.json and in the
@@ -561,7 +573,7 @@ def cmd_identify(args: argparse.Namespace) -> int:
     rig = _load_rig(args.rig)
     assistant = IdentificationAssistant(
         rig,
-        args.backend,
+        backend_of(args),
         positions=None if not args.positions else args.positions,
         channels=None if not args.channels else args.channels,
         probe_level_dbfs=args.level,
@@ -596,8 +608,8 @@ def cmd_identify(args: argparse.Namespace) -> int:
 
 def cmd_smoke(args: argparse.Namespace) -> int:
     rig = _load_rig(args.rig)
-    backend: Any = args.backend
-    if args.self_test or args.backend == "fake":
+    backend: Any = backend_of(args)
+    if args.self_test or backend == "fake":
         backend = fake_backend_for(rig)
     report = run_smoke(
         backend=backend,
@@ -830,8 +842,8 @@ def cmd_audio_probe(args: argparse.Namespace) -> int:
     ``--json``/exit-code contract: ``0`` probed clean, ``1`` something is wrong with the path.
     """
     rig = rig_from_args(args)
-    backend: Any = args.backend
-    if args.self_test or args.backend == "fake":
+    backend: Any = backend_of(args)
+    if args.self_test or backend == "fake":
         backend = fake_backend_for(rig)
     report = run_smoke(
         backend=backend,
@@ -1860,7 +1872,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         port=args.port,
         token=args.token,
         root=args.root,
-        backend=args.backend,
+        backend=getattr(args, "backend", None),
         data_dir=getattr(args, "data_dir", None),
         allow_unauthenticated=bool(getattr(args, "allow_unauthenticated", False)),
         ui=getattr(args, "ui", None),
@@ -2744,7 +2756,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument(
-        "--backend", default="fake", help="audio backend: fake (default, no hardware) or alsa"
+        "--backend",
+        default=argparse.SUPPRESS,
+        help="audio backend: fake (no hardware) or alsa; the config's [audio] backend decides "
+        "when this flag is absent (fake if there is no config file either)",
     )
     parser.add_argument(
         "-c",
@@ -3749,6 +3764,13 @@ def main(argv: list[str] | None = None) -> int:
     config: AppConfig | None = None
     with contextlib.suppress(MinirewError):
         config = load_config(getattr(args, "config", None))
+    # The config file picks the backend; ``--backend`` is the one-off override on top of it (and is
+    # absent by construction, ``argparse.SUPPRESS``).  Without this every command ran on the argparse
+    # default, so a `minirew.toml` saying `backend = "alsa"` printed real-looking settings while
+    # `audio list` enumerated the simulated rig and `measure` measured it.  `minirew serve` already
+    # resolved its backend this way (server/settings.py), which is why only the CLI looked broken.
+    if getattr(args, "backend", None) is None:
+        args.backend = (config.audio.backend if config is not None else None) or "fake"
     # Precedence: --log-level beats -v, which beats the environment (CI sets
     # PIPELINE_LOG_LEVEL), which beats the config file, which beats the library
     # default (WARNING - a quiet run is a clean run).

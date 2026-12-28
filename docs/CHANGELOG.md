@@ -138,6 +138,23 @@ tag.
 
 ### Fixed
 
+* **The config file's `[audio] backend` did not choose the backend, so every command quietly ran on
+  the simulated rig.** `--backend` carried a hard argparse default of the string `"fake"`, which
+  meant no command could tell "the operator said fake" from "nobody said anything", and the value
+  `minirew config` prints was decoration everywhere except `minirew serve` - which already resolved
+  it from the config (`server/settings.py`, `backend or config.audio.backend`), and is the reason
+  only the CLI looked broken. So a `minirew.toml` with `backend = "alsa"` printed its settings
+  truthfully, then `minirew audio list` enumerated `Flex HT (fake)` / `UMIK-2 (fake)`, and a
+  `measure` measured that simulated world and closed with `... via fake`. Nor was there a
+  file-level way to say it: a rig file cannot carry a `backend` key at all (`Rig` has no such
+  field, and `Rig.from_mapping` refuses it - `unknown rig option(s): ['backend']`), and there is no
+  `MINIREW_BACKEND`. `--backend` is now *absent* by default and resolved once in `main` - the flag,
+  then `[audio] backend`, then `fake` - and `audio list`/`minirew devices` print
+  `backend: <name> (N device(s))`, because a listing that never says which world it came from is
+  how this stayed invisible. One behaviour change to know about: on a box whose config says `alsa`,
+  `minirew audio probe` without `--self-test` now really opens the sound card - that is the point -
+  while `--self-test` still never touches hardware. Pinned in `tests/test_cli_backend.py`.
+
 * **A wrong `mic_model` was a silent, constant error in every dB SPL number, with nothing to catch
   it.** `mic_model` is the nominal dBV/Pa the dBFS→pascal scale is built from (UMIK-1: −45 dBV/Pa
   with 18 dB internal gain; UMIK-2: −33 dBV/Pa at 0), and the calibration file's `Sens Factor` is

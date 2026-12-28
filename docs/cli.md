@@ -47,7 +47,7 @@ Exit codes are the contract a shell loop branches on:
 
 | command | what it does | `--remote` |
 | --- | --- | --- |
-| `devices` | the audio devices the backend sees (index, name, inputs, outputs, rate, UMIK flag) | yes - the **server's** devices, same JSON |
+| `devices` | the audio devices the backend sees (index, name, inputs, outputs, rate, UMIK flag), under a `backend: <name>` line saying which world that listing came from | yes - the **server's** devices, same JSON |
 | `ping` | is a control API there, and what is it | only there |
 | `version` | this build's version; with `--remote`, the server's, plus the kind and verdict vocabularies it speaks | yes |
 | `audio list` | the device table again, from the audio subcommand group | yes |
@@ -330,7 +330,7 @@ Four situations, and the command works out which one it is in:
 | what you have | what you say | what happens |
 | --- | --- | --- |
 | a second run, measured after the preset went in | `--post-session DIR` (repeatable, one per pass) | scored against your runs, nothing simulated; this is the real-hardware path |
-| no box at all (CI, a laptop, this file's examples) | the default `--backend fake` | the plan is applied to the fake world the rig implies and re-measured there: the loop, the verdicts and the artefacts are real, the room is not, and every artefact says so (`re-measured by the fake world the rig implies (a simulation, not a room)`) |
+| no box at all (CI, a laptop, this file's examples) | the default backend (`fake`, unless the config file's `[audio] backend` names another) | the plan is applied to the fake world the rig implies and re-measured there: the loop, the verdicts and the artefacts are real, the room is not, and every artefact says so (`re-measured by the fake world the rig implies (a simulation, not a room)`) |
 | a real backend, plan already loaded | `--preset-loaded` | the command runs the sweep set again itself, on your word that the plan is in the box |
 | none of the above | - | the plan and its artefacts are written, the report prints the import-and-measure steps, and the verdict is **not verified**: a prediction that never met a measurement is not a verification |
 
