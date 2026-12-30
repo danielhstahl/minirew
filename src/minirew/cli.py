@@ -269,15 +269,20 @@ def cmd_devices(args: argparse.Namespace) -> int:
     # And say what the backend refused to show. This listing is a straight pass-through of what
     # PortAudio enumerated, so a card the kernel bound can be absent from it with nothing on screen
     # to explain why - which is where "my DAC is dead" comes from.
-    missing = unlisted_kernel_cards(devices, kernel_card_names())
+    # Only meaningful about a real card: the simulated backend never lists the machine's cards,
+    # so on `--backend fake` every real card would look "missing".
+    missing = (
+        [] if backend_of(args) == "fake" else unlisted_kernel_cards(devices, kernel_card_names())
+    )
     if missing:
         text += (
             "\n\nnote: "
             + str(len(missing))
             + " kernel card(s) the kernel bound but this backend did not list: "
             + ", ".join(missing)
-            + ". PortAudio drops a device it cannot open and says nothing while doing it: who owns"
-            " the PCM (`sudo fuser -v /dev/snd/*`), and is this user in the `audio` group?"
+            + ". PortAudio drops a device whose PCM it cannot open, silently. Name whoever has"
+            " it (`sudo fuser -v /dev/snd/*`); a holder running as you is a session audio server"
+            " - see docs/deployment.md 6.2 for masking it on a measurement box."
         )
     return _emit([d.to_json_dict() for d in devices], args.json, text)
 

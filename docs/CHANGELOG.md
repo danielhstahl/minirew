@@ -144,8 +144,11 @@ tag.
   `/dev/snd/*` - so a Flex HT sitting in `/proc/asound/cards` and `aplay -l` produced a two-row
   table and no reason, which reads exactly like a dead box. `audio list` now appends
   `note: N kernel card(s) the kernel bound but this backend did not list: <card>` with the two
-  commands that settle it (`sudo fuser -v /dev/snd/*`, the group check), and `audio probe`'s
-  `playback-device` failure says the same thing when the rig names a card that is not there. Both
+  commands that settle it. A holder running as you is PipeWire/WirePlumber, and
+  `docs/deployment.md` 6.2 is the cure (`systemctl --user mask pipewire pipewire-pulse
+  wireplumber`); the note deliberately does not print on `--backend fake`, where every real card is
+  by definition "missing". `audio probe`'s `playback-device` failure says the same thing when the
+  rig names a card that is not there. Both
   read :file:`/proc/asound/cards`; neither consults the minidsp daemon, which is control-plane
   (§9) and has no business in the audio path.
 

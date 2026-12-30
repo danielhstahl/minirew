@@ -134,15 +134,17 @@ and device - `Flex HT (hw:2,0)`, `UMIK-2 (hw:1,0)` - and either spelling is what
 PortAudio's naming, not ALSA's (`arecord -l` speaks the other layer, and mixing the two up is
 [its own afternoon](deployment.md#62-pipewirepulse-vs-the-alsa-hardware-device-and-the-two-naming-layers)).
 
-If a card you can hear is missing from that table, the first thing to know is what the table *is*:
-this command prints what PortAudio enumerated, nothing else - no filtering, no preference for one
-card over another. So a card can be bound in the kernel, appear in `/proc/asound/cards` and
-`aplay -l`, and still be absent here, because PortAudio silently drops any ALSA device it cannot
-open: another process owns the PCM (PipeWire reserving the card is the usual one), or this user
-cannot open `/dev/snd/*` at all. `minirew audio list` now says so instead of leaving you with a short table: the listing ends with
-a `note:` line naming the cards the kernel bound that the backend did not list (`Flex HT`, in this
-case) and pointing at `sudo fuser -v /dev/snd/*` and the `audio` group. PortAudio drops a device it
-cannot open and says nothing while doing it; the note is ours, so at least the silence has a name.
+If a card you can hear is missing from that table, know what the table *is*: it prints what
+PortAudio enumerated and nothing else - no filtering, no preference between cards. A card can be
+bound in the kernel, be in `/proc/asound/cards`, even be named by `aplay -l`, and still be absent,
+because PortAudio silently declines any PCM it cannot open. Two things cause that: another process
+owns the PCM - and if `sudo fuser -v /dev/snd/*` names a process running as *you*, that is
+PipeWire/WirePlumber, which takes cards exclusively - or the user cannot open `/dev/snd/*` at all.
+The cure for a measurement box is [docs/deployment.md §6.2](deployment.md#62-pipewirepulse-vs-the-alsa-hardware-device-and-the-two-naming-layers):
+`systemctl --user mask pipewire pipewire-pulse wireplumber` for the measuring user, then replug.
+
+`minirew audio list` now ends with a `note:` line naming the cards the kernel bound that the
+backend declined, so the gap has a name instead of looking like a dead box.
 
 That note is the whole difference between "the box is dead" and "something else is holding the
 box", and it is why `minirew audio probe` reads the same kernel list rather than asking anything

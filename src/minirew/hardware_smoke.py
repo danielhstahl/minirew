@@ -197,15 +197,12 @@ def unlisted_kernel_cards(devices: list[Any], cards: list[str]) -> list[str]:
     names = " ".join(str(getattr(d, "name", d)) for d in devices).lower()
     missing: list[str] = []
     for card in cards:
-        if _kernel_has_card(card, [card]) is not None and not _shares_word(card, names):
+        words = {w for w in re.split(r"[^0-9a-z]+", card.lower()) if len(w) > 2}
+        if not words:
+            continue  # a card named "HT" says nothing worth reporting
+        if not any(word in names for word in words):
             missing.append(card)
     return missing
-
-
-def _shares_word(card: str, haystack: str) -> bool:
-    """Does any significant word of ``card`` appear anywhere in the backend's device names?"""
-    words = {w for w in re.split(r"[^0-9a-z]+", card.lower()) if len(w) > 2}
-    return any(w in haystack for w in words)
 
 
 def _check_mic_model(report: SmokeReport, rig: Rig, device: Any, *, backend_name: str) -> None:
@@ -435,13 +432,13 @@ def run_smoke(
         detail, hint = str(exc), "pass --output with the exact ALSA name or index"
         card = _kernel_has_card(str(want_out), kernel_card_names(asound_cards))
         if card is not None:
-            detail += f"; the kernel does have a card named {card!r}"
+            detail += f"; the kernel bound {card!r}, so the box is on USB"
             hint = (
-                "the kernel bound the card but PortAudio did not list it, which almost always means "
-                "another process owns it: `sudo fuser -v /dev/snd/*`, and check whether PipeWire has "
-                "the profile for this card switched off (docs/deployment.md \u00a76.2). It can also be "
-                "the card's audio interface simply not being up - power-cycle the box and re-read "
-                "/proc/asound/cards"
+                "the backend would not open it, which is what a session audio server holding the "
+                "card looks like from the outside: `sudo fuser -v /dev/snd/*` names the process, and "
+                "if it runs as *you* it is PipeWire/WirePlumber - `systemctl --user mask pipewire "
+                "pipewire-pulse wireplumber` for a measurement box (docs/deployment.md 6.2), or "
+                "power-cycle the box if the kernel only lists its control interface"
             )
         report.add("playback-device", False, detail, hint=hint)
         report.duration_s = timer.seconds

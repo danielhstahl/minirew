@@ -239,8 +239,9 @@ class TestVerdicts:
         )
         entry = next(c for c in report.checks if c.name == "playback-device")
         assert not entry.ok
-        assert "the kernel does have a card named 'Flex HT'" in entry.detail, entry.detail
-        assert "fuser" in entry.hint and "power-cycle" in entry.hint, entry.hint
+        assert "the kernel bound 'Flex HT'" in entry.detail, entry.detail
+        assert "fuser" in entry.hint and "pipewire" in entry.hint.lower(), entry.hint
+        assert "the box is on USB" in entry.detail, entry.detail
 
     def test_a_card_the_kernel_does_not_have_either_stays_a_plain_miss(
         self, tmp_path: Path
