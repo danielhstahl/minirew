@@ -43,6 +43,7 @@ from .calibration import normalise_mic_model
 from .errors import BackendError, MinirewError
 from .fake import fake_backend_for
 from .impulse import ImpulseOptions, check_clipping, measure_impulse_response
+from .minidsp.biquads import DEFAULT_SAMPLE_RATE_HZ
 from .rig import Rig, reference_rig
 from .signals import (
     SweepSpec,
@@ -135,31 +136,26 @@ PLUGIN_HOST_APIS = ("pipewire", "pulse", "alsa plug-in", "plug-in")
 AUDIO_GROUPS = ("audio", "pipewire", "pulse", "pulse-access", "pulse-rt", "realtime")
 
 
-def _rate_support(backend: Any, wanted: float, *, label: str, device: Any) -> bool | None:
-    """Ask the backend whether ``device`` opens at ``wanted``; ``None`` when it cannot answer.
+def _rate_support(
+    backend: Any, wanted: float, *, label: str, device: Any
+) -> tuple[bool | None, str]:
+    """Ask the backend whether ``device`` opens at ``wanted``: ``(verdict, why_unknown)``.
 
     Duck-typed on purpose: the simulated and stub backends have no rates to check, and a probe that
-    fails must not turn into a false "incompatible hardware" verdict.
+    fails must not turn into a false "incompatible hardware" verdict. A backend may answer with a
+    plain bool or with something carrying ``.ok``/``.reason``.
     """
     probe = getattr(backend, "rate_support", None)
     if probe is None:
-        return None
+        return None, "this backend has no sample rates to check"
     kind = "input" if label == "capture" else "output"
-    channels = 1
     try:
-        result = probe(wanted, kind=kind, device=device, channels=channels)
-    except Exception:  # noqa: BLE001 - never let a capability probe break the probe
-        return None
-    return None if result is None else bool(result)
-
-
-def _rate_in_hint(wrong: list[str], wanted: float) -> float:
-    """The rate the rig file would have to fall back to, read out of a mismatch message."""
-    for entry in wrong:
-        match = re.search(r"defaults to (\d+) Hz", entry)
-        if match:
-            return float(match.group(1))
-    return wanted
+        answer = probe(wanted, kind=kind, device=device, channels=1)
+    except Exception as exc:  # noqa: BLE001 - never let a capability probe break the probe
+        return None, f"the rate check itself failed: {exc}"
+    ok = getattr(answer, "ok", answer)
+    reason = str(getattr(answer, "reason", "") or "")
+    return (None if ok is None else bool(ok)), reason
 
 
 #: Where the kernel says which sound cards are bound.  Read-only, and the only way to tell
@@ -267,6 +263,25 @@ def _check_mic_model(report: SmokeReport, rig: Rig, device: Any, *, backend_name
     )
 
 
+def _device_rate_note(wanted: float) -> str:
+    """Why a rig that measures at anything other than the box's own rate is asking for trouble.
+
+    A UMIK calibration file is a decibel scale and carries no rate, so 44.1 kHz does not touch the
+    SPL calibration at all. What it does touch is everything downstream that is *addressed* in the
+    device's own samples: the peq fit is designed at ``DEFAULT_SAMPLE_RATE_HZ`` (the Flex's DSP
+    rate) while verification and refinement re-read those filters at the rig's rate, which skews the
+    comparison by 48/44.1 - about 8.8 % in frequency - whenever the two disagree.
+    """
+    if abs(wanted - float(DEFAULT_SAMPLE_RATE_HZ)) <= 1.0:
+        return ""
+    return (
+        f"note: a rig at {wanted:.0f} Hz does not change the SPL calibration (a UMIK file is a "
+        f"decibel scale, no rate in it), but the fit is designed at the box's own "
+        f"{DEFAULT_SAMPLE_RATE_HZ} Hz and read back at {wanted:.0f} Hz, an 8.8 % frequency skew in "
+        "verification: keep the rig at the rate the box's DSP runs at unless it refuses it"
+    )
+
+
 def _check_samplerate(
     report: SmokeReport,
     rig: Rig,
@@ -294,15 +309,18 @@ def _check_samplerate(
     refused: list[str] = []
     harmless: list[str] = []
     unchecked: list[str] = []
+    reasons: list[str] = []
     for label, device in odd:
         note = f"{label} {device.name} defaults to {device.default_samplerate:.0f} Hz"
-        support = _rate_support(backend, wanted, label=label, device=device)
+        support, why = _rate_support(backend, wanted, label=label, device=device)
         if support is False:
             refused.append(f"{note} and will not open at {wanted:.0f} Hz")
         elif support is True:
             harmless.append(note)
         else:
             unchecked.append(note)
+            if why:
+                reasons.append(why)
     if refused:
         report.add(
             "sample-rate",
@@ -311,15 +329,22 @@ def _check_samplerate(
             hint="no rig value satisfies two cards with different defaults, so pick a rate they "
             f"both open at: `aplay -D hw:<card>,0 -f S16_LE -r {wanted:.0f} -c 2 -d 1 /dev/zero` "
             "names the one that refuses (a refusal while something else owns the PCM is a busy "
-            "device, not a rate limit)",
+            "device, not a rate limit). " + _device_rate_note(wanted),
         )
     elif unchecked:
+        # Could not ask, and a leftover default is not a fault: report it, say why it is unknown,
+        # and never fail a state no rig value could ever satisfy.
         report.add(
             "sample-rate",
-            False,
-            "; ".join(unchecked) + f", but the rig asks for {wanted:.0f} Hz",
-            hint=f"force the device to {wanted:.0f} Hz (UMIK firmware ships at 44.1 kHz) or set "
-            f"samplerate = {int(_rate_in_hint(unchecked, wanted))} in the rig file",
+            True,
+            "; ".join(unchecked) + f", while the rig asks for {wanted:.0f} Hz",
+            skipped=True,
+            hint=("; ".join(reasons) or "nothing could be asked of this backend")
+            + f" - so the {wanted:.0f} Hz rate is unverified, not wrong. Two cards with different "
+            "defaults is a state no rig value satisfies, and a default is only what the last opener "
+            "left behind. Settle it by hand: `sudo fuser -v /dev/snd/*` first (a busy PCM refuses "
+            f"every rate), then `aplay -D hw:<card>,0 -f S16_LE -r {wanted:.0f} -c 2 -d 1 "
+            "/dev/zero` (deployment.md 6.1). " + _device_rate_note(wanted),
         )
     elif harmless:
         report.add(
@@ -328,10 +353,15 @@ def _check_samplerate(
             "; ".join(harmless) + f", and all of them open at {wanted:.0f} Hz",
             hint="a card's default rate is only what the last opener left behind; on the hardware "
             "device the stream sets the rate. Through a `plug:`/Pulse path it would be resampling "
-            "instead (deployment.md 6.1)",
+            "instead (deployment.md 6.1). " + _device_rate_note(wanted),
         )
     else:
-        report.add("sample-rate", True, f"capture and playback default to {wanted:.0f} Hz")
+        report.add(
+            "sample-rate",
+            True,
+            f"capture and playback default to {wanted:.0f} Hz",
+            hint=_device_rate_note(wanted),
+        )
     plugins = [
         f"{label} {device.name} ({device.host_api})"
         for label, device in (("capture", in_dev), ("playback", out_dev))

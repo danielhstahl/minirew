@@ -148,12 +148,18 @@ tag.
   measurement - can each card be *opened* at the rig's rate, via PortAudio's `check_input`/
   `check_output` - reports a harmless leftover default as `ok` with a note, and fails only a card
   that refuses (`will not open at 48000 Hz`, with the `aplay -D hw:… -r 48000` command that proves
-  which one). A refusal is not assumed to be about the rate: if a card refuses its *own* default too,
-  the honest answer is "could not tell" (something else owns the PCM), never a bogus incompatibility.
-  Where nothing can be asked - the simulated backend, a stub - the old comparison still speaks, since
-  on a `plug:`/Pulse path a disagreeing default really is silently resampling.
-  `docs/deployment.md` §6.1 is rewritten around that distinction, and §13 gained the row for the
-  symptom.
+  which one). A refusal is not assumed to be about the rate: `SoundDeviceBackend.rate_support` returns
+  a `RateCheck` whose `ok` is `None` - and whose `reason` says so - when a card refuses its *own*
+  default as well, because that is a PCM someone else owns, never a rate it cannot do. Where nothing
+  can be asked the row now reports a **skip** ("`44100 Hz`, while the rig asks for `48000 Hz`" /
+  *unverified, not wrong*, with `sudo fuser -v /dev/snd/*` as the next command) instead of the old
+  comparison, which was the version that kept failing whatever the rig said: the honest reading of an
+  unverifiable default is ignorance, not a fault. The row also now says what a non-48k rig really
+  costs, since the rate is not in the UMIK's calibration file at all - it is a decibel scale - but
+  the peq fit is designed at the box's own 48 kHz while verification re-reads those filters at the
+  rig's rate, so a 44.1 kHz rig compares a 48 kHz design against a 44.1 kHz reading (8.8 % in
+  frequency) and §14 item 18 records the gap. `docs/deployment.md` §6.1 is rewritten around the
+  distinction, and §13 gained the row for the symptom.
 
 * **`minirew.toml` described the box, and nothing on the command line read it as the rig.** The
   server bridged `config.to_rig()` for its default rig, so `serve` measured the machine the config

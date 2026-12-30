@@ -65,6 +65,30 @@ _UMIK_RE = re.compile(r"umik[\s-]?(\d)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
+class RateCheck:
+    """Answer to "can this card be opened at the rig's sample rate?".
+
+    ``ok`` is True, False, or ``None`` when there is no honest answer; ``reason`` says why, so nobody
+    is ever told their hardware is incompatible when it is merely busy.
+    """
+
+    ok: bool | None
+    reason: str = ""
+
+    @classmethod
+    def yes(cls) -> RateCheck:
+        return cls(True)
+
+    @classmethod
+    def no(cls) -> RateCheck:
+        return cls(False)
+
+    @classmethod
+    def unknown(cls, reason: str) -> RateCheck:
+        return cls(None, reason)
+
+
+@dataclass(frozen=True)
 class DeviceInfo:
     """A capture/playback device as minirew sees it."""
 
@@ -734,20 +758,20 @@ class SoundDeviceBackend:
         kind: str = "output",
         device: Any = None,
         channels: int = 1,
-    ) -> bool | None:
-        """Can this device actually be *opened* at ``samplerate``? ``None`` means could not tell.
+    ) -> RateCheck:
+        """Can this device actually be *opened* at ``samplerate``?
 
         A device's advertised default rate is not a constraint: ALSA's ``hw:`` device takes the
         rate from the stream that opens it, so a card left sitting at 44.1 kHz is not the slightest
         bit incompatible with a 48 kHz measurement. What matters is whether PortAudio will accept
-        the rate, which is exactly what ``check_input``/``check_output`` ask. When even the device's
-        own default is refused the refusal is not about the rate (usually: someone else owns the
-        PCM), so the honest answer is ``None`` rather than a rate diagnosis.
+        the rate, which is exactly what ``check_input``/``check_output`` ask - and when even the
+        device's own default is refused, the refusal is about ownership, not rates (someone else has
+        the PCM open), so the answer is "unknown" with that said out loud.
         """
         sd = self._sd
         check = getattr(sd, f"check_{kind}", None)
         if check is None:
-            return None
+            return RateCheck.unknown("this sounddevice build has no check_input/check_output")
 
         def opens(rate: float) -> bool | None:
             try:
@@ -755,16 +779,26 @@ class SoundDeviceBackend:
             except Exception:  # noqa: BLE001 - a bad device or a missing PortAudio check
                 return None
 
+        name = getattr(device, "name", "the device")
         wanted = opens(samplerate)
         if wanted:
-            return True
+            return RateCheck.yes()
         default = getattr(device, "default_samplerate", None)
         if default is None or abs(float(default) - float(samplerate)) <= 1.0:
             # Nothing to compare the refusal against, so take it at face value.
-            return wanted
-        # A PCM someone else owns is refused at *every* rate, so a "no" at the rig's rate is only a
-        # rate verdict if the card still says yes to its own default.
-        return False if opens(default) is True else None
+            return (
+                RateCheck.no()
+                if wanted is False
+                else RateCheck.unknown(
+                    f"{name} refused {samplerate:.0f} Hz without a second rate to compare it against"
+                )
+            )
+        if opens(default) is True:
+            return RateCheck.no()
+        return RateCheck.unknown(
+            f"{name} refused {samplerate:.0f} Hz and its own {float(default):.0f} Hz too, which is "
+            "a PCM someone else owns rather than a rate it cannot do"
+        )
 
     def play_capture(
         self,

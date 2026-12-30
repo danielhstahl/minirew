@@ -482,6 +482,14 @@ why two cards with different defaults (a UMIK-1 at 48 kHz next to a box the cons
 minirew therefore does not treat that as a fault. It asks the harder question - can each card be
 *opened* at the rig rate (`check_input`/`check_output`), which is what ALSA is about to do.
 
+Does that mean the sample rate enters the *calibration*? No - and it is worth being exact, because
+the wrong intuition sends people hunting for a resampler. A UMIK calibration file is
+`Sens Factor`/`AGain`, a decibel scale with no rate in it, so measuring at 44.1 kHz does not move
+the SPL calibration by a hundredth of a dB. What a rate does move is (a) the top of the band, 22.05
+kHz instead of 24 kHz, and (b) anything *addressed* in the box's own samples: its peq coefficients
+and delay slots are declared at the Flex's 48 kHz DSP rate, which is why `samplerate = 48000` is
+the value to fight for rather than to concede.
+
 What is genuinely fatal:
 
 * a card that refuses the rig's rate. `minirew audio probe` names it (`… will not open at 48000 Hz`)

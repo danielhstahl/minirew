@@ -226,8 +226,10 @@ Three numbers to keep from that run:
    card's own default rate - the UMIK-1 happily sits at whatever the last program left it at, and a
    minidsp box at whatever the console used - is not a limit, and two cards with *different*
    defaults is a state no rig value can match. What matters is whether each card will **open** at the
-   rig rate, and `sample-rate` now asks exactly that: it only fails a card that refuses (`will not
-   open at 48000 Hz`), and says a disagreeing default is harmless on the hardware device. What it is
+   rig rate, and `sample-rate` now asks exactly that: it fails only a card that refuses (`will not
+   open at 48000 Hz`), reports a harmless leftover default as `ok`, and reports a **skip** when it
+   cannot ask (a busy PCM, or a PortAudio with no rate check) because an unverified rate is not a
+   wrong one. What it is
    really guarding against is a `plug`/Pulse path that resamples without telling you, because a 44.1
    kHz capture read as 48 kHz stretches the whole frequency axis (a 1 kHz null lands at 918 Hz) and
    every delay by 8.8 %. The cure is the hardware device, never a resampler
@@ -1167,7 +1169,7 @@ Three things to know about the remote path:
 | `cannot open device` / device busy | a desktop session has the card: mask PipeWire/WirePlumber for that user, or don't run a desktop ([docs/deployment.md §6.2](deployment.md#62-pipewirepulse-vs-the-alsa-hardware-device-and-the-two-naming-layers)) |
 | `not in group audio` / permission denied on `/dev/snd` | `sudo usermod -aG audio $USER`, then log out and back in; the udev rules are [docs/deployment.md §3.4](deployment.md#34-udev-names-and-autosuspend) |
 | every measurement is 8.8 % off in frequency, or the delays look wild | the capture really is running at 44.1 kHz while the rig says 48k, which only happens on a `plug`/Pulse device that resamples instead of refusing: use the hardware device (`resampling-plugin` in `minirew audio probe`) |
-| the `sample-rate` row fails - and fails again whichever rate you put in the rig | two cards with different *defaults* (UMIK at 48k, the box left at 44.1k by the console) is normal, and no rig value matches both. The rate that matters is the one both cards *open* at: `minirew audio probe` names the one that refuses (`will not open at 48000 Hz`), and [docs/deployment.md §6.1](deployment.md#61-sample-rate-what-a-cards-default-rate-does-and-does-not-mean) shows how to confirm it with `aplay` (a refusal can also mean busy, so check `fuser` first) |
+| the `sample-rate` row fails - and fails again whichever rate you put in the rig | two cards with different *defaults* (UMIK at 48k, the box left at 44.1k by the console) is normal, and no rig value matches both. The rate that matters is the one both cards *open* at: `minirew audio probe` names the one that refuses (`will not open at 48000 Hz`) or says `unverified` when the PCM is busy, and [docs/deployment.md §6.1](deployment.md#61-sample-rate-what-a-cards-default-rate-does-and-does-not-mean) shows how to confirm it with `aplay` (a refusal can also mean busy, so check `fuser` first) |
 | `off-level` everywhere | play level vs amp gain (§5, and **§5.1** for which knob to turn: if the whole trim column is one sign, the amp is doing the wrong amount of the work). `--level -26` for a quieter sweep, `--target` for a different reference level |
 | every SPL number is a constant out, and the trims are all one sign | `mic_model` names the wrong microphone (a UMIK-1 described as `umik2` is 12 dB out with an `AGain = 18dB` calibration file, 6 dB out without one) or `input_device` names a mic that is not attached. `minirew audio probe` fails `mic-model` and says by how much (§4); §4's handheld-meter check is the only thing that catches it if the *file* is for a different microphone |
 | `clipping` on the subs | turn the amp down, or `-6` on the play level; clip-retry tries once and then tells you |
@@ -1325,3 +1327,13 @@ fixed or documented in the same change:
     you to "pass `--template` to check a preset actually routes them" while `--template` was in
     fact passed. §8.1 quotes both the note and the library's answer, and the fix is to thread the
     already-loaded template through `plan_from_session` into the check.
+18. **A rig that measures at anything other than 48 kHz fits at one rate and verifies at another.**
+    Nothing in a UMIK calibration file depends on the rate - it is `Sens Factor`/`AGain`, a decibel
+    scale - so measuring at 44.1 kHz is not a calibration error. But the peq fit designs its biquads
+    at `PeqLimits.sample_rate_hz` (48 kHz, the box's own DSP rate, because that is what the XML means
+    by a coefficient) while `verify`'s `sample_rate_hz` comes from `rig.samplerate`
+    ([`src/minirew/verify.py`](../src/minirew/verify.py)), so a 44.1 kHz rig checks a 48 kHz design
+    as if it were 44.1 kHz: an 8.8 % frequency skew between the plan and its own verification. The
+    practical rule for this box is `samplerate = 48000` (§3), and `minirew audio probe` says all of
+    this in its `sample-rate` hint when the rig is not at 48 kHz; the real fix is to thread the
+    device rate, not the capture rate, through verification.

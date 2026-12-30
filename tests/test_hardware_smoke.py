@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from minirew.audio_io import Capture, DeviceInfo
+from minirew.audio_io import Capture, DeviceInfo, RateCheck
 from minirew.fake import fake_backend_for, rooms_for
 from minirew.hardware_smoke import (
     AUDIO_GROUPS,
@@ -342,7 +342,13 @@ class TestVerdicts:
 
 
 class TestUsbGotchas:
-    def test_device_stuck_at_44_1khz_is_called_out(self) -> None:
+    def test_an_unverifiable_default_is_a_note_not_a_fault(self) -> None:
+        """Nothing could be asked of the backend, so say the rate is unverified - never "wrong".
+
+        A hard failure here is a trap: with a UMIK at 48k and a box at 44.1k, 48000 fails the box,
+        44100 fails the mic and every other number fails both, so the rig could never pass and the
+        user stops believing the probe.
+        """
         rig = mini_rig()
         inner = fake_backend_for(rig)
         devices = [
@@ -352,8 +358,28 @@ class TestUsbGotchas:
         backend = StubBackend(devices, inner=inner)
         report = run_smoke(backend=backend, rig=rig, check_outputs=False)
         entry = next(c for c in report.checks if c.name == "sample-rate")
-        assert not entry.ok and "44100" in entry.detail and "44100" in entry.hint
-        assert not report.ok
+        assert entry.ok and entry.skipped and "44100" in entry.detail
+        assert "unverified" in entry.hint and "fuser" in entry.hint
+        assert report.ok, report.table()
+
+    def test_a_busy_pcm_is_reported_as_busy_rather_than_incompatible(self) -> None:
+        """PipeWire holding the card is refused at every rate: name the owner, not a fake limit."""
+        rig = mini_rig()
+        inner = fake_backend_for(rig)
+        devices = [
+            device("UMIK-2 (fake)", 1, inputs=1, outputs=0),
+            device("Flex HT (fake)", 0, outputs=8, rate=44_100.0),
+        ]
+        busy = RateCheck.unknown(
+            "Flex HT (fake) refused 48000 Hz and its own 44100 Hz too, which is a PCM someone "
+            "else owns rather than a rate it cannot do"
+        )
+        backend = StubBackend(devices, inner=inner, rate_support={"Flex HT (fake)": busy})
+        report = run_smoke(backend=backend, rig=rig, check_outputs=False)
+        entry = next(c for c in report.checks if c.name == "sample-rate")
+        assert entry.ok and entry.skipped
+        assert "someone else owns" in entry.hint and "44100" in entry.detail
+        assert report.ok, report.table()
 
     def test_two_cards_with_different_defaults_is_not_a_mismatch(self) -> None:
         """UMIK-1 at 48k beside a box left at 44.1k: no rig value satisfies both *defaults*.
@@ -387,6 +413,24 @@ class TestUsbGotchas:
         entry = next(c for c in report.checks if c.name == "sample-rate")
         assert not entry.ok and "will not open at 48000 Hz" in entry.detail
         assert "aplay" in entry.hint and not report.ok
+
+    def test_measuring_at_44_1k_is_flagged_as_the_box_rate_not_yours(self) -> None:
+        """The rate never touches the SPL calibration, but it does touch the fit and its check.
+
+        A UMIK file is a decibel scale; the skew lives in the fact that the peq fit is designed at
+        the box's 48 kHz and read back at the rig's 44.1 kHz.
+        """
+        rig = mini_rig(samplerate=44_100)
+        inner = fake_backend_for(rig)
+        devices = [
+            device("UMIK-2 (fake)", 1, inputs=1, outputs=0, rate=44_100.0),
+            device("Flex HT (fake)", 0, outputs=8, rate=44_100.0),
+        ]
+        backend = StubBackend(devices, inner=inner)
+        report = run_smoke(backend=backend, rig=rig, check_outputs=False)
+        entry = next(c for c in report.checks if c.name == "sample-rate")
+        assert entry.ok, report.table()
+        assert "48000" in entry.hint and "8.8" in entry.hint
 
     def test_matching_rates_pass(self) -> None:
         rig = mini_rig()
@@ -495,23 +539,25 @@ class TestRateSupport:
     def test_a_card_that_opens_at_the_rig_rate_is_fine_whatever_it_defaults_to(self) -> None:
         backend = self._backend({48_000: True})
         box = device("Flex HT", 0, outputs=8, rate=44_100.0)
-        assert backend.rate_support(48_000, kind="output", device=box) is True
+        assert backend.rate_support(48_000, kind="output", device=box).ok is True
 
     def test_a_card_that_still_takes_its_own_default_is_refusing_the_rate(self) -> None:
         backend = self._backend({48_000: False, 44_100: True})
         box = device("Flex HT", 0, outputs=8, rate=44_100.0)
-        assert backend.rate_support(48_000, kind="output", device=box) is False
+        assert backend.rate_support(48_000, kind="output", device=box).ok is False
 
     def test_a_card_that_refuses_everything_is_busy_not_incompatible(self) -> None:
         """PipeWire holding the PCM looks identical to an unsupported rate; do not blame the rate."""
         backend = self._backend({48_000: False, 44_100: False})
         box = device("Flex HT", 0, outputs=8, rate=44_100.0)
-        assert backend.rate_support(48_000, kind="output", device=box) is None
+        answer = backend.rate_support(48_000, kind="output", device=box)
+        assert answer.ok is None and "someone else owns" in answer.reason
 
     def test_a_portaudio_that_cannot_answer_is_not_a_verdict(self) -> None:
         backend = self._backend({48_000: "Invalid sample rate", 44_100: "Invalid sample rate"})
         box = device("Flex HT", 0, outputs=8, rate=44_100.0)
-        assert backend.rate_support(48_000, kind="output", device=box) is None
+        answer = backend.rate_support(48_000, kind="output", device=box)
+        assert answer.ok is None and "second rate" not in answer.reason
 
     def test_a_portaudio_without_the_checks_is_not_a_verdict_either(self) -> None:
         from minirew.audio_io import SoundDeviceBackend
@@ -521,4 +567,4 @@ class TestRateSupport:
 
         backend = SoundDeviceBackend.__new__(SoundDeviceBackend)
         backend._sd = OldSD()
-        assert backend.rate_support(48_000, device=device("Flex HT", 0, outputs=8)) is None
+        assert backend.rate_support(48_000, device=device("Flex HT", 0, outputs=8)).ok is None
