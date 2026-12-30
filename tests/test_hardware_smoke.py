@@ -59,6 +59,7 @@ class StubBackend:
         fail_play: str | None = None,
         noise_dbfs: float = -92.0,
         record_levels: list[float] | None = None,
+        rate_support: dict[str, bool] | None = None,
         inner=None,
     ) -> None:
         self._devices = devices
@@ -67,6 +68,7 @@ class StubBackend:
         self.fail_play = fail_play
         self.noise_dbfs = noise_dbfs
         self.record_levels = record_levels
+        self.rate_support_map = rate_support
         self.inner = inner
         self.play_calls = 0
 
@@ -98,6 +100,12 @@ class StubBackend:
 
     def close(self) -> None:
         pass
+
+    def rate_support(self, samplerate, *, kind="input", device=None, channels=1):
+        """Would this device open at ``samplerate``? ``None`` when the stub has no opinion."""
+        if self.rate_support_map is None:
+            return None
+        return self.rate_support_map.get(getattr(device, "name", ""))
 
 
 def mini_rig(**overrides) -> Rig:
@@ -347,6 +355,39 @@ class TestUsbGotchas:
         assert not entry.ok and "44100" in entry.detail and "44100" in entry.hint
         assert not report.ok
 
+    def test_two_cards_with_different_defaults_is_not_a_mismatch(self) -> None:
+        """UMIK-1 at 48k beside a box left at 44.1k: no rig value satisfies both *defaults*.
+
+        ALSA sets the rate when the stream opens, so disagreeing defaults are a fault only if a
+        card refuses the rate the rig asks for - saying otherwise makes a healthy rig unpassable.
+        """
+        rig = mini_rig(input_device="UMIK1 (fake)", mic_model="umik1")
+        inner = fake_backend_for(rig)
+        devices = [
+            device("UMIK1 (fake)", 1, inputs=1, outputs=0, rate=48_000.0),
+            device("Flex HT (fake)", 0, outputs=8, rate=44_100.0),
+        ]
+        backend = StubBackend(devices, inner=inner, rate_support={"Flex HT (fake)": True})
+        report = run_smoke(backend=backend, rig=rig, check_outputs=False)
+        entry = next(c for c in report.checks if c.name == "sample-rate")
+        assert entry.ok, report.table()
+        assert "44100" in entry.detail and "open at 48000" in entry.detail
+        assert "plug" in entry.hint
+        assert report.ok, report.table()
+
+    def test_a_card_that_refuses_the_rig_rate_is_the_real_fault(self) -> None:
+        rig = mini_rig(input_device="UMIK1 (fake)", mic_model="umik1")
+        inner = fake_backend_for(rig)
+        devices = [
+            device("UMIK1 (fake)", 1, inputs=1, outputs=0, rate=48_000.0),
+            device("Flex HT (fake)", 0, outputs=8, rate=44_100.0),
+        ]
+        backend = StubBackend(devices, inner=inner, rate_support={"Flex HT (fake)": False})
+        report = run_smoke(backend=backend, rig=rig, check_outputs=False)
+        entry = next(c for c in report.checks if c.name == "sample-rate")
+        assert not entry.ok and "will not open at 48000 Hz" in entry.detail
+        assert "aplay" in entry.hint and not report.ok
+
     def test_matching_rates_pass(self) -> None:
         rig = mini_rig()
         report = run_smoke(backend=stub_with_real_room(rig), rig=rig, check_outputs=False)
@@ -421,3 +462,63 @@ class TestReportPlumbing:
         report.add("a", True, "", skipped=True)
         report.add("b", False, "boom")
         assert not report.ok and "1 failed" in report.summary()
+
+
+class TestRateSupport:
+    """The PortAudio question behind `sample-rate`, tested without PortAudio.
+
+    `rate_support` decides whether a card is called incompatible, so each of its three answers has
+    to be earned: yes, no-because-the-rate, and no-because-something-else-owns-the-PCM.
+    """
+
+    @staticmethod
+    def _backend(answers: dict[float, object]):
+        from minirew.audio_io import SoundDeviceBackend
+
+        class FakeSD:
+            def _check(self, rate: float) -> bool:
+                answer = answers[float(rate)]
+                if isinstance(answer, str):
+                    raise ValueError(answer)
+                return bool(answer)
+
+            def check_input(self, *, samplerate, device, channels):
+                return self._check(samplerate)
+
+            def check_output(self, *, samplerate, device, channels):
+                return self._check(samplerate)
+
+        backend = SoundDeviceBackend.__new__(SoundDeviceBackend)  # built without PortAudio
+        backend._sd = FakeSD()
+        return backend
+
+    def test_a_card_that_opens_at_the_rig_rate_is_fine_whatever_it_defaults_to(self) -> None:
+        backend = self._backend({48_000: True})
+        box = device("Flex HT", 0, outputs=8, rate=44_100.0)
+        assert backend.rate_support(48_000, kind="output", device=box) is True
+
+    def test_a_card_that_still_takes_its_own_default_is_refusing_the_rate(self) -> None:
+        backend = self._backend({48_000: False, 44_100: True})
+        box = device("Flex HT", 0, outputs=8, rate=44_100.0)
+        assert backend.rate_support(48_000, kind="output", device=box) is False
+
+    def test_a_card_that_refuses_everything_is_busy_not_incompatible(self) -> None:
+        """PipeWire holding the PCM looks identical to an unsupported rate; do not blame the rate."""
+        backend = self._backend({48_000: False, 44_100: False})
+        box = device("Flex HT", 0, outputs=8, rate=44_100.0)
+        assert backend.rate_support(48_000, kind="output", device=box) is None
+
+    def test_a_portaudio_that_cannot_answer_is_not_a_verdict(self) -> None:
+        backend = self._backend({48_000: "Invalid sample rate", 44_100: "Invalid sample rate"})
+        box = device("Flex HT", 0, outputs=8, rate=44_100.0)
+        assert backend.rate_support(48_000, kind="output", device=box) is None
+
+    def test_a_portaudio_without_the_checks_is_not_a_verdict_either(self) -> None:
+        from minirew.audio_io import SoundDeviceBackend
+
+        class OldSD:
+            pass
+
+        backend = SoundDeviceBackend.__new__(SoundDeviceBackend)
+        backend._sd = OldSD()
+        assert backend.rate_support(48_000, device=device("Flex HT", 0, outputs=8)) is None

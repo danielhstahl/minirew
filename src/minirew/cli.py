@@ -154,15 +154,38 @@ DEFAULT_IGNORE_TEXT = ", ".join(DEFAULT_IGNORE)
 STUB_COMMANDS: dict[str, str] = {}
 
 
-def _load_rig(path: str | None) -> Rig:
-    """Load a rig file, or fall back to the built-in reference 5.2 rig.
+def rig_from_config(args: argparse.Namespace) -> Rig | None:
+    """The rig the operator's config file describes, or ``None`` if there is no config file.
 
-    A ``--rig`` file is the measurement-only description of the room; ``--config``
-    files additionally carry the target curve and the optimiser limits.
+    This is what makes one file the truth instead of two: ``[audio]``/``[mic]``/``[layout]`` in
+    ``minirew.toml`` already describe the box and the speakers, and the server has always resolved
+    its rig that way (``server/app.py``). So when a command is not given ``--rig``, it measures the
+    room the config names rather than the built-in 5.2 rig - which is what a ``minirew config``
+    that says ``UMIK1`` and an ``audio list`` that says ``UMIK-2`` used to look like. A rig file
+    still wins the moment it is named, and with no files at all the reference rig keeps a bare
+    checkout measurable.
     """
-    if not path:
-        return reference_rig()
-    return Rig.load(path)
+    config = getattr(args, "resolved_config", None)
+    if config is None:
+        config = load_config(getattr(args, "config", None))
+    if config is None or getattr(config, "source_path", None) is None:
+        return None
+    return config.to_rig()
+
+
+def _load_rig(path: str | None, args: argparse.Namespace | None = None) -> Rig:
+    """Load a rig file, else the rig the config describes, else the built-in reference 5.2 rig.
+
+    A ``--rig`` file is the measurement-only description of the room; the config file adds the
+    target curve and the optimiser limits on top of the same device and layout information.
+    """
+    if path:
+        return Rig.load(path)
+    if args is not None:
+        bridged = rig_from_config(args)
+        if bridged is not None:
+            return bridged
+    return reference_rig()
 
 
 def profile_directory(root: str | Path) -> Path:
@@ -197,7 +220,7 @@ def rig_from_args(args: argparse.Namespace) -> Rig:
     profile = getattr(args, "profile", None)
     if profile:
         return _profile_rig(profile, getattr(args, "root", "runs"))
-    return _load_rig(getattr(args, "rig", None))
+    return _load_rig(getattr(args, "rig", None), args)
 
 
 def backend_of(args: argparse.Namespace) -> str:
@@ -588,7 +611,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
 
 
 def cmd_identify(args: argparse.Namespace) -> int:
-    rig = _load_rig(args.rig)
+    rig = _load_rig(args.rig, args)
     assistant = IdentificationAssistant(
         rig,
         backend_of(args),
@@ -656,10 +679,21 @@ def cmd_smoke(args: argparse.Namespace) -> int:
 
 
 def cmd_rig(args: argparse.Namespace) -> int:
-    rig = _load_rig(args.rig)
+    from_config = args.rig is None
+    rig = _load_rig(args.rig, args)
     if args.out:
         rig.save(args.out)
-        print(f"wrote {args.out}")
+        if from_config:
+            config = getattr(args, "resolved_config", None)
+            source = getattr(config, "source_path", None)
+            print(f"wrote {args.out} (seeded from {source or 'the built-in reference rig'})")
+            if source is not None:
+                print(
+                    "edit this file from here: a named rig file is what a local measure reads for"
+                    " the devices, the mic and the layout"
+                )
+        else:
+            print(f"wrote {args.out}")
         return 0
     rows = [
         [
@@ -3789,6 +3823,9 @@ def main(argv: list[str] | None = None) -> int:
     # resolved its backend this way (server/settings.py), which is why only the CLI looked broken.
     if getattr(args, "backend", None) is None:
         args.backend = (config.audio.backend if config is not None else None) or "fake"
+    # Commands that resolve a rig without being given one read the same config object, so the
+    # device names in minirew.toml decide the rig instead of the built-in reference (§2).
+    args.resolved_config = config
     # Precedence: --log-level beats -v, which beats the environment (CI sets
     # PIPELINE_LOG_LEVEL), which beats the config file, which beats the library
     # default (WARNING - a quiet run is a clean run).

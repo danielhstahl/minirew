@@ -213,7 +213,7 @@ backend = "alsa"           # "fake" is the CI default: a service on fake happily
 input_device = "UMIK-2"    # a fragment of the PortAudio name, or the device index (a UMIK-1 is
                            # usually "UMIK1"; `minirew audio list` prints the exact string)
 output_device = "Flex HT"
-samplerate = 48000         # see §6.1: a UMIK that stays at 44.1k makes every delay 8% wrong
+samplerate = 48000         # §6.1: the rate both cards are *opened* at; a card's own default is irrelevant
 blocksize = 256            # 5.33 ms per callback at 48k; see §6.3
 input_latency_correction_s = 0.0   # `minirew smoke` prints the number to put here
 
@@ -472,28 +472,39 @@ Everything in this section is what `minirew smoke` (a.k.a. `minirew audio probe`
 `src/minirew/hardware_smoke.py`) checks for, because prose rots and a check does not. Run it on
 the box after every kernel or firmware update, and put its round-trip number in the config file.
 
-### 6.1 Sample rate: the UMIK sits at 44.1 kHz and ALSA will not tell you
+### 6.1 Sample rate: what a card's "default" rate does and does not mean
 
-The UMIK's default rate is not the rig's 48 kHz, and the failure is silent in two different
-ways. A UMIK-1 is the easier one to get wrong: besides 44.1 and 48 it exposes 88.2, 96 and 192 kHz,
-so whatever the last program asked for is what ALSA hands you.
+The rig's `samplerate` is asked of **both** devices when the stream opens (`sd.Stream(device=(in,
+out), samplerate=…)`), so whatever a card's advertised default is, the measurement runs at the rig
+rate - *if* the card will open at it. A default is only what the last program left behind, which is
+why two cards with different defaults (a UMIK-1 at 48 kHz next to a box the console left at
+44.1 kHz) is a perfectly healthy state: **no value of `samplerate` matches both defaults**, and
+minirew therefore does not treat that as a fault. It asks the harder question - can each card be
+*opened* at the rig rate (`check_input`/`check_output`), which is what ALSA is about to do.
 
-* capture at 44.1 kHz read as 48 kHz shifts every measured delay by 48/44.1 ≈ **8.8 %** and
-  stretches the whole frequency axis - a 1 kHz null lands at 918 Hz. The smoke check
-  `sample-rate` compares each device's `default_samplerate` with `audio.samplerate` and names
-  both, rather than letting you discover it in a PEQ fit.
+What is genuinely fatal:
+
+* a card that refuses the rig's rate. `minirew audio probe` names it (`… will not open at 48000 Hz`)
+  and tells you to pick a rate both open at. Find the refusals yourself with
+  `aplay -D hw:<card>,0 -f S16_LE -r 48000 -c 2 -d 1 /dev/zero` - and note that a refusal can also
+  mean *busy* (§6.2), so make sure nothing owns the PCM before believing it. A UMIK-1 opens at
+  anything from 44.1 to 192 kHz, so the limit is nearly always the minidsp box: use 48 kHz unless
+  it refuses, in which case say `samplerate = 44100` in the rig and mean it.
+* a capture that really does run at a different rate than the code assumes: reading 44.1 kHz data
+  as 48 kHz shifts every measured delay by 48/44.1 ≈ **8.8 %** and stretches the whole frequency
+  axis - a 1 kHz null lands at 918 Hz. That is not a wrong default, it is a resampler doing it
+  behind your back.
 * the ALSA **plug** layer (`plughw:`, `dmix`, `pulse`, PipeWire) *resamples for you*, so the
-  measurement "works" while an unknown, drifting delay is being inserted in the middle of it.
-  The `resampling-plugin` check names such a device and says to use the hardware one instead (it
-  reports a skip with a hint rather than a failure, because a plugin is a choice, not a fault).
+  measurement "works" while an unknown, drifting delay is being inserted in the middle of it. Only
+  this path can turn a disagreeing default into the 8.8 % disaster above, because it is the one path
+  that never refuses. The `resampling-plugin` check names such a device and says to use the hardware
+  one instead (it reports a skip with a hint rather than a failure, because a plugin is a choice,
+  not a fault).
 
-The fix is to make the device do 48 kHz rather than to convert afterwards: use the hardware
-device, `samplerate = 48000` in the rig file, and let the smoke check be your referee. If your
-interface genuinely cannot do 48 kHz, set the rig to the rate the device actually runs at
-(the check's hint prints that number) and say so in the rig file - do not paper over it with a
-resampler. PortAudio has a `PA_ALSA_PLUGHW=1` switch that makes it open `plughw:` instead of
-`hw:`; minirew does not set it, and setting it makes the mismatch *invisible* rather than
-fixed, which is the opposite of what a measurement wants.
+So: use the hardware device, `samplerate = 48000` in the rig file, and let the smoke check be your
+referee. PortAudio has a `PA_ALSA_PLUGHW=1` switch that makes it open `plughw:` instead of `hw:`;
+minirew does not set it, and setting it makes a real refusal *invisible* rather than fixed, which is
+the opposite of what a measurement wants.
 
 ### 6.2 PipeWire/Pulse vs the ALSA hardware device, and the two naming layers
 

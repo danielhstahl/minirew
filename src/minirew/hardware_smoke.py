@@ -135,6 +135,24 @@ PLUGIN_HOST_APIS = ("pipewire", "pulse", "alsa plug-in", "plug-in")
 AUDIO_GROUPS = ("audio", "pipewire", "pulse", "pulse-access", "pulse-rt", "realtime")
 
 
+def _rate_support(backend: Any, wanted: float, *, label: str, device: Any) -> bool | None:
+    """Ask the backend whether ``device`` opens at ``wanted``; ``None`` when it cannot answer.
+
+    Duck-typed on purpose: the simulated and stub backends have no rates to check, and a probe that
+    fails must not turn into a false "incompatible hardware" verdict.
+    """
+    probe = getattr(backend, "rate_support", None)
+    if probe is None:
+        return None
+    kind = "input" if label == "capture" else "output"
+    channels = 1
+    try:
+        result = probe(wanted, kind=kind, device=device, channels=channels)
+    except Exception:  # noqa: BLE001 - never let a capability probe break the probe
+        return None
+    return None if result is None else bool(result)
+
+
 def _rate_in_hint(wrong: list[str], wanted: float) -> float:
     """The rate the rig file would have to fall back to, read out of a mismatch message."""
     for entry in wrong:
@@ -250,7 +268,11 @@ def _check_mic_model(report: SmokeReport, rig: Rig, device: Any, *, backend_name
 
 
 def _check_samplerate(
-    report: SmokeReport, rig: Rig, in_dev: DeviceInfo, out_dev: DeviceInfo
+    report: SmokeReport,
+    rig: Rig,
+    in_dev: DeviceInfo,
+    out_dev: DeviceInfo,
+    backend: Any = None,
 ) -> None:
     """USB mics quietly sit at 44.1 kHz and ALSA plug/PipeWire resample for you.
 
@@ -259,18 +281,54 @@ def _check_samplerate(
     instead of measuring nonsense.
     """
     wanted = float(rig.samplerate)
-    wrong = [
-        f"{label} {device.name} defaults to {device.default_samplerate:.0f} Hz"
+    odd = [
+        (label, device)
         for label, device in (("capture", in_dev), ("playback", out_dev))
         if device.default_samplerate and abs(float(device.default_samplerate) - wanted) > 1.0
     ]
-    if wrong:
+    # A card's *default* rate is a leftover, not a limit: ALSA's hardware device takes the rate from
+    # whoever opens it, so a DAC sitting at 44.1k is not one bit incompatible with a 48k
+    # measurement. The question that matters is whether the device will *open* at the rig's rate -
+    # and two cards with different defaults is a state no rig value can satisfy, so it must never be
+    # reported as one unless a card actually refuses.
+    refused: list[str] = []
+    harmless: list[str] = []
+    unchecked: list[str] = []
+    for label, device in odd:
+        note = f"{label} {device.name} defaults to {device.default_samplerate:.0f} Hz"
+        support = _rate_support(backend, wanted, label=label, device=device)
+        if support is False:
+            refused.append(f"{note} and will not open at {wanted:.0f} Hz")
+        elif support is True:
+            harmless.append(note)
+        else:
+            unchecked.append(note)
+    if refused:
         report.add(
             "sample-rate",
             False,
-            "; ".join(wrong) + f", but the rig asks for {wanted:.0f} Hz",
+            "; ".join(refused),
+            hint="no rig value satisfies two cards with different defaults, so pick a rate they "
+            f"both open at: `aplay -D hw:<card>,0 -f S16_LE -r {wanted:.0f} -c 2 -d 1 /dev/zero` "
+            "names the one that refuses (a refusal while something else owns the PCM is a busy "
+            "device, not a rate limit)",
+        )
+    elif unchecked:
+        report.add(
+            "sample-rate",
+            False,
+            "; ".join(unchecked) + f", but the rig asks for {wanted:.0f} Hz",
             hint=f"force the device to {wanted:.0f} Hz (UMIK firmware ships at 44.1 kHz) or set "
-            f"samplerate = {int(_rate_in_hint(wrong, wanted))} in the rig file",
+            f"samplerate = {int(_rate_in_hint(unchecked, wanted))} in the rig file",
+        )
+    elif harmless:
+        report.add(
+            "sample-rate",
+            True,
+            "; ".join(harmless) + f", and all of them open at {wanted:.0f} Hz",
+            hint="a card's default rate is only what the last opener left behind; on the hardware "
+            "device the stream sets the rate. Through a `plug:`/Pulse path it would be resampling "
+            "instead (deployment.md 6.1)",
         )
     else:
         report.add("sample-rate", True, f"capture and playback default to {wanted:.0f} Hz")
@@ -445,7 +503,7 @@ def run_smoke(
         return report
 
     # 3. sample rate and card permissions - the two things that break USB mics ----
-    _check_samplerate(report, rig, in_dev, out_dev)
+    _check_samplerate(report, rig, in_dev, out_dev, backend)
     _check_permissions(report, groups=groups, dev_snd=dev_snd)
 
     # 4. mic is live and quiet ----------------------------------------------

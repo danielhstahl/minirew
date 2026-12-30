@@ -727,6 +727,45 @@ class SoundDeviceBackend:
             )
         return out
 
+    def rate_support(
+        self,
+        samplerate: float,
+        *,
+        kind: str = "output",
+        device: Any = None,
+        channels: int = 1,
+    ) -> bool | None:
+        """Can this device actually be *opened* at ``samplerate``? ``None`` means could not tell.
+
+        A device's advertised default rate is not a constraint: ALSA's ``hw:`` device takes the
+        rate from the stream that opens it, so a card left sitting at 44.1 kHz is not the slightest
+        bit incompatible with a 48 kHz measurement. What matters is whether PortAudio will accept
+        the rate, which is exactly what ``check_input``/``check_output`` ask. When even the device's
+        own default is refused the refusal is not about the rate (usually: someone else owns the
+        PCM), so the honest answer is ``None`` rather than a rate diagnosis.
+        """
+        sd = self._sd
+        check = getattr(sd, f"check_{kind}", None)
+        if check is None:
+            return None
+
+        def opens(rate: float) -> bool | None:
+            try:
+                return bool(check(samplerate=float(rate), device=device, channels=int(channels)))
+            except Exception:  # noqa: BLE001 - a bad device or a missing PortAudio check
+                return None
+
+        wanted = opens(samplerate)
+        if wanted:
+            return True
+        default = getattr(device, "default_samplerate", None)
+        if default is None or abs(float(default) - float(samplerate)) <= 1.0:
+            # Nothing to compare the refusal against, so take it at face value.
+            return wanted
+        # A PCM someone else owns is refused at *every* rate, so a "no" at the rig's rate is only a
+        # rate verdict if the card still says yes to its own default.
+        return False if opens(default) is True else None
+
     def play_capture(
         self,
         playback: np.ndarray,

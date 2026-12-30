@@ -138,6 +138,36 @@ tag.
 
 ### Fixed
 
+* **`sample-rate` could not be satisfied: two cards with different default rates failed no matter
+  what the rig said.** The check compared each card's advertised `default_samplerate` with
+  `samplerate`, so a UMIK-1 reporting 48 kHz next to a Flex HT the console had left at 44.1 kHz was
+  a permanent failure - 48000 failed the box, 44100 failed the mic, and every other number failed
+  both. That was measuring the wrong thing: the rig's rate is asked of *both* devices when the stream
+  opens (`sd.Stream(samplerate=…)`), so a default is only what the last program left behind and
+  carries no information about what the card can do. The check now asks the question that decides the
+  measurement - can each card be *opened* at the rig's rate, via PortAudio's `check_input`/
+  `check_output` - reports a harmless leftover default as `ok` with a note, and fails only a card
+  that refuses (`will not open at 48000 Hz`, with the `aplay -D hw:… -r 48000` command that proves
+  which one). A refusal is not assumed to be about the rate: if a card refuses its *own* default too,
+  the honest answer is "could not tell" (something else owns the PCM), never a bogus incompatibility.
+  Where nothing can be asked - the simulated backend, a stub - the old comparison still speaks, since
+  on a `plug:`/Pulse path a disagreeing default really is silently resampling.
+  `docs/deployment.md` §6.1 is rewritten around that distinction, and §13 gained the row for the
+  symptom.
+
+* **`minirew.toml` described the box, and nothing on the command line read it as the rig.** The
+  server bridged `config.to_rig()` for its default rig, so `serve` measured the machine the config
+  named; `rig_from_args` ignored it entirely, so the same file - `[audio] input_device`,
+  `[mic] calibration_path`, `[layout]`, all truthfully printed by `minirew config` - changed nothing
+  about what `measure` did, which stayed on the built-in reference rig. `minirew rig --out` made it
+  worse by seeding that reference rig, so the honest-looking answer to "why do I have both?" was
+  "edit both, twice". Now a command given no `--rig`/`--profile` measures the rig the config
+  describes, `rig --out` seeds from it and says so (`wrote rigs/myroom.toml (seeded from
+  minirew.toml)`), and the order is `--profile` > `--rig` > config > built-in reference. Two things
+  are deliberately unchanged: a named rig file wins outright, and with no config file at all the
+  built-in 5.2 rig still makes a bare checkout measurable - including its three seats, where the
+  bridged config rig has one.
+
 * **A card the kernel had bound could be missing from `minirew audio list` with nothing to explain
   it.** `devices`/`audio list` print exactly what PortAudio enumerated, and PortAudio silently drops
   any ALSA device it cannot open - another process owns the PCM, or the user cannot open

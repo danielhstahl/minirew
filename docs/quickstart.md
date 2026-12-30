@@ -99,9 +99,21 @@ minirew config | head -20  # what the tool actually resolved (add --out to write
 `minirew.toml` in the working directory is picked up automatically (so is
 `$MINIREW_CONFIG`); `--backend` on the command line beats it for a one-off. Two sections
 matter here: `[audio]` (backend and device names) and `[optimizer]`/`[target]`, which decide
-what a plan is allowed to do (§8). **The rig file, not the config file, is what a local
-`measure` reads the microphone and the speaker layout from** - [§14](#14-how-this-page-was-tested-and-every-deviation-found-while-writing-it)
-explains why, and what the config's `[mic]`/`[layout]` sections do drive.
+what a plan is allowed to do (§8).
+
+**Two files, because they answer different questions - and you only edit one of them twice.**
+
+| file | whose question it answers | read by |
+| --- | --- | --- |
+| `minirew.toml` (`--config`) | *this machine*: which backend, which card, which mic, the room's one layout, plus the target curve and the limits a plan may cross | `minirew config`, `minirew serve`, the plan/verify commands in §8 - **and every command you do not give a rig file** |
+| `rigs/myroom.toml` (`--rig`, `--profile`) | *this room*: devices, mic and calibration, seats, and one row per output with its target and band | `measure`, `identify`, `audio probe`, `trims` - name it and it replaces the config's rig outright (only the backend still comes from the config, §2) |
+
+So the resolution order for a measurement is: `--profile`, then `--rig`, then the rig your config
+describes, then the built-in 5.2 reference. §3 writes the rig *from* the config rather than from
+the built-in rig, which is why the device names below are already yours; after that the rig file is
+the file you maintain per room, and the config keeps driving the plan and the server.
+[§14](#14-how-this-page-was-tested-and-every-deviation-found-while-writing-it) records the asymmetry
+this replaces, and the one thing that still differs between the two paths.
 
 ---
 
@@ -210,12 +222,16 @@ Three numbers to keep from that run:
 1. **`input_latency_correction_s = 0.010666`** - the fixed playback→capture delay. Write it
    into the rig file (§3). It is why the delays in §7 are absolute rather than "all of them
    plus 40 ms".
-2. **the sample rate**. The UMIK's default is not always 48 kHz, and a 44.1 kHz capture read
-   as 48 kHz stretches the whole frequency axis (a 1 kHz null lands at 918 Hz). A UMIK-1 makes
-   this easier to get wrong than a UMIK-2: it also exposes 88.2, 96 and 192 kHz, and whatever the
-   last program left it at is what ALSA hands you. `sample-rate` compares the two and names both;
-   the cure is making the device do 48 kHz, never a resampler
-   ([docs/deployment.md §6.1](deployment.md#61-sample-rate-the-umik-sits-at-441-khz-and-alsa-will-not-tell-you)).
+2. **the sample rate**. The rig's `samplerate` is asked of both cards when the stream opens, so a
+   card's own default rate - the UMIK-1 happily sits at whatever the last program left it at, and a
+   minidsp box at whatever the console used - is not a limit, and two cards with *different*
+   defaults is a state no rig value can match. What matters is whether each card will **open** at the
+   rig rate, and `sample-rate` now asks exactly that: it only fails a card that refuses (`will not
+   open at 48000 Hz`), and says a disagreeing default is harmless on the hardware device. What it is
+   really guarding against is a `plug`/Pulse path that resamples without telling you, because a 44.1
+   kHz capture read as 48 kHz stretches the whole frequency axis (a 1 kHz null lands at 918 Hz) and
+   every delay by 8.8 %. The cure is the hardware device, never a resampler
+   ([docs/deployment.md §6.1](deployment.md#61-sample-rate-what-a-cards-default-rate-does-and-does-not-mean)).
 3. **the noise floor and the per-output SNR**. A sub that never shows up in `sweep[SubFront]`
    is an amp that is off, not a measurement.
 
@@ -228,12 +244,18 @@ busy, something else owns it: `sudo fuser -v /dev/snd/*`, then mask PipeWire for
 
 ## 3. Write the rig file (the map of the room)
 
-Start from the built-in 5.2 rig instead of a blank file:
+Start from what you already told the tool, rather than from a blank file - with `minirew.toml` in
+the working directory, this writes the rig your *config* describes, so the `[audio]`/`[mic]`/
+`[layout]` answers from §2 are already filled in:
 
 ```console
 $ minirew rig --out rigs/myroom.toml
-wrote rigs/myroom.toml
+wrote rigs/myroom.toml (seeded from minirew.toml)
+edit this file from here: a named rig file is what a local measure reads for the devices, the mic and the layout
 ```
+
+With no config file in sight it says `seeded from the built-in reference rig` instead, which is a
+5.2 box named `ht52` and not yours.
 
 Then edit it. The keys that matter, and their REW equivalents:
 
@@ -255,12 +277,23 @@ xyz_m = [0.0, 0.0, 1.1]            # origin at the MLP: +x right, +y front wall,
 
 [[channels]]
 name = "L"
-output = 1                         # the Flex HT output number it is plugged into
+output = 1                         # 1-based playback slot: ALSA/speaker-test channel + 1, see below
 kind = "satellite"                 # satellite | sub - it decides the sweep band
 spl_target_db = 75.0               # what the SPL step aims at
 position_m = [-1.5, 2.6, 0.9]      # tape-measured, from the MLP
 # sweep = { level_dbfs = -30 }     # optional: edits this kind's sweep (§5.1's quieter probe)
 ```
+
+Two index spaces are in play in that file and `output` belongs to only one of them: it is the
+**playback slot in the stream minirew writes**, 1-based, and no channel map is consulted on the way -
+the sweep for `output = 3` goes to ALSA channel 2, period. So `speaker-test`'s channel number is
+always `output - 1`. What `speaker-test` *calls* that channel is a separate question and not a fact
+about your wiring: it names channel *k* out of ALSA's position map for the channel count you asked
+for, so `speaker-test -c 6` calls channel 4 "center" (ALSA's 5.1 map is `FL FR RL RR FC LFE`) where
+a WaveSpeak ordering would call channel 2 that. The Flex HT adds a third layer of its own: which output a USB
+slot actually drives is the box's mixer matrices, which minirew neither reads nor changes here. So
+translate between `speaker-test` and the rig file by the **number**, never by the name, and confirm
+by ear - which is what the last command below is for.
 
 Read it back - a bad file is one line on stderr naming the key, and that *is* the validator:
 
@@ -1133,7 +1166,8 @@ Three things to know about the remote path:
 | the card is in `/proc/asound/cards` (and maybe `aplay -l`) but not in `minirew audio list` | PortAudio drops ALSA devices it cannot open, quietly. `sudo fuser -v /dev/snd/*` for whoever owns it (PipeWire reserving the card is the usual), `ls -l /dev/snd` plus `id` for the group, then `minirew audio probe` - its `playback-device` row names the kernel card it could not reach. `audio list` prints the same thing as a `note:` |
 | `cannot open device` / device busy | a desktop session has the card: mask PipeWire/WirePlumber for that user, or don't run a desktop ([docs/deployment.md §6.2](deployment.md#62-pipewirepulse-vs-the-alsa-hardware-device-and-the-two-naming-layers)) |
 | `not in group audio` / permission denied on `/dev/snd` | `sudo usermod -aG audio $USER`, then log out and back in; the udev rules are [docs/deployment.md §3.4](deployment.md#34-udev-names-and-autosuspend) |
-| every measurement is 8.8 % off in frequency, or the delays look wild | the UMIK is at 44.1 kHz, or you are on a `plug`/Pulse device: use the hardware device (`sample-rate` and `resampling-plugin` in `minirew audio probe`) |
+| every measurement is 8.8 % off in frequency, or the delays look wild | the capture really is running at 44.1 kHz while the rig says 48k, which only happens on a `plug`/Pulse device that resamples instead of refusing: use the hardware device (`resampling-plugin` in `minirew audio probe`) |
+| the `sample-rate` row fails - and fails again whichever rate you put in the rig | two cards with different *defaults* (UMIK at 48k, the box left at 44.1k by the console) is normal, and no rig value matches both. The rate that matters is the one both cards *open* at: `minirew audio probe` names the one that refuses (`will not open at 48000 Hz`), and [docs/deployment.md §6.1](deployment.md#61-sample-rate-what-a-cards-default-rate-does-and-does-not-mean) shows how to confirm it with `aplay` (a refusal can also mean busy, so check `fuser` first) |
 | `off-level` everywhere | play level vs amp gain (§5, and **§5.1** for which knob to turn: if the whole trim column is one sign, the amp is doing the wrong amount of the work). `--level -26` for a quieter sweep, `--target` for a different reference level |
 | every SPL number is a constant out, and the trims are all one sign | `mic_model` names the wrong microphone (a UMIK-1 described as `umik2` is 12 dB out with an `AGain = 18dB` calibration file, 6 dB out without one) or `input_device` names a mic that is not attached. `minirew audio probe` fails `mic-model` and says by how much (§4); §4's handheld-meter check is the only thing that catches it if the *file* is for a different microphone |
 | `clipping` on the subs | turn the amp down, or `-6` on the play level; clip-retry tries once and then tells you |
@@ -1222,12 +1256,13 @@ fixed or documented in the same change:
 2. **`docs/acquisition.md` did not exist**, although `rigs/ht52.toml` and
    `src/minirew/signals.py` both cited it for the levels of record. Both now cite this page,
    under [What you need](#what-you-need), where those levels are stated.
-3. **`[mic] calibration_path` in the config is not what a local `measure` reads.** A local
-   command takes the microphone from the rig file (or the saved profile); the config's
-   `[mic]`/`[layout]` sections only become a rig for `minirew serve` when the server has no
-   profile. §4 says so and `configs/minirew.example.toml` now says so. The underlying
-   asymmetry (`rig_from_args` ignores the config while the server's default rig comes from it)
-   is a code fix for another ticket.
+3. **The config used to be a rig for the server and not for the CLI**, so `[mic] calibration_path`
+   drove `minirew serve` while a local `measure` answered with the built-in reference microphone and
+   no calibration at all - two tools, one box, different microphones. That asymmetry is now closed:
+   a command with no `--rig`/`--profile` measures the rig the config describes, `minirew rig --out`
+   seeds from it, and a named rig file still replaces the config's rig outright (§2). What still differs, and honestly
+   so: the bridged rig has one seat (`mlp`), where the built-in reference has three, so a bare
+   local run and a bare remote run agree only once you have a config or a profile - see item 4.
 4. **`minirew measure` with neither `--rig` nor `--profile` uses the built-in rig, which has
    three seats locally and one seat as the API's `default` profile** - so a remote run can
    measure one seat where the same words locally measured three. §12 tells you to save a

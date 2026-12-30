@@ -246,6 +246,42 @@ def test_the_page_says_which_backend_a_listing_came_from(page: str) -> None:
         assert needle in text, f"the page no longer says: {needle!r}"
 
 
+def test_the_page_translates_the_rig_output_number_to_an_alsa_slot(page: str) -> None:
+    """`output` is a stream slot, not a speaker name - and `speaker-test` numbers slots differently.
+
+    The rig file's `output` and `speaker-test`'s channel number differ by exactly one, while the
+    *names* speaker-test prints come from ALSA's map for whatever channel count was asked for (its
+    5.1 map puts "center" on channel 4). Someone who translates by name instead of number wires the
+    centre to the wrong slot and every level after it is wrong, so pin the arithmetic.
+    """
+    text = " ".join(page.split())
+    for needle in (
+        "`output - 1`",
+        "goes to ALSA channel 2",
+        "`FL FR RL RR FC LFE`",
+        "never by the name",
+    ):
+        assert needle in text, f"the page no longer says: {needle!r}"
+
+
+def test_the_page_says_which_file_a_command_actually_reads(page: str) -> None:
+    """Two files, one resolution order, and the page has to give both.
+
+    The rig file used to be the only thing a local command read, so everything §2 tells you to put
+    in `minirew.toml` - devices, mic, layout - was decoration for `measure`, while `minirew rig
+    --out` seeded the built-in reference rig and made you edit both files and trust neither. The
+    table and the order are the fix; pinning them stops the page drifting back.
+    """
+    text = " ".join(page.split())
+    for needle in (
+        "`--profile`, then `--rig`, then the rig your config",
+        "`minirew.toml` (`--config`)",
+        "seeded from minirew.toml",
+        "name it and it replaces the config's rig outright",
+    ):
+        assert needle in text, f"the page no longer says: {needle!r}"
+
+
 def test_the_mic_model_is_documented_as_the_spl_scale(page: str) -> None:
     """`mic_model` turns dBFS into dB SPL, so the page has to price a wrong one.
 

@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from minirew.errors import ConfigError, PlanningError
 from minirew.rig import ChannelSpec, Rig, reference_positions, reference_rig
+from minirew.signals import place_in_channels
 
 ROOT = Path(__file__).resolve().parents[1]
 RIG_FILE = ROOT / "rigs" / "ht52.toml"
@@ -253,3 +255,21 @@ def test_from_mapping_rejects_unknown_keys_so_typos_are_caught() -> None:
     data["sometime_in_the_future"] = True
     with pytest.raises(ConfigError):
         Rig.from_mapping(data)
+
+
+def test_a_rig_output_number_is_the_alsa_slot_plus_one() -> None:
+    """`output = N` means ALSA/`speaker-test` channel `N - 1`, with no channel map in between.
+
+    That is the entire translation between the rig file and `speaker-test`, and it is arithmetic on
+    the slot, never on the name: ALSA calls channel 4 "center" in a six-channel map while a
+    WaveSpeak map calls channel 2 that, so a rig written from the printed *names* is wrong by
+    however the map happens to be ordered. Pinning the slot keeps the two index spaces from silently
+    drifting apart.
+    """
+    rig = reference_rig()
+    sweep = np.ones(8)
+    for name, alsa_channel in (("L", 0), ("R", 1), ("C", 2), ("SubFront", 5)):
+        channel = rig.channel(name)
+        buffer = place_in_channels(sweep, rig.output_channel_count(), channel.output_index)
+        live = [i for i in range(buffer.shape[1]) if np.any(buffer[:, i])]
+        assert live == [alsa_channel], f"{name}: rig output {channel.output} drove ALSA {live}"
