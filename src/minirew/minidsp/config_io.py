@@ -57,6 +57,7 @@ from ..errors import (
     SettingsXmlError,
     UnknownFilterTypeError,
 )
+from ..util import utc_now
 
 __all__ = [
     "COMPRESSOR_FACTORY_DEFAULTS",
@@ -1550,7 +1551,7 @@ class DeviceConfig:
 
     def refresh_lastsaved(self, when: datetime | None = None) -> None:
         """Stamp ``<lastsaved>`` (epoch ms, UTC); ``timestamp`` stays the device's (doc §9)."""
-        moment = when or datetime.now(UTC)
+        moment = when or utc_now()
         self.lastsaved_ms = int(moment.timestamp() * 1000)
         text = str(self.lastsaved_ms)
         for part in self.document.parts:

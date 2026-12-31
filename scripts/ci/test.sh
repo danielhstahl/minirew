@@ -9,6 +9,7 @@
 #   scripts/ci/test.sh --no-cov        pytest without coverage (no floor, no coverage.xml)
 #   scripts/ci/test.sh --install       force `uv sync` even with a healthy .venv
 #   COV_FAIL_UNDER=90 scripts/ci/test.sh    raise the floor for one run
+#   MINIREW_TEST_NETWORK=allow scripts/ci/test.sh   let one run reach the internet
 #
 # Any step that fails fails the script with a non-zero exit.  The last thing printed is
 # always exactly one machine-readable coverage line, e.g.
@@ -25,6 +26,42 @@ cd "$ROOT"
 
 # The coverage floor.  To lower it, add a `coverage-floor-justify: <reason>` comment here.
 COV_FAIL_UNDER="${COV_FAIL_UNDER:-85}"
+
+# ---------------------------------------------------------------------------------
+# Hermeticity (mini-hv3.6): the job is reproducible from the committed tree alone.
+#
+# MINIREW_TEST_NETWORK=deny is the default, and it is the default *here* so a CI job cannot
+# forget to set it: tests/conftest.py refuses every outbound connect out of the pytest
+# process - loopback stays open, because the serve + --remote smokes talk to a server the test
+# itself started on 127.0.0.1.  Loosen exactly one run with
+#
+#   MINIREW_TEST_NETWORK=allow scripts/ci/test.sh
+#
+# and nothing else: a value that is not exactly `allow` keeps the guard on, so a typo is never
+# a hole.  A test that needs the internet says so with the `allow_network` fixture.
+#
+# TZ and the locale are pinned next to it, because they change results quietly: run ids,
+# manifest stamps and the report goldens are formatted times, and a locale decides how a
+# decimal point prints.  conftest.py pins them again inside the process; exporting them here is
+# what makes the CLI subprocesses this script runs (smoke, doctor, optimize) agree with pytest.
+export MINIREW_TEST_NETWORK="${MINIREW_TEST_NETWORK:-deny}"
+export TZ=UTC
+
+# The first UTF-8 locale the box actually has - `C.UTF-8` on a runner, whatever a mac calls it
+# locally, `C` rather than a lie if there is none.  Pinned outright rather than defaulted: an
+# operator's shell is exactly the thing being pinned away from.
+pin_locale() {
+  local candidate
+  for candidate in C.UTF-8 C.utf8 en_US.UTF-8; do
+    if locale -a 2>/dev/null | grep -qxF "$candidate"; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  printf '%s' C
+}
+export LC_ALL="$(pin_locale)"
+export LANG="$LC_ALL"
 
 COV=1
 LINT=1

@@ -3,6 +3,11 @@
 Kept deliberately small: everything here is used by at least two of the
 acquisition modules (sweep generation, capture, deconvolution, transfer
 functions, SPL, session bookkeeping).
+
+:func:`utc_now` is also the package's only clock seam (``mini-hv3.6``): every module that
+wants "now" reads it through here, so a test can freeze the whole of ``minirew`` by
+replacing two bindings in this module and the ones imported from it - which is what makes
+run ids, manifests and report goldens byte-comparable between two runs of CI.
 """
 
 from __future__ import annotations
@@ -231,10 +236,18 @@ def atomic_write(path: Path | str, data: bytes) -> Path:
 
 
 def utc_now() -> datetime:
+    """The instant, in UTC.  The one place ``minirew`` asks a clock what time it is.
+
+    Anything that stamps a file, names a run or fills a ``generated_at`` goes through this
+    function (or :func:`iso_now`, which calls it) so the frozen-clock fixture in
+    ``tests/conftest.py`` can stop time; a bare ``datetime.now()`` in the package is a bug,
+    and ``tests/test_determinism.py`` says so.
+    """
     return datetime.now(UTC)
 
 
 def iso_now() -> str:
+    """UTC now as ISO-8601 with second resolution: the stamp every document carries."""
     return utc_now().isoformat(timespec="seconds")
 
 

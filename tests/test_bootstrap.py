@@ -425,9 +425,10 @@ def test_dry_run_prints_the_plan_and_changes_nothing(box: Box) -> None:
 
 def test_dry_run_plans_the_pinned_uv_download_when_uv_is_missing(box: Box) -> None:
     run = box.run("--dry-run")
-    assert f"install {uv_pin()} from https://astral.sh/uv/{uv_pin()}/install.sh, sha256-pinned" in (
-        run.stdout
-    ), run.stdout
+    # The installer URL is text the bootstrap *prints* in its plan; the dry run fetches nothing.
+    installer = f"https://astral.sh/uv/{uv_pin()}/install.sh"  # hermetic: documentation-only
+    expected = f"install {uv_pin()} from {installer}, sha256-pinned"
+    assert expected in run.stdout, run.stdout
     # ... and it already knows the install itself has to fall back, because uv is what is missing.
     assert "pip install -e '.[dev]' (fallback for no uv" in run.stdout
     assert "network steps: 2" in run.stdout

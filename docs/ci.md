@@ -347,7 +347,8 @@ A fresh clone and a CI job are supposed to be the same machine, downloading the 
 onto the same interpreter, running the same actions.  Four rules make that true, and all four
 are declared in the tree rather than remembered by whoever set up a runner.  (§4.5 and §4.6 are
 then about what those pins point *at*: the advisories published against the locked Python set,
-and the one Node dependency the render check installs.)
+and the one Node dependency the render check installs.  §4.7 pins the three things that are not
+dependencies at all - whether a test may reach the network, and what "now" and "1 234,5" mean.)
 
 | pin | where it is declared | what it refuses |
 | --- | --- | --- |
@@ -606,6 +607,73 @@ bash scripts/ci/jsdom_install.sh --status                     # locked vs instal
 `tests/test_ci_contract.py` refuses the two files drifting apart, an exact-version spec turning
 back into a range, the script losing `npm ci`, and the cache key losing the lock file.
 
+### 4.7 Hermeticity: no egress, and a pinned clock, timezone and locale
+
+The dependency pins make a job *install* the same way; this is about it *running* the same way.
+A green job that only passes on the machine that recorded it is not a setup, so the test job is
+hermetic in three specific senses, and each one is guarded by a test that fails when the
+property is lost.
+
+| pin | where it is declared | what it refuses |
+| --- | --- | --- |
+| **no outbound network** | `tests/conftest.py` wraps `socket.socket.connect`, `connect_ex`, `create_connection` and `getaddrinfo` for the whole session | a test reaching anything but loopback: the attempt raises `NetworkBlocked` before the syscall, with the host, the policy and the way out in the message. Loopback stays open on purpose - the `minirew serve` + `minirew --remote` smokes, the web checks and the API tests all talk to a server the test itself started on `127.0.0.1` |
+| the policy, defaulted | `export MINIREW_TEST_NETWORK="${MINIREW_TEST_NETWORK:-deny}"` in `scripts/ci/test.sh` | a job that forgot to be strict. A value that is not exactly `allow` keeps the guard on, so a typo is neither an outage nor a hole |
+| the sanctioned exception | the `allow_network` fixture in `tests/conftest.py` | egress becoming accidental: a test that wants the internet has to say so, in one line, next to the request. There are none in the tree, and `tests/test_hermetic.py` fails if a committed file under `tests/` grows a public URL - loopback, a reserved placeholder name (`*.invalid`, `*.example`, `*.test`), a documentation address, or a line marked `hermetic: documentation-only` are what it accepts instead |
+| **a pinned clock** | `minirew.util.utc_now` is the only call in the package that asks a clock what time it is, and `frozen_clock` / `freeze_clock()` in `tests/conftest.py` replace that binding (and every module that imported it) | a run id, a `manifest.json`, a plan's `generated_at` or a preset's `<lastsaved>` depending on when CI ran. `tests/test_determinism.py` greps `src/` for a bare `datetime.now` and refuses one |
+| **a pinned timezone and locale** | `TZ=UTC` and `LC_ALL`/`LANG` (the first UTF-8 locale the box has, `C.UTF-8` on a runner) exported by `scripts/ci/test.sh`, re-pinned by the conftest inside the process | a stamp that moves with the runner's zone and a number that prints with the runner's separators. `TZ` is exported, so the CLI subprocesses the script starts (smoke, doctor, optimize) agree with pytest |
+
+Loosening it is always deliberate, and always one run:
+
+```bash
+MINIREW_TEST_NETWORK=allow scripts/ci/test.sh     # egress for this run only (also: make test)
+bash scripts/dev/fetch_fixtures.sh                # re-vendor upstream fixtures (needs egress;
+                                                  # it is a plain script, so no guard applies)
+```
+
+and inside one test:
+
+```python
+def test_the_registry_answers(allow_network):  # why: this test's whole subject is a real fetch
+    ...
+```
+
+A refusal reads like this, and that is the whole point - the fix is in the message:
+
+```
+NetworkBlocked: the test suite is hermetic: socket.create_connection to metrics.example:443
+was refused before leaving the process.
+  policy:   deny (MINIREW_TEST_NETWORK=unset -> deny by default)
+  allowed:  loopback only - 127.0.0.0/8 and ::1, so a server this test started still works
+  way out:  ask for the `allow_network` fixture in conftest, with one line saying why, or run
+            the job with MINIREW_TEST_NETWORK=allow
+```
+
+Two honest limits. The guard is in-process, so a *child* process - the `minirew serve` a remote
+smoke starts - is not policed by the wrappers; the exported variable is what tells it what the
+job decided, and nothing in the suite starts a child that wants the internet. And the audit job
+(§4.5) is allowed to talk to the advisory feeds: `scripts/ci/audit.sh` is not run under pytest,
+which is where the guard lives.
+
+The clock pin is what lets "reproducible" be tested in one run instead of two runs eight hours
+apart: `tests/test_determinism.py` freezes the clock at two instants, writes the plan, report,
+table and REW text twice, and requires the bytes to match - in a different timezone, again.
+The committed goldens under `tests/golden/report/` are stamped with a fixed `generated_at`
+(`make report-goldens` re-records them, deliberately), so a golden that ever drifts with the
+date is a golden that was recorded wrong.
+
+`pytest` announces all of this in its header line before the first test runs, so there is no
+need to guess what a stranger's run was configured with:
+
+```
+hermetic: network=deny (MINIREW_TEST_NETWORK=unset, so deny), tz=UTC, locale=C.UTF-8
+```
+
+and at the end of a run it says out loud how much it refused:
+
+```
+hermetic: refused 3 outbound connects: metrics.example:443, pypi.org:443
+```
+
 ## 5. Releases: versioning, the changelog and the tag
 
 So the loop ships *versions* instead of a moving `main`.  Three files and one tag do the whole
@@ -749,3 +817,6 @@ policy is one command away on a laptop (`make release-mode`) instead of buried i
 | a job log ends in `timed out after 10m` / `The operation was canceled. ... timeout` | the job hit its `timeout-minutes` (§4.3). The last step it started is where it hung; fix the hang rather than raising the number |
 | `uv sync --frozen: attempt 1 of 3 failed; retrying in 5s` | an index hiccup, and the retry is doing its job. Only the last attempt's error is the real one (§4.4) |
 | the local fallback hangs on an install | `timeout-minutes` is a hosted-runner feature; the `local` runner does not enforce it. Ctrl-C is your timeout (§3) |
+| `NetworkBlocked: the test suite is hermetic: ... to <host> was refused` | a test tried to leave the machine (§4.7). Loopback is open, so this is a real external host: point the test at a fixture or a server it started itself, or ask for `allow_network` with a reason |
+| `hermetic: refused N outbound connects` at the end of a green run | the guard caught attempts that the code then swallowed. Green is not the same as innocent - go and look at what it refused |
+| a report/plan golden changes between two runs of the same commit | something stamps with the wall clock again; `tests/test_determinism.py` names the module (the rule is: ask `minirew.util.utc_now`, and take `frozen_clock` if you need the answer to be fixed) |
