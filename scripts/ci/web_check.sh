@@ -108,7 +108,7 @@ else
   else
     code=$?
     if [[ "$code" == 3 ]]; then
-      echo "  (install it with: npm install --no-save --prefix .ci/jsdom jsdom)"
+      echo "  (install it with: bash scripts/ci/jsdom_install.sh - it installs the pinned jsdom)"
     else
       status=1
     fi

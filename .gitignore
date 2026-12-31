@@ -8,8 +8,11 @@
 .pi/*
 mact.log
 
-# test / CI artefacts
-.ci/
+# test / CI artefacts.  `.ci/*` rather than `.ci/` so that one committed file can live in the
+# directory: `.ci/audit-ignore.toml` is the audit's exception list and an exception list nobody
+# can review is not an exception list (mini-hv3.4).
+.ci/*
+!.ci/audit-ignore.toml
 .coverage
 coverage.xml
 coverage.cobertura.xml
@@ -25,6 +28,12 @@ __pycache__/
 # benchmark run artefacts: the baseline is committed, the last run is not
 benchmarks/last.json
 benchmarks/last-partial.json
+
+# The Node half of CI: package.json + package-lock.json are committed (they pin the jsdom the
+# render check runs against), the tree they install is not. scripts/ci/jsdom_install.sh puts it
+# under .ci/jsdom anyway, so this only catches an `npm install` run at the repo root.
+node_modules/
+npm-debug.log
 
 # release build output: `make release-build` / scripts/ci/release_build.sh regenerate both,
 # and the published artefacts live on the GitHub Release (and PyPI), never in the tree

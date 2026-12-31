@@ -22,6 +22,15 @@ These are deliberate guard tests.  They exist to fail:
   runs with no diff here), a pin whose version is not written next to it, or a retry added to
   the YAML instead of to ``scripts/ci/uv_env.sh`` where the install actually happens.  The retry
   itself is tested by running it against a fake ``uv``, not by reading the script.
+* if the dependency audit stops being a gate (``mini-hv3.4``): ``scripts/ci/audit.sh`` is run
+  for real against planted reports, and it has to refuse a high advisory, refuse an exception
+  whose expiry has passed or whose advisory has gone away (each with the reason on file printed),
+  and refuse a stub reason.  ``.github/workflows/security.yml`` obeys the same thin-workflow
+  contract as the others, and the two jobs it is *alongside* - the coverage job in ``ci.yml``
+  and the benchmark job in ``benchmark.yml`` - are pinned step-for-step, so an "audit job"
+  cannot quietly stand in for either.  The render check's jsdom has to come from a committed
+  lock file and be installed with ``npm ci``, for the same reason ``uv.lock`` does: two
+  identical commits must not get two different checks.
 
 The rules themselves live in ``scripts/ci/check_coverage_floor.py`` so the test job can run
 them as a step too; this module only asserts that the repository obeys them and that the
@@ -30,7 +39,9 @@ guard still bites.
 
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -47,6 +58,7 @@ REPO = Path(__file__).resolve().parents[1]
 ENTRY_POINT = REPO / "scripts/ci/test.sh"
 WORKFLOW = REPO / ".github/workflows/ci.yml"
 BENCH_WORKFLOW = REPO / ".github/workflows/benchmark.yml"
+SECURITY_WORKFLOW = REPO / ".github/workflows/security.yml"
 WORKFLOWS = sorted((REPO / ".github").glob("workflows/*.yml"))
 # The pins (`mini-hv3.1`): one interpreter, one uv, and a lock that has to keep agreeing with
 # the manifest it was resolved from.
@@ -58,12 +70,25 @@ GITIGNORE = REPO / ".gitignore"
 README = REPO / "README.md"
 QUICKSTART = REPO / "docs/quickstart.md"
 CI_DOC = REPO / "docs/ci.md"
+MAKEFILE = REPO / "Makefile"
+# The dependency audit (`mini-hv3.4`): the gate, the verdict behind it, the exception file, and
+# the planted reports that prove the gate bites.
+AUDIT_SCRIPT = REPO / "scripts/ci/audit.sh"
+AUDIT_VERDICT_SCRIPT = REPO / "scripts/ci/audit_report.py"
+AUDIT_IGNORE_FILE = REPO / ".ci/audit-ignore.toml"
+AUDIT_FIXTURES = REPO / "tests/ci_fixtures/audit"
+# The render check's one Node dependency, pinned the same two-file way as the Python half.
+JSDOM_MANIFEST = REPO / "package.json"
+JSDOM_LOCK = REPO / "package-lock.json"
+JSDOM_INSTALL_SCRIPT = REPO / "scripts/ci/jsdom_install.sh"
 # The two workflows that gate a commit.  `.github/workflows/release.yml` is deliberately not
 # in this list: a release is triggered by a tag, not by a commit, and demanding a
 # `pull_request` trigger of the thing that publishes releases would be nonsense. Its own
 # contract - tag triggers, explicit actions, and what it may and may not publish - is pinned
-# in tests/test_release_flow.py.
-COMMIT_WORKFLOWS = [WORKFLOW, BENCH_WORKFLOW]
+# in tests/test_release_flow.py.  `security.yml` is in the list: an advisory is a property of a
+# commit's dependency set, so the audit belongs on every commit too (plus a weekly schedule, for
+# the advisories published after the commit that pinned the version).
+COMMIT_WORKFLOWS = [WORKFLOW, BENCH_WORKFLOW, SECURITY_WORKFLOW]
 
 # The floor the ticket set in stone.  Lowering it needs a `coverage-floor-justify:` comment
 # in the same file - that is the whole point of this module, so the value is asserted here
@@ -77,6 +102,7 @@ GUARD_FLOOR = 85
 EXPECTED_TIMEOUTS: dict[str, dict[str, int]] = {
     "ci.yml": {"lint": 10, "test": 30, "deploy": 15},
     "benchmark.yml": {"benchmark": 30},
+    "security.yml": {"audit": 10},
     "release.yml": {"release": 20, "pypi": 20},
 }
 
@@ -1013,3 +1039,532 @@ def test_workflow_uploads_coverage_and_gates_codecov() -> None:
     workflow = _workflow()
     envs = [workflow.get("env") or {}] + [job.get("env") or {} for job in workflow["jobs"].values()]
     assert all("COV_FAIL_UNDER" not in env for env in envs), envs
+
+
+# ---------------------------------------------------------------------------------------
+# the dependency audit (`mini-hv3.4`): its own workflow, a gate that bites, exceptions that expire
+# ---------------------------------------------------------------------------------------
+
+#: The `run:` steps of the two jobs the audit job joins, in order and complete.  Pinned exactly,
+#: because "an audit job alongside the coverage and benchmark jobs" is only worth asserting if
+#: "alongside" cannot quietly become "instead of" - which is what would happen if the audit
+#: workflow grew a coverage step and the old job were deleted as a duplicate.
+COVERAGE_JOB_RUNS = [
+    "bash scripts/ci/test.sh --no-lint",
+    "bash scripts/ci/optimize_check.sh",
+    "bash scripts/ci/jsdom_install.sh",
+    "bash scripts/ci/web_check.sh",
+    "bash scripts/ci/headless_check.sh",
+    "bash scripts/ci/quickstart_check.sh",
+]
+BENCHMARK_JOB_RUNS = ["bash scripts/ci/bench.sh --compare"]
+
+#: The planted reports under tests/ci_fixtures/audit/.  The ids in them are fake (GHSA-0000-...)
+#: so a fixture can never be mistaken for a live advisory.
+AUDIT_CLEAN = AUDIT_FIXTURES / "clean.json"
+AUDIT_HIGH = AUDIT_FIXTURES / "advisory-high.json"
+AUDIT_NO_SEVERITY = AUDIT_FIXTURES / "advisory-no-severity.json"
+AUDIT_HIGH_ID = "GHSA-0000-0000-0001"
+
+
+def _bash(
+    script: Path,
+    *args: str,
+    env: dict[str, str] | None = None,
+    cwd: Path | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run a scripts/ci entry point for real, in this tree."""
+    bash = shutil.which("bash")
+    assert bash is not None
+    return subprocess.run(
+        [bash, str(script), *args],
+        cwd=str(cwd or REPO),
+        env=dict(env or os.environ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _audit(
+    *args: str, tmp_path: Path, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """`scripts/ci/audit.sh` with its artefacts redirected into `tmp_path`.
+
+    Every audit test replays a planted report (`--report`) with `--severity off`, so the answer
+    is about the verdict logic and not about what osv.dev happened to say about the world today.
+    """
+    return _bash(
+        AUDIT_SCRIPT,
+        "--severity",
+        "off",
+        "--raw",
+        str(tmp_path / "audit-raw.json"),
+        "--json",
+        str(tmp_path / "audit-report.json"),
+        *args,
+        env=env,
+    )
+
+
+def _ignore_file(tmp_path: Path, body: str) -> Path:
+    """An exception file, written fresh: expiry dates have to be relative to today."""
+    path = tmp_path / "audit-ignore.toml"
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def _verdict(tmp_path: Path) -> dict:
+    return json.loads((tmp_path / "audit-report.json").read_text(encoding="utf-8"))
+
+
+def _days(days: int) -> str:
+    """An ISO date `days` from today, for the expiry dates the tests plant."""
+    return (dt.date.today() + dt.timedelta(days=days)).isoformat()
+
+
+# ---------------------------------------------------------------------------------------
+# the dependency audit: a workflow of its own, next to the two that were already there
+# ---------------------------------------------------------------------------------------
+
+
+def _jobs(path: Path) -> dict:
+    return _workflow(path)["jobs"]
+
+
+def test_security_workflow_is_one_audit_job_and_nothing_else() -> None:
+    """One job, named for the audit, holding the audit and no other job's work."""
+    assert SECURITY_WORKFLOW.is_file(), (
+        "missing .github/workflows/security.yml: the audit has no job to run in"
+    )
+    jobs = _jobs(SECURITY_WORKFLOW)
+    assert list(jobs) == ["audit"], (
+        f"security.yml was meant to carry exactly the audit job, it carries {sorted(jobs)}"
+    )
+    assert "audit" in str(jobs["audit"].get("name", "")).lower(), (
+        "the job's name is what a reviewer reads next to the commit: say what it is"
+    )
+    runs = [command for _, command in _runs(_workflow(SECURITY_WORKFLOW))]
+    assert runs == ["bash scripts/ci/audit.sh"], (
+        f"the audit job is one call into scripts/ci, like every other job: {runs}"
+    )
+
+
+def test_security_workflow_runs_on_every_commit_and_on_a_weekly_schedule() -> None:
+    """`push` + `pull_request` for the bump, `schedule` for the advisory published afterwards.
+
+    The schedule is the half that cannot be covered by a commit trigger: an advisory against a
+    version already in `uv.lock` arrives on a tree that has not moved, and without a scheduled
+    re-audit the only way to notice is somebody running `make audit` by hand.
+    """
+    triggers = _workflow(SECURITY_WORKFLOW).get("on") or _workflow(SECURITY_WORKFLOW).get(True)
+    assert {"push", "pull_request"} <= set(triggers), triggers
+    assert triggers["push"], "keep the branch filter explicit: every branch, not only the default"
+    schedule = triggers.get("schedule") or []
+    crons = [str(row.get("cron", "")) for row in schedule]
+    assert crons, "security.yml has no schedule: an advisory published after the commit is missed"
+    weekly = [c for c in crons if len(c.split()) == 5 and c.split()[4] != "*"]
+    assert weekly, (
+        f"a cron must name a day of the week to be weekly (5 fields, 5th not '*'): {crons}"
+    )
+
+
+def test_security_job_has_not_replaced_the_coverage_or_benchmark_job() -> None:
+    """The ticket's "alongside, not replacing", checked step for step.
+
+    A new workflow is where a duplicated coverage step would go, followed by a well-intentioned
+    deletion of the original; the coverage job's steps and the benchmark job's one step are
+    therefore pinned in full, in order, in the files they have always lived in.
+    """
+    coverage_runs = [command for job, command in _runs(_workflow()) if job == "test"]
+    assert coverage_runs == COVERAGE_JOB_RUNS, coverage_runs
+    bench_runs = [command for _, command in _runs(_workflow(BENCH_WORKFLOW))]
+    assert bench_runs == BENCHMARK_JOB_RUNS, bench_runs
+
+    audit_runs = [command for _, command in _runs(_workflow(SECURITY_WORKFLOW))]
+    forbidden = ("test.sh", "bench.sh", "lint.sh", "cov")
+    assert all(not any(name in command for name in forbidden) for command in audit_runs), (
+        f"the audit job is duplicating another job's work: {audit_runs}"
+    )
+
+
+def test_security_workflow_uploads_the_raw_report_and_the_verdict() -> None:
+    """The artifact is what makes a verdict re-runnable after the run, so it has to be uploaded.
+
+    `if: always()` because the run worth reading is the red one; the raw pip-audit output
+    alongside the verdict because the verdict is an interpretation and sometimes you want the
+    thing it interpreted.
+    """
+    steps = [step for job in _jobs(SECURITY_WORKFLOW).values() for step in job.get("steps", [])]
+    uploads = [s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact")]
+    assert uploads, "the audit report must be uploaded as an artifact"
+    paths = " ".join(str(s.get("with", {}).get("path", "")) for s in uploads)
+    assert "audit-report.json" in paths, paths
+    assert "audit-raw.json" in paths, paths
+    assert any(str(s.get("if", "")) == "always()" for s in uploads), (
+        "upload the report even when the audit failed: that is the run somebody will read"
+    )
+
+
+def test_audit_is_documented_as_a_make_target_and_a_documented_step() -> None:
+    """`make audit` is the job, and docs/ci.md says so (the rule every job here obeys)."""
+    make = MAKEFILE.read_text(encoding="utf-8")
+    assert "bash scripts/ci/audit.sh" in make, "no Makefile target runs scripts/ci/audit.sh"
+    assert re.search(r"^audit:.*\n\tbash scripts/ci/audit\.sh$", make, re.MULTILINE), (
+        "the Makefile needs an `audit:` target whose recipe is the script, like every other target"
+    )
+    assert "make audit" in CI_DOC.read_text(encoding="utf-8"), (
+        "docs/ci.md must name `make audit`, the way it names `make bench` and `make lock-check`"
+    )
+
+
+def test_exception_file_is_committed_and_carries_only_live_exceptions() -> None:
+    """The committed exception file is reviewable and, right now, honest about being empty.
+
+    `.ci/` is gitignored, so the exception file has to be deliberately un-ignored; an exception
+    list nobody can `git log` is not one.  Every entry that is there must carry a reason and a
+    date that has not passed - the same rules the script enforces at run time, checked here so a
+    committed-but-expired file is a test failure and not a surprise in the middle of a release.
+    """
+    assert AUDIT_IGNORE_FILE.is_file(), (
+        f"{AUDIT_IGNORE_FILE.relative_to(REPO)} is gone: the audit has no exception file to read"
+    )
+    ignore = {
+        line.strip()
+        for line in GITIGNORE.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+    assert f"!{AUDIT_IGNORE_FILE.relative_to(REPO)}" in ignore, (
+        f"{AUDIT_IGNORE_FILE.relative_to(REPO)} is inside the ignored .ci/ directory: an "
+        "exception file nobody can review is not an exception file"
+    )
+
+    parsed = tomllib.loads(AUDIT_IGNORE_FILE.read_text(encoding="utf-8"))
+    today = dt.date.today()
+    for index, entry in enumerate(parsed.get("exception") or [], start=1):
+        reason = " ".join(str(entry.get("reason") or "").split())
+        assert str(entry.get("id") or "").strip(), f"exception #{index}: no id"
+        assert len(reason) >= 20, f"exception #{index}: stub reason {reason!r}"
+        expires = entry.get("expires")
+        assert isinstance(expires, dt.date), f"exception #{index}: no ISO `expires` date"
+        assert expires >= today, (
+            f"exception #{index} on {entry['id']} expired {expires}: delete it or give the "
+            f"reason a new date - the audit refuses it either way: {reason!r}"
+        )
+
+
+# ---------------------------------------------------------------------------------------
+# the audit bites: planted reports, run through the real script
+# ---------------------------------------------------------------------------------------
+
+
+def test_audit_passes_a_clean_report_and_writes_both_artefacts(tmp_path: Path) -> None:
+    """The acceptance check: it runs, prints the table, writes the report artifact, exits 0."""
+    run = _audit("--report", str(AUDIT_CLEAN), tmp_path=tmp_path)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "AUDIT: OK" in run.stdout, run.stdout
+    assert "advisories" in run.stdout, "no per-advisory table in the job log"
+    assert (tmp_path / "audit-raw.json").is_file(), "the raw report must be kept as an artifact"
+    verdict = _verdict(tmp_path)
+    assert verdict["ok"] is True, verdict
+    assert verdict["counts"]["advisories"] == 0, verdict
+
+
+def test_audit_refuses_a_high_advisory_with_no_exception(tmp_path: Path) -> None:
+    """The other half of the acceptance: a planted high advisory makes it exit non-zero."""
+    run = _audit("--report", str(AUDIT_HIGH), tmp_path=tmp_path)
+    assert run.returncode != 0, f"a high advisory must be red:\n{run.stdout}"
+    assert AUDIT_HIGH_ID in run.stdout, run.stdout
+    assert "FAILING" in run.stdout and "high" in run.stdout, run.stdout
+    assert _verdict(tmp_path)["counts"]["failing"] == 1, _verdict(tmp_path)
+
+
+def test_audit_accepts_an_exception_with_a_reason_and_a_date(tmp_path: Path) -> None:
+    ignore = _ignore_file(
+        tmp_path,
+        f'[[exception]]\nid = "{AUDIT_HIGH_ID}"\npackage = "example-dsp"\n'
+        'reason = "the fixed version needs a major bump; tracker has the work"\n'
+        f'expires = "{_days(30)}"\n',
+    )
+    run = _audit("--report", str(AUDIT_HIGH), "--ignore", str(ignore), tmp_path=tmp_path)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "AUDIT: OK" in run.stdout and "1 ignored" in run.stdout, run.stdout
+
+
+def test_audit_refuses_an_expired_exception_and_prints_the_reason(tmp_path: Path) -> None:
+    """The mute button cannot be left on: an expired exception is a failure, with its reason."""
+    reason = "the upstream fix was a major bump we had not taken yet"
+    ignore = _ignore_file(
+        tmp_path,
+        f'[[exception]]\nid = "{AUDIT_HIGH_ID}"\nreason = "{reason}"\nexpires = "{_days(-1)}"\n',
+    )
+    run = _audit("--report", str(AUDIT_HIGH), "--ignore", str(ignore), tmp_path=tmp_path)
+    assert run.returncode != 0, f"an expired exception must be red:\n{run.stdout}"
+    assert "EXPIRED" in run.stdout, run.stdout
+    assert reason in run.stdout, f"the failure has to print the reason on file: {run.stdout}"
+
+
+def test_audit_refuses_an_exception_that_matches_nothing(tmp_path: Path) -> None:
+    """An exception watching nothing is dead weight that reads as cover - so it fails."""
+    reason = "fixed upstream three releases ago; nobody came back to delete this line"
+    ignore = _ignore_file(
+        tmp_path,
+        '[[exception]]\nid = "GHSA-0000-0000-7777"\n'
+        f'reason = "{reason}"\nexpires = "{_days(60)}"\n',
+    )
+    run = _audit("--report", str(AUDIT_HIGH), "--ignore", str(ignore), tmp_path=tmp_path)
+    assert run.returncode != 0, f"an unused exception must be red:\n{run.stdout}"
+    assert "UNUSED" in run.stdout, run.stdout
+    assert reason in run.stdout, run.stdout
+    assert _verdict(tmp_path)["counts"]["unused_exceptions"] == 1, _verdict(tmp_path)
+
+
+def test_audit_refuses_an_exception_without_a_real_reason(tmp_path: Path) -> None:
+    """`reason = "will fix"` is the shrug the field exists to prevent."""
+    ignore = _ignore_file(
+        tmp_path,
+        f'[[exception]]\nid = "{AUDIT_HIGH_ID}"\nreason = "will fix"\nexpires = "{_days(30)}"\n',
+    )
+    run = _audit("--report", str(AUDIT_HIGH), "--ignore", str(ignore), tmp_path=tmp_path)
+    assert run.returncode != 0, f"a stub reason must be red:\n{run.stdout}"
+    assert "reason" in run.stdout and "chars" in run.stdout, run.stdout
+    # ... and a refused exception covers nothing: the advisory is still failing on its own.
+    assert _verdict(tmp_path)["counts"]["failing"] == 1, _verdict(tmp_path)
+
+
+def test_audit_refuses_an_advisory_whose_severity_could_not_be_read(tmp_path: Path) -> None:
+    """ "No rating available" is not "not dangerous", so it is triaged like the worst case."""
+    run = _audit("--report", str(AUDIT_NO_SEVERITY), tmp_path=tmp_path)
+    assert run.returncode != 0, run.stdout
+    assert "unknown" in run.stdout and "FAILING" in run.stdout, run.stdout
+
+
+def test_audit_appends_its_table_to_the_github_step_summary(tmp_path: Path) -> None:
+    """The step summary is the only version of the table most people will ever read."""
+    summary = tmp_path / "step-summary.md"
+    run = _audit(
+        "--report",
+        str(AUDIT_HIGH),
+        tmp_path=tmp_path,
+        env={**os.environ, "GITHUB_STEP_SUMMARY": str(summary)},
+    )
+    assert run.returncode != 0
+    text = summary.read_text(encoding="utf-8")
+    assert AUDIT_HIGH_ID in text and "FAIL" in text, text
+    assert "|" in text, f"the step summary wants a markdown table:\n{text}"
+
+
+def test_audit_reports_a_loud_skip_when_there_is_no_way_to_audit(tmp_path: Path) -> None:
+    """A box with neither uv nor pip-audit gets a skip that names what it skipped.
+
+    Same rule as `lock_check.sh` with no uv and `web_check.sh` with no node: the machine that
+    cannot answer says so, and the job that can is the one that has to be red.  `--strict` is the
+    opt-in for a job that has no excuse for not answering.
+
+    No `--report` here: replaying a saved report needs neither tool, which is the point of it.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in (
+        "bash",
+        "sh",
+        "dirname",
+        "mktemp",
+        "grep",
+        "sed",
+        "cat",
+        "mkdir",
+        "rm",
+        "cp",
+        "tr",
+    ):
+        located = shutil.which(tool)
+        assert located is not None, f"this test needs `{tool}` on PATH"
+        (bin_dir / tool).symlink_to(located)
+    env = {**os.environ, "PATH": str(bin_dir)}
+
+    skipped = _audit(tmp_path=tmp_path, env=env)
+    assert skipped.returncode == 0, skipped.stdout + skipped.stderr
+    assert "SKIPPED" in skipped.stdout, skipped.stdout
+    assert "pip-audit" in skipped.stdout, "the skip has to name the tool that is missing"
+
+    strict = _audit("--strict", tmp_path=tmp_path, env=env)
+    assert strict.returncode != 0, f"--strict says a missing audit tool is red:\n{strict.stdout}"
+
+
+def test_audit_on_the_locked_dependencies_is_green(tmp_path: Path) -> None:
+    """`bash scripts/ci/audit.sh` on this tree: 0, with the table and the artifact.
+
+    Run for real, against the real lock.  A box that cannot reach the registry gets the reported
+    skip (which is exit 0 by design, and asserted as such), so this fails on a *finding* and not
+    on a sandbox - the same bargain as `test_lock_check_is_green_on_a_matching_tree`.
+    """
+    if shutil.which("uv") is None and shutil.which("pip-audit") is None:
+        pytest.skip("neither uv nor pip-audit is installed; the skip path has its own test")
+    run = _bash(
+        AUDIT_SCRIPT,
+        "--raw",
+        str(tmp_path / "audit-raw.json"),
+        "--json",
+        str(tmp_path / "audit-report.json"),
+    )
+    output = run.stdout + run.stderr
+    assert run.returncode == 0, output
+    assert "AUDIT: OK" in output or "SKIPPED" in output, output
+    assert (tmp_path / "audit-report.json").is_file() or "SKIPPED" in output, output
+
+
+# ---------------------------------------------------------------------------------------
+# the render check's jsdom: a committed lock file, and npm ci
+# ---------------------------------------------------------------------------------------
+
+
+def jsdom_locked_version() -> str:
+    """What package-lock.json resolves for jsdom - what `npm ci` will install."""
+    lock = json.loads(JSDOM_LOCK.read_text(encoding="utf-8"))
+    entry = (lock.get("packages") or {}).get("node_modules/jsdom")
+    assert isinstance(entry, dict), "package-lock.json has no node_modules/jsdom entry"
+    return str(entry.get("version", ""))
+
+
+def test_jsdom_is_pinned_by_a_committed_manifest_and_lock() -> None:
+    """The render check may not change behaviour between two identical commits.
+
+    It used to be `npm install jsdom`, i.e. "today's latest", so the same SHA could render
+    against two different libraries - the one part of the test job whose inputs nobody had
+    written down.  Now it is a package.json naming one exact version and a lock file recording
+    the whole tree, which is the same two-file bargain as pyproject.toml + uv.lock.
+    """
+    for path in (JSDOM_MANIFEST, JSDOM_LOCK):
+        assert path.is_file(), f"{path.name} is gone: the render check is unpinned again"
+        assert not _path_is_gitignored(path), f"{path.name} is gitignored - a pin nobody has"
+
+    manifest = json.loads(JSDOM_MANIFEST.read_text(encoding="utf-8"))
+    spec = str((manifest.get("dependencies") or {}).get("jsdom", ""))
+    assert re.fullmatch(r"\d+\.\d+\.\d+", spec), (
+        f"package.json must pin jsdom to one exact version, not {spec!r}"
+    )
+    assert manifest.get("private") is True, "this manifest is not a package: say so"
+
+    lock = json.loads(JSDOM_LOCK.read_text(encoding="utf-8"))
+    assert int(lock.get("lockfileVersion", 0)) >= 3, (
+        f"lockfileVersion {lock.get('lockfileVersion')}"
+    )
+    assert jsdom_locked_version() == spec, (
+        f"package.json wants jsdom {spec}, the lock file resolves {jsdom_locked_version()}: "
+        "two files, one commit (npm install jsdom@<x> && npm install --package-lock-only)"
+    )
+
+
+def _path_is_gitignored(path: Path) -> bool:
+    """Ask git itself - the ignore rules are its business, not a re-implementation here."""
+    git = shutil.which("git")
+    if git is None:
+        return False
+    return (
+        subprocess.run(
+            [git, "check-ignore", "-q", str(path.relative_to(REPO))],
+            cwd=str(REPO),
+            capture_output=True,
+            text=True,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def _code(script_text: str) -> str:
+    """A shell script without its comments, so a rule can be about the code and not the prose."""
+    return "\n".join(line for line in script_text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def test_jsdom_install_script_installs_the_lock_and_never_a_moving_name() -> None:
+    """`npm ci` against those files, and still best effort - never a silent skip."""
+    text = JSDOM_INSTALL_SCRIPT.read_text(encoding="utf-8")
+    code = _code(text)
+    assert "npm ci" in code, "the install is not `npm ci`: an unpinned resolve is back"
+    for needle in ("package-lock.json", "package.json"):
+        assert needle in code, f"jsdom_install.sh no longer names {needle} in its code"
+    assert "JSDOM_VERSION" not in code, (
+        "jsdom is pinned by package.json/package-lock.json now: a JSDOM_VERSION override is the "
+        "moving name this ticket removed. Saying so in a comment is fine; assigning it is not."
+    )
+    assert ":-jsdom}" not in code, "`:-jsdom}` is 'whatever npm resolves today' again"
+    assert "npm install --no-save" not in code, "the unpinned install is back"
+    # Best effort, loudly: npm missing, install failing and the tree already correct all exit 0,
+    # and each of those paths says which half of the console check is being skipped.  `exit 2` is
+    # allowed for a bad command line: that is a person typing, not a runner without npm.
+    assert "command -v npm" in code, "the no-npm path is gone"
+    assert "skipped" in text.lower(), "a skipped render check has to say it was skipped"
+    assert not re.search(r"\nexit [13-9]", code), (
+        "jsdom_install.sh must never fail the job: no npm and no registry are both fine"
+    )
+
+
+def test_jsdom_install_is_a_no_op_once_the_locked_version_is_installed(tmp_path: Path) -> None:
+    """Run twice: the second run must not touch the registry, and must not fail either way.
+
+    With npm and a registry this installs exactly the locked version and the second run says so;
+    with no registry the install half reports itself skipped and still exits 0, which is the half
+    of the acceptance criterion that keeps a fork with no network green.
+    """
+    if shutil.which("npm") is None or shutil.which("node") is None:
+        pytest.skip("no npm on this box - the render check skips, which is its own pass")
+    prefix = tmp_path / "jsdom"
+    env = {**os.environ, "JSDOM_PREFIX": str(prefix)}
+    first = _bash(JSDOM_INSTALL_SCRIPT, env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    installed = prefix / "node_modules" / "jsdom" / "package.json"
+    if not installed.is_file():
+        assert "skip" in first.stdout.lower(), (
+            f"a failed install has to say the render check is being skipped: {first.stdout}"
+        )
+        return
+    assert json.loads(installed.read_text(encoding="utf-8"))["version"] == jsdom_locked_version(), (
+        "npm installed a jsdom that is not the locked one"
+    )
+    second = _bash(JSDOM_INSTALL_SCRIPT, env=env)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert "no-op" in second.stdout, f"the second run should install nothing: {second.stdout}"
+
+
+def test_ci_workflow_caches_the_jsdom_tree_keyed_on_the_lock_file() -> None:
+    """The cache key is the lock file, so the tree changes when - and only when - the pin does.
+
+    Keyed on anything else (`package.json`, the commit SHA) and a cache can outlive the pin it
+    was built for, which is the drift this whole half of the ticket is about.
+    """
+    steps = [step for job in _workflow()["jobs"].values() for step in job.get("steps", [])]
+    caches = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache")]
+    assert caches, "ci.yml must cache the installed jsdom tree (the install is the job's network)"
+    keys = [str((s.get("with") or {}).get("key", "")) for s in caches]
+    keyed = [k for k in keys if "package-lock.json" in k and "hashFiles" in k]
+    assert keyed, f"no cache key is keyed on package-lock.json: {keys}"
+    paths = " ".join(str((s.get("with") or {}).get("path", "")) for s in caches)
+    assert "jsdom" in paths, f"the cached path is not the jsdom tree: {paths}"
+
+
+def test_web_check_still_passes_when_there_is_no_jsdom() -> None:
+    """ "no npm on this runner" skips the render half; it does not redden the console check.
+
+    Checked the way the check itself works: the render script exits 3 when there is no DOM, and
+    `web_check.sh` treats 3 as a skip and everything else as a result.
+    """
+    if shutil.which("node") is None:
+        pytest.skip("the render check needs node to report that it has no jsdom")
+    render = REPO / "scripts/ci/web_render_check.js"
+    missing_fixtures = REPO / ".ci" / "definitely-not-a-fixture-directory"
+    run = subprocess.run(
+        ["node", str(render), str(missing_fixtures)],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+        env={**os.environ, "JSDOM_PATH": str(REPO / ".ci" / "no-jsdom-here")},
+    )
+    assert run.returncode == 3, (
+        f"no jsdom must be exit 3 (skip), got {run.returncode}: {run.stdout}"
+    )
+    assert "SKIP" in run.stdout, run.stdout
+    web_check = (REPO / "scripts/ci/web_check.sh").read_text(encoding="utf-8")
+    assert '"$code" == 3' in web_check, "web_check.sh no longer treats exit 3 as a skip"

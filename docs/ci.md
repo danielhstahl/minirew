@@ -1,16 +1,18 @@
 # CI on your machine: running the workflows after every commit
 
-Every commit on this repository runs two GitHub Actions workflows, and every `v*` tag runs a
-third:
+Every commit on this repository runs three GitHub Actions workflows, and every `v*` tag runs a
+fourth:
 
 | workflow | file | what it gates |
 | --- | --- | --- |
 | CI | `.github/workflows/ci.yml` | **the pins** (`.python-version` = the interpreter the non-matrix jobs use, and `uv.lock` matching `pyproject.toml` - the `Lock file is current` step, `scripts/ci/lock_check.sh`), **lint + types**, **tests with the coverage floor** (85 %) + the simulated-rig smoke run + `minirew doctor` on a box with nothing attached (mini-hv3.2) + the optimiser, web-console and headless-CLI checks, the **deployment artifacts** (systemd unit, udev rules, installer, container - `make deploy-check`), and the **release contract** (`make release-check --consistency`: the version, its one source, this changelog) |
 | Benchmark | `.github/workflows/benchmark.yml` | the DSP hot paths against the committed `benchmarks/baseline.json` (20 % gate) |
+| Security | `.github/workflows/security.yml` | **the locked dependency set against the published advisories** (`make audit`, `scripts/ci/audit.sh`) - on every commit *and* on a weekly schedule, because an advisory is normally published after the commit that pinned the version (§ [4.5](#45-the-dependency-audit-a-pin-is-only-as-safe-as-the-advisory-against-it)) |
 | Release | `.github/workflows/release.yml` | the release gate, then the **sdist + wheel** and the **GitHub Release** that carries them - on a `v*` tag only (§ [5](#5-releases-versioning-the-changelog-and-the-tag)) |
 
-The first two trigger on `push` (every branch), `pull_request` and `workflow_dispatch`, so
-"after every commit" is what the hosted runner does.  This document is about doing the same
+The first three trigger on `push` (every branch), `pull_request` and `workflow_dispatch`, so
+"after every commit" is what the hosted runner does; the Security workflow adds a `schedule`
+because its answer changes without the tree moving.  This document is about doing the same
 thing **locally**, before you push, through the act-mcp action runner - and about §4, what
 pins a clone to CI's interpreter and package set - and about §5, how a version actually gets
 shipped.
@@ -40,16 +42,17 @@ workflow that calls a script nobody has.
 ```
 run_all: workspace /home/you/src/minirew
 run_all: runner act-mcp (mcp http://host.docker.internal:59054/mcp)
-run_all: 8 job(s) from 3 workflow(s); logs -> .ci/logs
+run_all: 9 job(s) from 4 workflow(s); logs -> .ci/logs
 
 WORKFLOW       JOB                                       STATUS  SECONDS  DETAIL                  LOG
 -------------  ----------------------------------------  ------  -------  ----------------------  -------------------------
 benchmark.yml  Benchmark                                 PASS    1.9      all runnable steps...   .ci/logs/benchmark__...
 ci.yml         Lint and types                            PASS    3.2      pass                    .ci/logs/ci__lint.log
 ci.yml         Tests and coverage (python-version=3.11)  PASS    14.3     pass                    .ci/logs/ci__test...
+security.yml   Dependency audit                          PASS    0.9      pass                    .ci/logs/security__...
 release.yml    Gate, build and publish                   PASS    0.3      all runnable steps...   .ci/logs/release__...
 ...
-run_all: OK - 3 workflow(s), 6 pass, 0 fail, 2 skipped
+run_all: OK - 4 workflow(s), 7 pass, 0 fail, 2 skipped
 ```
 
 The release job runs here too and publishes nothing: off a `v*` tag every step of it reports a
@@ -75,11 +78,13 @@ Exit codes - the hook and any caller key off these:
 | `2` | this workspace has nothing to run (no `.github/workflows/*.yml`) or the filters matched nothing |
 | `3` | the required act-mcp runner was not usable (`--require-mcp` / `--runner act-mcp`) |
 
-Everything it produces goes under `.ci/`, which is gitignored: `.ci/logs/<workflow>__<job>.log`
+Everything it produces goes under `.ci/`, which is gitignored (with one exception, below): `.ci/logs/<workflow>__<job>.log`
 (one per job, plus one per workflow for the act/act-mcp runners), `.ci/summary.json`
 (the per-job verdicts, machine-readable), `.ci/artifacts/` (what an `upload-artifact` step
-would have uploaded: `coverage.xml`, `smoke-report.json`, `benchmarks/last.json`), and
-`.ci/post-commit.log` when the hook runs it in the background.
+would have uploaded: `coverage.xml`, `smoke-report.json`, `benchmarks/last.json`,
+`audit-report.json`), and `.ci/post-commit.log` when the hook runs it in the background.
+The one committed thing in there is `.ci/audit-ignore.toml`, the audit's exception list - a
+list of things to review cannot live in a directory nobody can see (§ [4.5](#45-the-dependency-audit-a-pin-is-only-as-safe-as-the-advisory-against-it)).
 
 ### Which runner it picks
 
@@ -205,6 +210,7 @@ make lint          # scripts/ci/lint.sh
 make test          # scripts/ci/test.sh --no-lint: floor guard, pytest --cov at 85 %, smoke run, `minirew doctor`
 make bench         # scripts/ci/bench.sh --compare against benchmarks/baseline.json
 make lock-check    # scripts/ci/lock_check.sh: uv.lock still matches pyproject.toml
+make audit         # scripts/ci/audit.sh: uv.lock against the published advisories (security.yml)
 ```
 
 The test job runs four more scripts after `test.sh`, and they are the only steps in either
@@ -233,9 +239,11 @@ workflow that exercise an installed console script rather than the library:
   on a real socket: profile PUT, a session started, the SSE stream followed to its terminal
   event, the plot data read back), and `scripts/ci/web_render_check.js`, which runs the
   served page in **jsdom** against the payloads the smoke recorded - the editor renders,
-  saving posts the rig, `a` starts a run, both plots get stroked. jsdom is installed by a
-  best-effort step (`scripts/ci/jsdom_install.sh`, always exit 0); with no network the render
-  check reports SKIP rather than failing the build. See
+  saving posts the rig, `a` starts a run, both plots get stroked. jsdom is pinned in
+  `package.json` / `package-lock.json` and installed by a best-effort step
+  (`scripts/ci/jsdom_install.sh`, always exit 0, `npm ci` against that lock file - see
+  § [4.6](#46-the-render-checks-node-dependency-pinned-installed-with-npm-ci)); with no
+  network the render check reports SKIP rather than failing the build. See
   [`docs/web-ui.md`](web-ui.md) §6.
 * `make quickstart-check` (`scripts/ci/quickstart_check.sh`) replays
   [`docs/quickstart.md`](quickstart.md) - the runbook from a fresh install to a verified Flex
@@ -261,7 +269,9 @@ The same `--workflow` idea reaches act itself: `act push --workflow
 
 A fresh clone and a CI job are supposed to be the same machine, downloading the same packages
 onto the same interpreter, running the same actions.  Four rules make that true, and all four
-are declared in the tree rather than remembered by whoever set up a runner:
+are declared in the tree rather than remembered by whoever set up a runner.  (§4.5 and §4.6 are
+then about what those pins point *at*: the advisories published against the locked Python set,
+and the one Node dependency the render check installs.)
 
 | pin | where it is declared | what it refuses |
 | --- | --- | --- |
@@ -322,6 +332,7 @@ it is kept in a trailing comment:
 | `actions/setup-python` | `v5.6.0` | `a26af69be951a213d495a4c3e4e4022e16d87065` |
 | `astral-sh/setup-uv` | `v5.4` | `d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86` |
 | `actions/setup-node` | `v4.4.0` | `49933ea5288caeca8642d1e84afbd3f7d6820020` |
+| `actions/cache` | `v4.4.3` | `5133f8478ae37519f216edff3829e4b9a478972f` |
 | `actions/upload-artifact` | `v4.6.2` | `ea165f8d65b6e75b540449e92b4886f43607fa02` |
 | `actions/download-artifact` | `v4.3.0` | `d3f86a106a0bac45b974a628896c90dbdf5c8093` |
 | `softprops/action-gh-release` | `v2.6.2` | `3bb12739c298aeb8a4eeaf626c5b8d85266b0e65` |
@@ -352,8 +363,8 @@ The `^{}` suffix is the peeled commit and it is the one to use when it exists: a
 (`astral-sh/setup-uv`, `pypa/gh-action-pypi-publish`) otherwise print the *tag object's* SHA,
 which GitHub will not accept in a `uses:`.  Lightweight tags (`actions/checkout`,
 `actions/setup-python`, `actions/setup-node`, `actions/upload-artifact`,
-`actions/download-artifact`, `softprops/action-gh-release`) have no peeled ref, so the plain tag
-ref already is the commit.
+`actions/download-artifact`, `actions/cache`, `softprops/action-gh-release`) have no peeled
+ref, so the plain tag ref already is the commit.
 
 Then:
 
@@ -379,6 +390,7 @@ takes:
 | `ci.yml` | `test` | 30 | **per matrix leg**: pytest under coverage, then the smoke, doctor, optimiser, web, headless and quickstart replays (~10-14 min) |
 | `ci.yml` | `deploy` | 15 | staged install plus a live control API off the EnvironmentFile (~2 min) |
 | `benchmark.yml` | `benchmark` | 30 | the fixed-seed DSP workloads and the baseline compare (~2 min) |
+| `security.yml` | `audit` | 10 | `uv export` + one OSV pass over the locked set, then the table (~30 s) |
 | `release.yml` | `release` | 20 | the gate, the sdist + wheel, the artefact checks (~1-2 min) |
 | `release.yml` | `pypi` | 20 | uploading two files that were already built |
 
@@ -423,6 +435,100 @@ else here does (§1): the workflow files hold no logic.  A retry in the YAML wou
 on a hosted runner, so local and `act` would keep dying on the first hiccup while CI quietly
 retried.  `tests/test_ci_contract.py` runs the retry for real against a fake `uv` that fails its
 first call, and asserts the log reports the second attempt.
+
+### 4.5 The dependency audit: a pin is only as safe as the advisory against it
+
+`make audit` (`scripts/ci/audit.sh`, `mini-hv3.4`) asks the question the four pins above do not:
+not "is this the same package set everywhere" but "is this package set known to be broken".
+`uv.lock` pins 51 packages, and a pin is permanent in exactly the way an advisory is not - the
+CVE against a version is usually published weeks after the commit that pinned it, on a tree that
+has not moved since.  So it runs on every commit *and* on a weekly schedule
+(`.github/workflows/security.yml`, Mondays 04:37 UTC), and it audits the **lock**, not the box:
+
+```bash
+bash scripts/ci/audit.sh                # what CI runs: uv export --frozen | pip-audit, severity-gated
+bash scripts/ci/audit.sh --venv         # a box with no uv: audit the synced .venv instead
+bash scripts/ci/audit.sh --report F     # judge a saved report, no network (replays an artifact)
+bash scripts/ci/audit.sh --strict       # no tool / no service is an error, not a reported skip
+```
+
+| piece | where it lives | what it is for |
+| --- | --- | --- |
+| the audited set | `uv export --frozen --no-emit-project` - the same file `uv sync --frozen` installs from | so the answer is about `uv.lock`, and therefore about every clone, every matrix leg and `make ci` at once, rather than about whatever happens to be in one `.venv` |
+| the advisories | `pip-audit --no-deps --vulnerability-service osv` (via `uv tool run`, or `.venv/bin/pip-audit` when it is installed) | pip-audit finds the advisory; `--no-deps` because the export already is the whole closure |
+| the severity | `scripts/ci/audit_report.py`, one osv.dev lookup per advisory found | pip-audit reports no severity, and the gate is severity-shaped: **high and critical fail**, moderate and low are printed and left alone, and an advisory whose rating could not be read fails too - "nobody told us how bad it is" is not a clean bill of health |
+| the exceptions | `.ci/audit-ignore.toml`, committed | see below |
+| the record | `.ci/artifacts/audit-raw.json` (pip-audit's own output) and `audit-report.json` (the verdict), both uploaded, plus the same table in `$GITHUB_STEP_SUMMARY` | a verdict that can be re-run offline: `bash scripts/ci/audit.sh --report .ci/artifacts/audit-raw.json --severity off` |
+
+```
+== advisories ==
+PACKAGE  VERSION  ADVISORY         SEVERITY  FIX  STATUS
+pillow   13.0.0   CVE-2026-137940  moderate  -    INFORMATIONAL  osv:GHSA-rr9w-vmjp-9cg9
+
+AUDIT: OK - 0 failing, 0 ignored with a reason and a date, 1 informational
+```
+
+**The exception file, and why it has an expiry.** `.ci/audit-ignore.toml` is where "this one does
+not apply here" gets written down:
+
+```toml
+[[exception]]
+id      = "GHSA-rr9w-vmjp-9cg9"   # the advisory, by either of its names
+package = "pillow"                # optional, and worth writing
+reason  = "no untrusted images reach this code path; the upstream fix is a major bump"
+expires = "2026-07-01"            # the day this stops being true
+tracker = "mini-hv3.4"            # optional
+```
+
+Four rules fail the run, and they are the reason the file is worth having: an entry with no
+reason (or one under 20 characters), an entry with no expiry, an entry whose expiry has passed,
+and an entry that matches nothing in the report.  Each prints with the reason that is on file, so
+the failure message carries the thing you needed in order to decide.  An ignore list that can
+only silence is a mute button, and mute buttons get left on; an ignore list that expires is a
+calendar reminder that somebody once wrote down *why*.  The file is committed on purpose
+(`.gitignore` ignores `.ci/*` and un-ignores exactly that path) - an exception list nobody can
+review is not an exception list.
+
+A red audit is fixed the same way as any dependency bump: `uv add <pkg>@<fixed-version>` (or
+raise the floor in `pyproject.toml`), `uv lock`, commit `pyproject.toml` and `uv.lock` together -
+`scripts/ci/lock_check.sh` is the sibling gate that makes that commit complete.  There are no
+exceptions in force right now; the commented example in the file is the shape to copy when there
+is one.
+
+**Enforced, not remembered.** `tests/test_ci_contract.py` runs the script for real: a planted
+high advisory makes it exit non-zero, a valid exception makes it green again, an expired or
+unused exception fails with its reason in the output, and a stub reason ("will fix") is refused.
+It also refuses a `security.yml` that stops being thin, loses a trigger, drops the schedule,
+forgets its `timeout-minutes`, or starts containing the coverage or benchmark job instead of
+sitting alongside them.
+
+### 4.6 The render check's Node dependency: pinned, installed with npm ci
+
+The one Node dependency in this repository is jsdom, and it is only used by the render half of
+`make web-check` - the step that executes the served console against a DOM.  It used to be
+installed as `npm install --no-save --prefix .ci/jsdom jsdom`, i.e. "whatever npm resolves
+today", which meant the check that proves the console still paints could change behaviour between
+two identical commits.  So:
+
+| piece | where | what it pins |
+| --- | --- | --- |
+| `package.json` | repo root, committed | `"jsdom": "29.1.1"` - an exact version, not a range |
+| `package-lock.json` | repo root, committed | the whole tree, integrity hashes included (`lockfileVersion` 3) |
+| `scripts/ci/jsdom_install.sh` | the CI step, and `make web-check`'s helper | `npm ci` against those two files into `.ci/jsdom`; exits 0 whatever happens, but never silently: every path prints which half of the console check it just skipped, and why |
+| the cache | `ci.yml`, `actions/cache` keyed on `hashFiles('package-lock.json')` | the installed tree, so it changes exactly when the pinned version does - and a warm cache is what makes the install step a no-op instead of a download |
+
+The script compares the version already in `.ci/jsdom` against the locked one before asking the
+registry anything, so the second run is a no-op (`already present at 29.1.1 (the locked version)
+- no-op`) and a stale tree is replaced by `npm ci`.  Bumping it is a two-file commit, the same
+shape as `pyproject.toml` + `uv.lock`:
+
+```bash
+npm install jsdom@29.2.0 && npm install --package-lock-only   # then commit both files
+bash scripts/ci/jsdom_install.sh --status                     # locked vs installed; installs nothing
+```
+
+`tests/test_ci_contract.py` refuses the two files drifting apart, an exact-version spec turning
+back into a range, the script losing `npm ci`, and the cache key losing the lock file.
 
 ## 5. Releases: versioning, the changelog and the tag
 

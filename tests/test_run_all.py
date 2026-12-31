@@ -149,9 +149,15 @@ def test_the_repository_itself_passes_the_precondition() -> None:
 
 def test_discovers_every_workflow_of_the_repository() -> None:
     jobs = rw.load_jobs(rw.discover_workflows(REPO))
-    # ci + benchmark gate a commit; release (mini-me4.6) gates a tag, and `make ci` still plans
+    # ci + benchmark gate a commit; security (mini-hv3.4) audits the locked dependencies on every
+    # commit and on a weekly schedule; release (mini-me4.6) gates a tag, and `make ci` still plans
     # it - its steps notice they are off a v* tag and report a clean no-op.
-    assert {j.workflow for j in jobs} == {"benchmark.yml", "ci.yml", "release.yml"}
+    assert {j.workflow for j in jobs} == {
+        "benchmark.yml",
+        "ci.yml",
+        "release.yml",
+        "security.yml",
+    }
     # The coverage job matrices over Python; every row is a job as far as a runner is concerned.
     coverage = [j for j in jobs if j.job_id == "test"]
     assert len(coverage) >= 2
@@ -743,9 +749,20 @@ def test_ci_workflow_keeps_the_runner_wiring_visible() -> None:
 
 
 def test_ci_dir_is_gitignored() -> None:
-    ignored = (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()
-    assert ".ci/" in [line.strip() for line in ignored]
-    assert "mact.log" in [line.strip() for line in ignored]
+    """The scratch directory is scratch - with one committed exception.
+
+    `.ci/*` rather than `.ci/` so that `.ci/audit-ignore.toml` (mini-hv3.4) can be un-ignored:
+    git cannot re-include a file whose parent directory is excluded, and an audit exception list
+    nobody can `git log` is not an exception list.
+    """
+    ignored = [
+        line.strip() for line in (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()
+    ]
+    assert ".ci/*" in ignored or ".ci/" in ignored
+    assert "!.ci/audit-ignore.toml" in ignored, (
+        "the audit's exception file has to be committed: un-ignore it here"
+    )
+    assert "mact.log" in ignored
 
 
 def test_hook_source_calls_run_all(tmp_path: Path) -> None:

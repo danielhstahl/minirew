@@ -569,7 +569,8 @@ make quick                # pytest without coverage and without the slow-marked 
 make floor                # print every declared coverage floor and whether the guard accepts it
 make bench                # benchmarks, failing on a >20% regression vs benchmarks/baseline.json
 make bench-update         # re-record the baseline on this machine, then commit the diff
-make ci                   # both workflows, locally, via act-mcp (act -> local fallback)
+make audit                # uv.lock against the published advisories (exceptions: .ci/audit-ignore.toml)
+make ci                   # every workflow, locally, via act-mcp (act -> local fallback)
 make hooks                # post-commit hook that runs `make ci` after every commit
 make fixtures             # verify the vendored reference fixtures against their manifest
 make fixtures-refresh     # re-record that manifest after a deliberate fixture change
@@ -593,7 +594,9 @@ scripts/ci/lint.sh              # ruff check + format check + mypy
 scripts/ci/check_coverage_floor.py    # the coverage floor guard, one verdict line
 scripts/ci/bench.sh --compare    # benchmarks against the committed benchmarks/baseline.json
 scripts/ci/bench.sh --update     # re-record the baseline on this machine
-scripts/ci/run_all.sh            # both workflows, after a commit, through act-mcp (--list, --dryrun)
+scripts/ci/audit.sh              # the locked dependency set against the published advisories
+scripts/ci/lock_check.sh         # does uv.lock still match pyproject.toml (the lint job's first step)
+scripts/ci/run_all.sh            # every workflow, after a commit, through act-mcp (--list, --dryrun)
 scripts/dev/install-hooks.sh     # install the post-commit hook that runs the line above
 scripts/dev/fixtures.py --check  # verify tests/fixtures/ against tests/fixtures/expected.json
 scripts/dev/fetch_fixtures.sh    # re-pull tests/fixtures/ from the pinned upstream commit
@@ -633,8 +636,8 @@ including the 12 ms headroom and MSO's 11.78 ms sub-to-sub delay
 
 ### Running the workflows locally (act-mcp)
 
-Because there is an MCP action runner configured (`.pi/mcp.json` -> `act-mcp`), the coverage
-and benchmark workflows are meant to run after **every** commit, not only on the hosted
+Because there is an MCP action runner configured (`.pi/mcp.json` -> `act-mcp`), the coverage,
+benchmark and audit workflows are meant to run after **every** commit, not only on the hosted
 runners: `make ci` runs every workflow locally (`scripts/ci/run_all.sh`, per-job pass/fail,
 logs and `summary.json` under the gitignored `.ci/`), and `make hooks` installs a post-commit
 hook that runs it for you. Runner precedence is act-mcp (CLI, then the MCP endpoint) -> `act` ->
@@ -677,7 +680,9 @@ every step is one call into `scripts/ci`. `ci.yml` holds **lint and types** and
 **tests and coverage** on 3.11-3.13 (`scripts/ci/test.sh --no-lint`, artifact
 `coverage-py<version>/coverage.xml`, plus a Codecov upload when the `CODECOV_TOKEN` secret
 is set); `benchmark.yml` holds the **benchmark** job (see below), so a timing regression is
-its own red X. Every job installs with `uv sync --frozen` from the committed lock file, via
+its own red X, and `security.yml` holds the **dependency audit** (`make audit`, one call into
+`scripts/ci/audit.sh`) on every commit plus a weekly schedule, because the advisory against a
+pinned version is usually published after the commit that pinned it (§4.5). Every job installs with `uv sync --frozen` from the committed lock file, via
 `actions/checkout` + `actions/setup-python` + `astral-sh/setup-uv` - each pinned to a full commit
 SHA with its version in a comment, so no upstream retag can change what runs without a diff - and
 no ad-hoc system Python (`docs/ci.md` §4.2). Every job also declares `timeout-minutes`, and the

@@ -130,7 +130,21 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
           node-version: "20"
-      - name: Install jsdom (optional; the render check skips without it)
+      # The render check's one Node dependency is pinned (package.json + package-lock.json,
+      # mini-hv3.4), so the tree it installs is worth caching: the key is the lock file, so the
+      # tree changes exactly when the pinned jsdom does and never between two identical commits.
+      # A warm hit is also what makes `scripts/ci/jsdom_install.sh` a no-op instead of an install.
+      - name: Cache the jsdom tree (keyed on package-lock.json)
+        uses: actions/cache@5133f8478ae37519f216edff3829e4b9a478972f  # v4.4.3
+        with:
+          path: .ci/jsdom/node_modules
+          key: jsdom-${{ runner.os }}-node20-${{ hashFiles('package-lock.json') }}
+          restore-keys: jsdom-${{ runner.os }}-node20-
+      # `npm ci` against those two files, or - with no npm, no registry, or an already-installed
+      # tree at the locked version - nothing at all, said out loud either way. It always exits 0:
+      # a runner with no jsdom loses the render half of the console check and says so; it does
+      # not lose the coverage job.
+      - name: Install jsdom (pinned; the render check skips without it)
         run: bash scripts/ci/jsdom_install.sh
       - name: Web console check (render + SSE smoke)
         run: bash scripts/ci/web_check.sh
@@ -185,3 +199,5 @@ jobs:
 
   # The benchmark job is a separate workflow: see .github/workflows/benchmark.yml.  It runs
   # on the same triggers, so "every commit" still means lint + tests + coverage + benchmarks.
+  # The dependency audit is a third: see .github/workflows/security.yml (plus a weekly
+  # schedule), alongside this job rather than replacing any part of it.

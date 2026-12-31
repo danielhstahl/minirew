@@ -1,0 +1,42 @@
+# Exceptions for the dependency audit (`mini-hv3.4`)
+#
+# `bash scripts/ci/audit.sh` (== `make audit`, == the Audit job in
+# .github/workflows/security.yml) audits everything in uv.lock against published advisories and
+# exits non-zero on a high or critical one. This file is where "that one does not apply here"
+# gets said out loud, in writing, with an expiry date - which is the whole point: an exception
+# nobody wrote down is indistinguishable from an audit nobody reads.
+#
+# So the file is committed, and being *committed* matters: an ignore list in a gitignored
+# directory is a local mute button. `.gitignore` ignores `.ci/*` and un-ignores exactly this
+# path for that reason, and tests/test_ci_contract.py fails if it goes back into the ignore set.
+#
+# An entry:
+#
+#   [[exception]]
+#   id      = "GHSA-rr9w-vmjp-9cg9"   # required - the advisory's GHSA or CVE id
+#   package = "pillow"                # optional - scope it to one package (recommended)
+#   reason  = "..."                   # required, >= 20 chars: why this is not actionable here
+#   expires = "2026-04-01"            # required, ISO date: the day this stops being true
+#   tracker = "mini-hv3.4"            # optional - the issue doing the work
+#
+# Four rules, all enforced by scripts/ci/audit_report.py, and all of them fail the run:
+#
+#   * no `reason` (or one under 20 characters) - "will fix" is not a reason;
+#   * no `expires`, or one that is not an ISO date - an exception that never expires is permanent;
+#   * an `expires` in the past - the advisory is live again and somebody has to look at it;
+#   * an entry that matches nothing in the report - the advisory was fixed, or the id/package
+#     drifted, and an exception watching nothing is dead weight that reads as cover.
+#
+# Only high and critical advisories fail the build. A moderate or low one is printed in the same
+# table, marked informational, and left alone: a gate that cries about every local DoS quickly
+# becomes a gate that gets re-run until it goes green.
+#
+# There are no exceptions in force right now, which is the state to keep. The commented example
+# below is the shape to copy when there is one.
+
+# [[exception]]
+# id = "GHSA-0000-0000-0000"
+# package = "example-package"
+# reason = "upstream has not released a fix; the parser is never given untrusted input here"
+# expires = "2026-07-01"
+# tracker = "mini-hv3.4"

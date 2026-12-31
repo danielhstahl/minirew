@@ -1,0 +1,9 @@
+{
+  "comment": "Planted fixture for tests/test_ci_contract.py: a pip-audit report with nothing to report. The ids below are deliberately fake (GHSA-0000-...) so a fixture can never be mistaken for a live advisory.",
+  "dependencies": [
+    { "name": "numpy", "version": "2.1.0", "vulns": [] },
+    { "name": "pillow", "version": "13.0.0", "vulns": [] },
+    { "name": "sounddevice", "version": "0.5.1", "vulns": [] }
+  ],
+  "fixes": []
+}

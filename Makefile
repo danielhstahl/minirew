@@ -31,7 +31,7 @@ BOOTSTRAP_ARGS ?=
 .PHONY: help bootstrap install sync lock lock-check lint lint-fix format type test quick cov floor bench bench-update \
         smoke ci hooks fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots \
         optimize-check report-goldens web-check headless-check deploy-check quickstart-check \
-        release-check release-mode release-build release-notes clean help-ci
+        release-check release-mode release-build release-notes audit audit-raw clean help-ci
 
 help: ## show these targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -51,6 +51,12 @@ lock: ## re-record uv.lock from pyproject.toml (commit it together with pyprojec
 
 lock-check: ## the lock-drift gate: uv.lock must still match pyproject.toml (the lint job's first step)
 	bash scripts/ci/lock_check.sh
+
+audit: ## the dependency audit: everything uv.lock pins, against the published advisories (mini-hv3.4)
+	bash scripts/ci/audit.sh
+
+audit-raw: ## the same audit against the synced .venv instead of uv.lock (a box with no uv)
+	bash scripts/ci/audit.sh --venv
 
 lint: ## ruff check + ruff format --check + mypy (what the lint job runs)
 	bash scripts/ci/lint.sh
@@ -152,8 +158,10 @@ help-ci: ## show which CI job runs which target
 	@echo "lint      -> make lint          (ruff check, ruff format --check, mypy src)"
 	@echo "test      -> make test          (uv sync, floor guard, pytest --cov at $(COV_FAIL_UNDER)% + smoke)"
 	@echo "benchmark -> make bench         (scripts/benchmark/run_benchmarks.py + compare.py, .github/workflows/benchmark.yml)"
+	@echo "audit     -> make audit         (scripts/ci/audit.sh: the locked set vs the published advisories, .github/workflows/security.yml)"
 	@echo "(guard)   -> make floor         (scripts/ci/check_coverage_floor.py)"
 	@echo "(guard)   -> make lock-check    (scripts/ci/lock_check.sh: uv.lock matches pyproject.toml, mini-hv3.1)"
+	@echo "(guard)   -> make audit         (scripts/ci/audit.sh: uv.lock vs the published advisories - .github/workflows/security.yml, mini-hv3.4)"
 	@echo "(guard)   -> make fixtures      (scripts/dev/fixtures.py: vendored reference data vs its manifest)"
 	@echo "(docs)    -> make addrmap       (scripts/dev/minidsp_addrmap.py: Flex HT word map -> data/)"
 	@echo "(docs)    -> make spike         (scripts/dev/minidsp_spike.py: the Flex HT XML proofs)"

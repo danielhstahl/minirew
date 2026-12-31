@@ -29,6 +29,31 @@ tag.
 
 ### Added
 
+* **The dependency audit, and a pinned jsdom for the render check (`mini-hv3.4`).** Nothing in
+  this repository looked at the dependency tree for known vulnerabilities, and the one
+  network-dependent step of the test job installed an unpinned `jsdom` - so the check that proves
+  the console still paints could change behaviour between two identical commits.
+  `scripts/ci/audit.sh` (== `make audit`) exports the locked set with
+  `uv export --frozen`, runs it through pip-audit, looks each advisory up at osv.dev for the
+  severity pip-audit does not report, prints a per-advisory table to the log and
+  `$GITHUB_STEP_SUMMARY`, uploads the raw report and the verdict as artifacts, and exits non-zero
+  on an unexpired high or critical advisory - an advisory whose rating could not be read fails
+  too, because "the service was busy" is not a clean bill of health. Exceptions live in the
+  committed `.ci/audit-ignore.toml`, each carrying an id, a reason and an expiry date; an expired
+  exception, a stub reason, or an exception that matches nothing fails the run with its reason
+  printed, so the ignore file cannot quietly become a mute button. The verdict itself is
+  `scripts/ci/audit_report.py` and a saved report replays offline with `--report`. It runs from a
+  new `.github/workflows/security.yml` - one thin Audit job, same pinned actions, one
+  `bash scripts/ci/audit.sh` step - on every commit *and* weekly, because an advisory is normally
+  published after the commit that pinned the version; the coverage job and the benchmark job are
+  untouched and pinned step-for-step so an audit job cannot quietly stand in for either. And the
+  render check now installs from committed `package.json` + `package-lock.json` with `npm ci`
+  (jsdom 29.1.1, `lockfileVersion` 3), the installed tree cached in `ci.yml` keyed on
+  `hashFiles('package-lock.json')`, second run a no-op, still exit 0 with npm or the registry
+  missing - it just says out loud which half it skipped. Guard tests run the script for real: a
+  planted high advisory, an expired exception, an unused one and a stub reason all refuse to go
+  green. Documented in [`docs/ci.md` §4.5-§4.6](ci.md#45-the-dependency-audit-a-pin-is-only-as-safe-as-the-advisory-against-it).
+
 * **Hardened workflow files: per-job timeouts, SHA-pinned actions, a retrying install
   (`mini-hv3.3`).** Three ways a green tree could still waste a runner or lie about what ran, all
   closed at once. Every job in `.github/workflows/ci.yml`, `benchmark.yml` and `release.yml` now

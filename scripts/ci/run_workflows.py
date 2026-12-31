@@ -830,6 +830,9 @@ LOCAL_USES = {
     "actions/setup-python": "the interpreter is .venv/bin/python (scripts/ci/uv_env.sh)",
     "astral-sh/setup-uv": "uv is on PATH or uv_env.sh falls back to pip",
     "actions/upload-artifact": "copied to .ci/artifacts/",
+    # A local run has no runner cache to restore, which is the same state as a runner's first ever
+    # job: the step that needs the tree installs it. Nothing to stand in for.
+    "actions/cache": "no runner cache here - the step that needs the tree installs it",
 }
 
 
