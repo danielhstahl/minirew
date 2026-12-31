@@ -29,7 +29,7 @@ BOOTSTRAP_ARGS ?=
 
 .DEFAULT_GOAL := help
 .PHONY: help bootstrap install sync lock lock-check lint lint-fix format type test quick cov floor bench bench-update \
-        smoke ci hooks fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots \
+        smoke ci hooks hooks-status ci-status fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots \
         optimize-check report-goldens web-check headless-check deploy-check quickstart-check \
         release-check release-mode release-build release-notes audit audit-raw clean help-ci
 
@@ -100,6 +100,12 @@ ci: ## run every workflow (coverage, benchmarks, release) locally: act-mcp -> ac
 
 hooks: ## install the post-commit hook that runs `make ci` after every commit
 	bash scripts/dev/install-hooks.sh
+
+hooks-status: ## is the after-commit hook installed and current, and did HEAD get checked?
+	bash scripts/ci/hook_status.sh
+
+ci-status: ## the same three answers as hooks-status: hook, runner, HEAD's run record (.ci/last-run.json)
+	bash scripts/ci/hook_status.sh
 
 fixtures: ## verify the vendored miniDSP/REW/MSO fixtures against tests/fixtures/expected.json
 	$(PYTHON) scripts/dev/fixtures.py --check
@@ -178,6 +184,8 @@ help-ci: ## show which CI job runs which target
 	@echo "(release) -> make release-notes  (the changelog section this version ships)"
 	@echo "ci        -> make ci            (scripts/ci/run_all.sh: ci.yml + benchmark.yml, through act-mcp)"
 	@echo "hooks     -> make hooks         (post-commit hook that runs make ci; docs/ci.md)"
+	@echo "hooks-status -> make hooks-status (hook installed + current, the runner, HEAD's .ci/last-run.json)"
+	@echo "ci-status -> make ci-status      (the same check: it answers 'was this commit checked, and how')"
 	@echo "doctor    -> make doctor        (minirew doctor: is this box ready to measure, mini-hv3.2)"
 	@echo "bootstrap -> make bootstrap     (scripts/setup/bootstrap.sh: bare clone to a green quick run, mini-hv3.5)"
 	@echo "             it is the install plus the quick suite; the coverage floor and the benchmarks are 'make ci'"

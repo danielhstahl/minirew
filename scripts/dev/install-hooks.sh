@@ -4,6 +4,9 @@
 #
 #   scripts/dev/install-hooks.sh            install scripts/dev/post-commit into the hooks dir
 #   scripts/dev/install-hooks.sh --status   is it installed, and does it match the source?
+#   scripts/dev/install-hooks.sh --status --json
+#                                          the same answer as one JSON object, for
+#                                          scripts/ci/hook_status.sh and `minirew doctor`
 #   scripts/dev/install-hooks.sh --remove   uninstall (only ever removes our own block)
 #   scripts/dev/install-hooks.sh --dir DIR  install into DIR instead, and point
 #                                           core.hooksPath at it (kept in .git/config, so it
@@ -24,11 +27,13 @@ END_MARKER="<<< minirew act-mcp post-commit <<<"
 HOOK="post-commit"
 MODE="install"
 FORCE=0
+JSON=0
 HOOKS_DIR=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --status) MODE="status" ;;
+    --json) JSON=1 ;;
     --remove) MODE="remove" ;;
     --force) FORCE=1 ;;
     --dir)
@@ -37,11 +42,11 @@ while [[ $# -gt 0 ]]; do
       HOOKS_DIR="$1"
       ;;
     -h | --help)
-      sed -n '2,20p' "$0"
+      sed -n '2,23p' "$0"
       exit 0
       ;;
     *)
-      echo "usage: $0 [--status|--remove|--force|--dir DIR]" >&2
+      echo "usage: $0 [--status [--json]|--remove|--force|--dir DIR]" >&2
       exit 2
       ;;
   esac
@@ -119,20 +124,35 @@ remove() {
 }
 
 status() {
+  # Four answers, not two: "not installed" and "installed but stale" need different fixes
+  # printed next to them, and a foreign hook needs no fix from us at all.  --json says the
+  # same four as one object, which is what scripts/ci/hook_status.sh reads.
+  local state text
   if [[ ! -e "$target" ]]; then
-    echo "install-hooks: not installed ($target does not exist)"
-    exit 1
-  fi
-  if ! grep -qF "$MARKER" "$target"; then
-    echo "install-hooks: $target exists but is not ours (--status cannot judge it)"
-    exit 1
-  fi
-  if diff <(block) "$target" >/dev/null 2>&1; then
-    echo "install-hooks: installed and current ($target)"
+    state="missing"
+    text="not installed ($target does not exist) - install it with: make hooks"
+  elif ! grep -qF "$MARKER" "$target"; then
+    state="foreign"
+    text="$target exists but is not ours (--status cannot judge it)"
+  elif diff <(block) "$target" >/dev/null 2>&1; then
+    state="current"
+    text="installed and current ($target)"
   else
-    echo "install-hooks: installed but STALE - $SOURCE changed since; re-run to update"
-    exit 1
+    state="stale"
+    text="installed but STALE - $SOURCE changed since; re-install with: make hooks"
   fi
+  if [[ "$JSON" == 1 ]]; then
+    # Hand-built rather than piped through a JSON tool: this script runs on a bare clone,
+    # where the only thing guaranteed to exist is bash and git.
+    printf '{"installed": %s, "ours": %s, "current": %s, "state": "%s", "path": "%s", "source": "%s", "detail": "install-hooks: %s"}\n' \
+      "$([[ "$state" == missing ]] && echo false || echo true)" \
+      "$([[ "$state" == foreign || "$state" == missing ]] && echo false || echo true)" \
+      "$([[ "$state" == current ]] && echo true || echo false)" \
+      "$state" "$target" "$SOURCE" "$text"
+  else
+    echo "install-hooks: $text"
+  fi
+  [[ "$state" == current ]] || exit 1
 }
 
 case "$MODE" in

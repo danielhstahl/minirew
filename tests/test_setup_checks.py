@@ -632,7 +632,69 @@ class TestStoreRemoteHook:
         result = check_remote(make_box(tmp_path, remote_url="http://box:8080", token="wrong"))
         assert result.status == FAIL and "MINIREW_API_TOKEN" in result.hint
 
-    def test_the_hook_check_delegates_to_the_installer(self, tmp_path: Path) -> None:
+    def test_the_hook_check_delegates_to_hook_status_sh(self, tmp_path: Path) -> None:
+        """`mini-hv3.7`: the answers are `hook_status.sh`'s, not a second copy of them."""
+        box = make_box(tmp_path)
+        script = box.repo_root / "scripts" / "ci" / "hook_status.sh"
+        script.parent.mkdir(parents=True)
+        script.write_text(
+            "#!/usr/bin/env bash\n"
+            'echo \'{"ok": false, "exit_code": 3, "problems":'
+            ' ["the recorded run used local, but an act-mcp runner is available here"],'
+            ' "fix": "make hooks", "lines": {}}\'\nexit 3\n',
+            "utf-8",
+        )
+        result = check_hook(box)
+        assert result.status == WARN
+        assert "act-mcp runner is available" in result.detail
+        assert "make hooks" in result.hint
+
+    def test_a_fresh_clone_says_the_ci_check_is_not_installed(self, tmp_path: Path) -> None:
+        """The ticket's sentence, from doctor: not installed, and the one command to fix it."""
+        box = make_box(tmp_path)
+        script = box.repo_root / "scripts" / "ci" / "hook_status.sh"
+        script.parent.mkdir(parents=True)
+        script.write_text(
+            "#!/usr/bin/env bash\n"
+            'echo \'{"ok": false, "exit_code": 1, "problems":'
+            ' ["after-commit CI check not installed: make hooks",'
+            ' "no run is recorded for HEAD (abc123)"], "fix": "make hooks", "lines": {}}\'\n'
+            "exit 1\n",
+            "utf-8",
+        )
+        result = check_hook(box)
+        assert result.status == WARN
+        assert result.detail.startswith("after-commit CI check not installed: make hooks")
+        assert "make hooks" in result.hint
+
+    def test_a_hooked_and_checked_tree_is_ok(self, tmp_path: Path) -> None:
+        box = make_box(tmp_path)
+        script = box.repo_root / "scripts" / "ci" / "hook_status.sh"
+        script.parent.mkdir(parents=True)
+        script.write_text(
+            "#!/usr/bin/env bash\n"
+            'echo \'{"ok": true, "exit_code": 0, "problems": [],'
+            ' "lines": {"hook": ["OK", "installed and current"],'
+            ' "runner": ["OK", "act-mcp (mcp http://localhost:59054/mcp)"],'
+            ' "heartbeat": ["OK", "HEAD abc123 checked by post-commit"]}}\'\n',
+            "utf-8",
+        )
+        result = check_hook(box)
+        assert result.status == OK
+        assert "checked by post-commit" in result.detail and "act-mcp" in result.detail
+
+    def test_a_hook_status_script_that_answers_nothing_is_a_warning(self, tmp_path: Path) -> None:
+        box = make_box(tmp_path)
+        script = box.repo_root / "scripts" / "ci" / "hook_status.sh"
+        script.parent.mkdir(parents=True)
+        script.write_text("#!/usr/bin/env bash\necho 'not json at all'\n", "utf-8")
+        result = check_hook(box)
+        assert result.status == WARN and "did not answer" in result.detail
+
+    def test_the_hook_check_falls_back_to_the_installer_on_an_older_tree(
+        self, tmp_path: Path
+    ) -> None:
+        """A checkout predating `hook_status.sh` still gets an answer, not a crash."""
         box = make_box(tmp_path)
         script = box.repo_root / "scripts" / "dev" / "install-hooks.sh"
         script.parent.mkdir(parents=True)
@@ -653,6 +715,11 @@ class TestStoreRemoteHook:
 
     def test_no_hook_script_is_a_skip(self, tmp_path: Path) -> None:
         assert check_hook(make_box(tmp_path)).status == SKIP
+
+    def test_the_hook_check_asks_the_status_script_that_ships(self) -> None:
+        """The delegation target exists, and answers `--json` here (docs/cli.md's `hook` row)."""
+        assert (REPO / setup_checks.HOOK_STATUS_SCRIPT).is_file()
+        assert setup_checks.HOOK_STATUS_SCRIPT.name == "hook_status.sh"
 
 
 # ---------------------------------------------------------------------------------

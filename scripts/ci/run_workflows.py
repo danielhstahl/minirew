@@ -18,13 +18,16 @@ a silent no-op.  It is a fallback, not a replacement: no isolation, no other Pyt
 and ``uses:`` steps it cannot emulate are reported as ``skipped`` with a reason.
 
 Everything writes to ``.ci/`` (gitignored): one log per job, ``.ci/summary.json`` with the
-per-job verdicts, and ``.ci/artifacts/`` for what an ``upload-artifact`` step would have
+per-job verdicts, ``.ci/last-run.json`` as the heartbeat (which commit this run checked, on
+which runner, with what result and how long it took - ``scripts/ci/hook_status.sh`` reads
+it), and ``.ci/artifacts/`` for what an ``upload-artifact`` step would have
 uploaded.  The exit code is the point: **0** everything passed, **1** something failed,
 **2** the workspace is not runnable (the ``mact.log`` "no ``.github`` directory" case),
 **3** the required act-mcp runner is not reachable (``--require-mcp``).
 
 Useful with: ``--list`` (what would run, on which runner), ``--dryrun``, ``--workflow ci``
-(one workflow only), ``--job test``.
+(one workflow only), ``--job test``.  ``--no-record`` / ``MINIREW_HEARTBEAT=0`` runs without
+writing the heartbeat.
 
 Nothing here reimplements Actions: this only *launches* the two workflows that
 ``.github/workflows/*.yml`` declare, and those delegate to ``scripts/ci/*.sh`` like every
@@ -49,6 +52,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -350,8 +354,19 @@ def act_binary() -> str:
     return shutil.which("act") or ""
 
 
+def requested_runner(explicit: str = "") -> str:
+    """The runner the caller asked for: ``--runner`` wins, then ``$MINIREW_RUNNER``.
+
+    The environment form is what the post-commit hook passes down (and what a test uses to
+    pin a runner without restating the whole command line); an empty answer means "auto",
+    which is the same thing as asking nothing.
+    """
+    return (explicit or os.environ.get("MINIREW_RUNNER", "")).strip()
+
+
 def detect_runner(root: Path, requested: str = "", require_mcp: bool = False) -> Runner:
     """Pick the runner.  act-mcp first, always - that is the rule this file exists for."""
+    requested = requested_runner(requested)
     requested = {"mcp": "act-mcp", "mact": "act-mcp", "actmcp": "act-mcp"}.get(requested, requested)
     if requested not in ("", "act-mcp", "act", "local"):
         raise ConfigError(f"--runner must be one of act-mcp, act, local (got {requested!r})")
@@ -1170,6 +1185,129 @@ def write_outputs(results: list[JobResult], runner: Runner, ci_dir: Path) -> Pat
 
 
 # ---------------------------------------------------------------------------------------
+# the heartbeat: ".ci/last-run.json" - "was *this commit* checked, and with what result?"
+# ---------------------------------------------------------------------------------------
+
+#: The heartbeat's file name inside ``--ci-dir``.  One file, always for the current HEAD:
+#: `scripts/ci/hook_status.sh` reads it, so a hook that died or a clone that never installed
+#: one leaves an answer behind instead of silence.
+HEARTBEAT_NAME = "last-run.json"
+
+#: Who recorded the run.  The hook sets this; anything else is somebody typing `make ci`.
+RUN_BY_ENV = "MINIREW_RUN_BY"
+#: Set to 0 to keep a run from recording itself (the record is a fact, not a requirement).
+HEARTBEAT_ENV = "MINIREW_HEARTBEAT"
+
+
+def iso(epoch: float) -> str:
+    """UTC to the second, ``2026-12-31T05:17:04Z`` - sortable, and readable in a log."""
+    return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def git_head(root: Path) -> tuple[str, str]:
+    """``(commit, branch)`` for ``root``; empty strings when there is no commit yet.
+
+    A post-commit hook always has a HEAD, but the runner is also ``make ci`` on a bare
+    directory, and a heartbeat that could not name its commit says so by leaving the field
+    empty rather than inventing a sha.
+    """
+    out: list[str] = []
+    for args in (["HEAD"], ["--abbrev-ref", "HEAD"]):
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", *args],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return "", ""
+        out.append(proc.stdout.strip() if proc.returncode == 0 else "")
+    sha, branch = out[0], out[1]
+    return sha, ("" if branch == "HEAD" else branch)
+
+
+def heartbeat_payload(
+    results: list[JobResult],
+    runner: Runner,
+    *,
+    root: Path,
+    started: float,
+    finished: float,
+    exit_code: int,
+    requested: str = "",
+    require_mcp: bool = False,
+    dryrun: bool = False,
+) -> dict[str, Any]:
+    """The record itself: which commit, which runner, which jobs, how long it took.
+
+    Everything in here is a fact about the run that just happened - including ``runner``,
+    which is what makes "it fell back to local" answerable after the fact instead of
+    something the operator has to remember.
+    """
+    state, summary = verdict(results)
+    commit, branch = git_head(root)
+    counts = {
+        status: sum(1 for r in results if r.status == status) for status in (PASS, FAIL, SKIPPED)
+    }
+    return {
+        "schema": 1,
+        "commit": commit,
+        "short_commit": commit[:12],
+        "branch": branch,
+        "recorded_by": os.environ.get(RUN_BY_ENV, "").strip() or "run_all",
+        "runner": runner.kind,
+        "runner_detail": runner.detail,
+        "requested_runner": requested,
+        "require_mcp": require_mcp,
+        "dryrun": dryrun,
+        "result": state,
+        "summary": summary,
+        "counts": {PASS: counts[PASS], FAIL: counts[FAIL], SKIPPED: counts[SKIPPED]},
+        "workflows": sorted({r.workflow for r in results}),
+        "jobs": [r.as_dict() for r in results],
+        "started_at": iso(started),
+        "finished_at": iso(finished),
+        "duration_seconds": round(max(0.0, finished - started), 2),
+        "exit_code": exit_code,
+        "workspace": str(root),
+        "hostname": socket.gethostname(),
+    }
+
+
+def write_heartbeat(ci_dir: Path, payload: dict[str, Any]) -> Path:
+    """Write ``.ci/last-run.json`` - atomically, so a reader never sees half a record.
+
+    The record is written with ``os.replace`` from a private temp file: a run that is killed
+    mid-write leaves the previous record intact (stale is fine, half-written is not - a
+    reader would call it "no record" and blame the hook).
+    """
+    ci_dir.mkdir(parents=True, exist_ok=True)
+    path = ci_dir / HEARTBEAT_NAME
+    tmp = path.with_name(f"{HEARTBEAT_NAME}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def record_run(ci_dir: Path, payload: dict[str, Any]) -> tuple[Path | None, str]:
+    """Write the heartbeat and *never* raise: ""  or ``(path, "")``.
+
+    The record describes a run that has already been printed. A filesystem that refuses it,
+    or a payload that will not serialise, must not change that run's exit code or hide its
+    output, so everything here is caught and reported as one line on stderr.
+    """
+    try:
+        return write_heartbeat(ci_dir, payload), ""
+    except Exception as exc:  # noqa: BLE001 - a broken heartbeat may never break a run
+        print(
+            f"note: could not write {HEARTBEAT_NAME}: {type(exc).__name__}: {exc}", file=sys.stderr
+        )
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+# ---------------------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------------------
 
@@ -1217,11 +1355,17 @@ def parser() -> argparse.ArgumentParser:
         default=os.environ.get("CI_DIR", ".ci"),
         help="where to put logs and summary.json (default .ci)",
     )
+    p.add_argument(
+        "--no-record",
+        action="store_true",
+        help=f"do not write the {HEARTBEAT_NAME} heartbeat for this run (${{{HEARTBEAT_ENV}}}=0 does the same)",
+    )
     p.add_argument("--workspace", default=str(ROOT), help=argparse.SUPPRESS)
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
+    started = time.time()
     args = parser().parse_args(argv)
     root = Path(args.workspace).resolve()
     global ROOT  # noqa: PLW0603 - the runners all resolve paths off it
@@ -1242,7 +1386,6 @@ def main(argv: list[str] | None = None) -> int:
         code = 3 if args.require_mcp or args.runner == "act-mcp" else 2
         print(f"run_all: {exc}", file=sys.stderr)
         return code
-
     ci_dir = root / args.ci_dir
     log_dir = ci_dir / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -1288,12 +1431,35 @@ def main(argv: list[str] | None = None) -> int:
     print(table(results))
     path = write_outputs(results, runner, ci_dir)
     state, summary = verdict(results)
+    code = 0 if state == "OK" else 1
     print()
     print(f"run_all: {state} - {summary}")
     print(f"run_all: details in {path}")
-    if state == "OK":
-        return 0
-    return 1
+
+    # The heartbeat goes down last: everything the operator and the hook need to see has
+    # already been printed, and a record that cannot be written is a note on stderr - never
+    # a different exit code for a run that already reported its own verdict.
+    if os.environ.get(HEARTBEAT_ENV, "1") != "0" and not args.no_record:
+        payload = heartbeat_payload(
+            results,
+            runner,
+            root=root,
+            started=started,
+            finished=time.time(),
+            exit_code=code,
+            requested=requested_runner(args.runner),
+            require_mcp=args.require_mcp,
+            dryrun=args.dryrun,
+        )
+        heartbeat, why = record_run(ci_dir, payload)
+        if heartbeat is not None:
+            print(f"run_all: heartbeat -> {heartbeat}")
+        elif why:
+            print(
+                f"run_all: the run is still reported above; only {HEARTBEAT_NAME} failed",
+                file=sys.stderr,
+            )
+    return code
 
 
 if __name__ == "__main__":

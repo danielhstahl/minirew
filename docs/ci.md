@@ -22,6 +22,7 @@ bash scripts/setup/bootstrap.sh --dry-run # what a fresh clone needs, planned ou
 bash scripts/ci/run_all.sh          # every workflow, best available runner  (== `make ci`)
 bash scripts/ci/run_all.sh --list   # what would run, and where - runs nothing
 bash scripts/dev/install-hooks.sh   # git runs run_all.sh after every commit  (== `make hooks`)
+bash scripts/ci/hook_status.sh      # was the last commit actually checked?     (== `make ci-status`)
 ```
 
 ---
@@ -68,6 +69,7 @@ clean no-op (§ [5](#5-releases-versioning-the-changelog-and-the-tag)).
 | `--runner act-mcp\|act\|local` | force a runner instead of auto-detecting |
 | `--require-mcp` | never fall back: exit `3` if act-mcp did not answer |
 | `--ci-dir PATH` | where the logs go (default `.ci`, `$CI_DIR`) |
+| `--no-record` | run without writing the `.ci/last-run.json` heartbeat (§ [2.1](#21-the-heartbeat-ci-last-runjson-and-make-ci-status)) |
 
 Exit codes - the hook and any caller key off these:
 
@@ -80,7 +82,9 @@ Exit codes - the hook and any caller key off these:
 
 Everything it produces goes under `.ci/`, which is gitignored (with one exception, below): `.ci/logs/<workflow>__<job>.log`
 (one per job, plus one per workflow for the act/act-mcp runners), `.ci/summary.json`
-(the per-job verdicts, machine-readable), `.ci/artifacts/` (what an `upload-artifact` step
+(the per-job verdicts, machine-readable), `.ci/last-run.json` (the **heartbeat**: which
+commit this run checked, on which runner, with what result - § [2.1](#21-the-heartbeat-ci-last-runjson-and-make-ci-status)),
+`.ci/artifacts/` (what an `upload-artifact` step
 would have uploaded: `coverage.xml`, `smoke-report.json`, `benchmarks/last.json`,
 `audit-report.json`), and `.ci/post-commit.log` when the hook runs it in the background.
 The one committed thing in there is `.ci/audit-ignore.toml`, the audit's exception list - a
@@ -151,12 +155,84 @@ Knobs (environment wins over `git config`):
 MACT_HOOK=0 git commit ...          # skip the hook for this commit
 MACT_HOOK_ASYNC=1 git commit ...    # run in the background -> .ci/post-commit.log
 MACT_WORKFLOW=benchmark git commit  # only one workflow after the commit
+MINIREW_RUNNER=local git commit ... # force a runner for this one commit
 git config mact.runner local        # force a runner for this clone
 git config mact.require-mcp true    # never fall back to the local runner
 ```
 
+`MINIREW_RUNNER` is `run_all.sh`'s own knob (`--runner` in env form) and the hook passes it
+on, so `MINIREW_RUNNER=local make ci` and `MINIREW_RUNNER=local git commit ...` force the
+same runner.
+
 `git commit --no-verify` does **not** skip `post-commit` (a git fact, not a bug): use
-`MACT_HOOK=0`.
+`MACT_HOOK=0`.  Skipping is honest but not free: nothing runs, so nothing is recorded, and
+`make ci-status` will tell you HEAD was never checked (§ 2.1).
+
+### 2.1 The heartbeat: `.ci/last-run.json`, and `make ci-status`
+
+A hook that was never installed, and a hook that died halfway, look exactly the same from the
+outside: silence.  So every run records itself.  `scripts/ci/run_all.sh` writes
+`.ci/last-run.json` after it prints its table:
+
+```bash
+bash scripts/ci/hook_status.sh      # three lines: hook, runner, HEAD's record (== `make ci-status`)
+bash scripts/ci/hook_status.sh --json   # the same answer as one object (what `minirew doctor` reads)
+make hooks-status                   # the same command, from the Makefile
+```
+
+```
+hook       OK    installed and current (/you/src/minirew/.git/hooks/post-commit)
+runner     OK    act-mcp (mcp http://host.docker.internal:59054/mcp)
+heartbeat  OK    HEAD 9b16dfbac81c checked by post-commit on act-mcp - OK: 3 workflow(s), 6 pass, 0 fail,
+                  2 skipped (412.6s, finished 2026-12-31T05:17:04Z, 8 job(s): 6 pass / 0 fail / 2 skipped)
+```
+
+The record carries the **commit sha**, the **runner** the run actually used
+(`act-mcp` / `act` / `local`), the **workflow set**, the **per-job results**, and
+**started/finished timestamps plus duration** - so "was this commit checked, and how" is a
+question you can ask after the fact instead of one you had to be watching to answer:
+
+```bash
+$ python -c 'import json; r=json.load(open(".ci/last-run.json")); print(r["commit"][:12], r["runner"], r["result"], r["summary"])'
+9b16dfbac81c act-mcp OK 3 workflow(s), 6 pass, 0 fail, 2 skipped
+```
+
+The record is written atomically (`tmp` file, `os.replace`) and inside a `try` that catches
+everything: a record that cannot be written is a note on stderr, never a different exit code
+and never a swallowed table.  And if `run_all.sh` dies before it can write one - an
+interpreter that will not start, a `--require-mcp` refusal - the hook writes a witness with
+`recorded_by: "post-commit (fallback)"`, which `hook_status.sh` reads as "something ran, but
+it proves nothing", not as a pass.
+
+| exit | line | what it means, and the fix |
+| --- | --- | --- |
+| `0` | all three | the hook is installed and current, and HEAD has a green recorded run |
+| `1` | `hook` | missing, stale (older than `scripts/dev/post-commit`) or somebody else's: `make hooks` |
+| `2` | `heartbeat` | HEAD has no trustworthy record: `make hooks`, then commit - or `make ci` |
+| `3` | `heartbeat` | HEAD was checked by `local`/`act` while act-mcp resolves here: `make ci` |
+| `4` | `heartbeat` | the recorded run was not green: read `.ci/logs/` before you push |
+| `5` | - | not a git repository, so there is no HEAD to ask about |
+
+The runner line is what `run_all.sh --list` resolves to, and an explicit choice
+(`git config mact.runner`, `$MINIREW_RUNNER`) is *respected* rather than second-guessed - the
+line says it is forced and names what auto-detection would have picked, so the choice stays
+visible instead of quietly silencing the act-mcp rule.  Nothing here re-runs anything:
+`hook_status.sh` reads records, it does not start containers, which is what makes it cheap
+enough for `minirew doctor` (§ [4.1](#41-make-bootstrap-which-parts-of-ci-the-one-command-covers)) to call.
+
+### 2.2 Self-installing
+
+`make bootstrap` installs the hook as its fourth step (§ 4.1), so a fresh clone is hooked
+before its first commit, and the hook ends every run it makes with the one command that puts
+it back:
+
+```
+post-commit: re-install this hook after a fresh clone with: make hooks   (docs/ci.md 2)
+```
+
+`install-hooks.sh --status` names the same command when it has to complain, and
+`minirew doctor`'s `hook` check delegates to `hook_status.sh`, so a clone without the hook
+hears `after-commit CI check not installed: make hooks` from three directions.
 
 ---
 

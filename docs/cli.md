@@ -155,7 +155,7 @@ The checks, in the order they print (all eleven are named in `--list-checks`):
 | `udev` | `deploy/udev/*.rules` are in `/etc/udev/rules.d` and current; missing ones come with `sudo install … && sudo udevadm control --reload-rules` |
 | `store` | the run store exists, takes a write, and has room in it (`minirew history prune` when it is getting tight) |
 | `remote` | the named control API answers and the token works (`MINIREW_API_TOKEN` when it does not) |
-| `hook` | the act-mcp post-commit hook is installed and still matches its source (`make hooks`) |
+| `hook` | the after-commit act-mcp CI check: hook installed and current, the runner `run_all.sh` resolves to, and whether HEAD has a run recorded in `.ci/last-run.json` - delegated to `scripts/ci/hook_status.sh --json` (`make hooks`, `make ci-status`) |
 
 ## Pointing the CLI at a server
 

@@ -640,7 +640,11 @@ Because there is an MCP action runner configured (`.pi/mcp.json` -> `act-mcp`), 
 benchmark and audit workflows are meant to run after **every** commit, not only on the hosted
 runners: `make ci` runs every workflow locally (`scripts/ci/run_all.sh`, per-job pass/fail,
 logs and `summary.json` under the gitignored `.ci/`), and `make hooks` installs a post-commit
-hook that runs it for you. Runner precedence is act-mcp (CLI, then the MCP endpoint) -> `act` ->
+hook that runs it for you - `make bootstrap` installs it too, so a fresh clone is hooked before
+its first commit. Every run leaves a heartbeat in `.ci/last-run.json` (commit, runner, verdicts,
+timestamps), and `make ci-status` (`scripts/ci/hook_status.sh`) answers "was this commit
+actually checked, on which runner, with what result?" - non-zero when it was not. Runner
+precedence is act-mcp (CLI, then the MCP endpoint) -> `act` ->
 plain local steps, and each fallback is announced rather than silent. **[docs/ci.md](docs/ci.md)
 cover the details** - what act needs (docker, an image, `--dryrun`, why the udev/USB-labelled
 jobs are skipped), how to run one workflow only (`--workflow benchmark`), and the exit codes.

@@ -7,15 +7,22 @@
 # It does nothing but call scripts/ci/run_all.sh, so the hook, `make ci` and the act-mcp
 # runner are the same code path - see docs/ci.md.
 #
+# Every run leaves a heartbeat in .ci/last-run.json (which commit, which runner, what
+# result), which is what `make ci-status` / scripts/ci/hook_status.sh reads to answer
+# "was this commit actually checked?".  Self-installing: `make bootstrap` installs this
+# hook, and the last line it prints is the command that re-installs it.
+#
 # Knobs (all optional, environment wins over git config):
 #   MACT_HOOK=0       skip the hook for this commit          (also: git config mact.skip-hooks true)
 #   MACT_HOOK_ASYNC=1 run the workflows in the background, output -> .ci/post-commit.log
 #   MACT_WORKFLOW=ci  only one workflow (benchmark, ci, ...)
+#   MINIREW_RUNNER=local|act|act-mcp   force a runner (same as scripts/ci/run_all.sh)
 #   git config mact.runner local|act|act-mcp   force a runner instead of auto-detecting
 #   git config mact.require-mcp true           never fall back to the local runner
 #
 # `git commit --no-verify` does NOT skip this hook (that is a git fact, not a bug here): use
-# MACT_HOOK=0 to skip.
+# MACT_HOOK=0 to skip.  Skipping leaves HEAD with no run recorded, and `make ci-status`
+# says so rather than pretending.
 set -uo pipefail # deliberately not -e: a red workflow run must be reported, not truncated
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
@@ -23,8 +30,37 @@ cd "$ROOT" || exit 0
 
 say() { printf 'post-commit: %s\n' "$*"; }
 
+CI_DIR="${CI_DIR:-.ci}"
+HEARTBEAT="$CI_DIR/last-run.json"
+REINSTALL="make hooks"
+TIP="re-install this hook after a fresh clone with: $REINSTALL   (docs/ci.md 2)"
+
+# The witness, not the record: scripts/ci/run_all.sh writes .ci/last-run.json itself, with
+# per-job verdicts.  This only runs when it exited without writing one - a python that will
+# not start, a --require-mcp refusal - so "something ran for this commit" is still answerable
+# instead of silently missing.  It is built with printf so a broken record cannot cost the
+# run its exit code, its output, or anything else.
+record_fallback() {
+  local code="$1" started="$2" sha="$3" branch now
+  [[ -n "$sha" ]] || return 0
+  if [[ -f "$HEARTBEAT" ]] && grep -q -- "$sha" "$HEARTBEAT" 2>/dev/null; then
+    return 0 # run_all.sh already recorded this commit - never overwrite a real record
+  fi
+  branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  [[ "$branch" == "HEAD" ]] && branch=""
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  mkdir -p "$CI_DIR" || return 0
+  printf \
+    '{\n  "schema": 1,\n  "commit": "%s",\n  "short_commit": "%s",\n  "branch": "%s",\n  "recorded_by": "post-commit (fallback)",\n  "runner": "unknown",\n  "runner_detail": "run_all.sh exited %s before recording a runner",\n  "result": "FAILED",\n  "summary": "run_all.sh exited %s without recording a run",\n  "counts": { "pass": 0, "fail": 0, "skipped": 0 },\n  "workflows": [],\n  "jobs": [],\n  "started_at": "%s",\n  "finished_at": "%s",\n  "duration_seconds": %s,\n  "exit_code": %s,\n  "note": "written by scripts/dev/post-commit: scripts/ci/run_all.sh exited without recording this run; read .ci/post-commit.log"\n}\n' \
+    "$sha" "${sha:0:12}" "$branch" "$code" "$code" "$started" "$now" \
+    "$(( $(date +%s) - ${started_epoch:-$(date +%s)} ))" "$code" \
+    >"$HEARTBEAT" || return 0
+}
+
 if [[ "${MACT_HOOK:-1}" == "0" ]] || [[ "$(git config --bool mact.skip-hooks 2>/dev/null)" == "true" ]]; then
   say "skipped (MACT_HOOK=0 or git config mact.skip-hooks true)"
+  say "nothing ran, so HEAD has no run recorded: make ci-status will say so"
+  say "$TIP"
   exit 0
 fi
 
@@ -34,23 +70,34 @@ if [[ ! -f scripts/ci/run_all.sh ]]; then
 fi
 
 ARGS=()
-RUNNER="$(git config mact.runner 2>/dev/null || true)"
+RUNNER="${MINIREW_RUNNER:-$(git config mact.runner 2>/dev/null || true)}"
 [[ -n "$RUNNER" ]] && ARGS+=(--runner "$RUNNER")
 [[ "$(git config --bool mact.require-mcp 2>/dev/null)" == "true" ]] && ARGS+=(--require-mcp)
 [[ -n "${MACT_WORKFLOW:-}" ]] && ARGS+=(--workflow "$MACT_WORKFLOW")
 
-mkdir -p .ci
-LOG=".ci/post-commit.log"
+# What this commit is, so the record can name it, and who ran it, so a heartbeat says
+# "post-commit" rather than looking like somebody typed `make ci`.
+HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
+export MINIREW_RUN_BY="${MINIREW_RUN_BY:-post-commit}"
+started_epoch="$(date +%s)"
+started_iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+mkdir -p "$CI_DIR"
+LOG="$CI_DIR/post-commit.log"
 
 if [[ "${MACT_HOOK_ASYNC:-0}" == "1" ]]; then
   {
     if bash scripts/ci/run_all.sh "${ARGS[@]}" >"$LOG" 2>&1; then
       echo "post-commit: workflows OK" >>"$LOG"
     else
-      echo "post-commit: WORKFLOWS FAILED (exit $?)" >>"$LOG"
+      code=$?
+      echo "post-commit: WORKFLOWS FAILED (exit $code)" >>"$LOG"
+      record_fallback "$code" "$started_iso" "$HEAD_SHA"
     fi
   } &
   say "workflows running in the background (pid $!) -> $LOG"
+  say "the heartbeat ($HEARTBEAT) lands when they finish; check with make ci-status"
+  say "$TIP"
   exit 0
 fi
 
@@ -65,9 +112,15 @@ status=${PIPESTATUS[0]}
 
 case "$status" in
   0) say "workflows OK" ;;
-  1) say "WORKFLOWS FAILED - see the table above and .ci/logs/ before you push" ;;
+  1) say "WORKFLOWS FAILED - see the table above and $CI_DIR/logs/ before you push" ;;
   2) say "no workflows to run here (missing .github/workflows/*.yml): see docs/ci.md" ;;
   3) say "act-mcp runner not usable and --require-mcp is set: see docs/ci.md" ;;
   *) say "run_all.sh exited $status" ;;
 esac
+if [[ "$status" != 0 ]]; then
+  record_fallback "$status" "$started_iso" "$HEAD_SHA"
+fi
+
+say "heartbeat: ${HEAD_SHA:0:12} -> $HEARTBEAT (make ci-status reads it)"
+say "$TIP"
 exit "$status"

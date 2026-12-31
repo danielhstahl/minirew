@@ -102,8 +102,12 @@ LOW_FREE_BYTES = 1 * 1024 * 1024 * 1024
 #: Where the rules live in the checkout, and where they have to land.
 UDEV_SOURCE_DIR = Path("deploy") / "udev"
 UDEV_TARGET_DIR = Path("/etc/udev/rules.d")
-#: The hook installer the workflow-hook check delegates to (`mini-hv3-4`).
+#: The hook installer the workflow-hook check falls back to on a tree that predates
+#: `scripts/ci/hook_status.sh` (`mini-hv3-4`).
 HOOKS_SCRIPT = Path("scripts") / "dev" / "install-hooks.sh"
+#: What the workflow-hook check delegates to now (`mini-hv3.7`): installed, runner, and
+#: whether HEAD has a run recorded in `.ci/last-run.json`.
+HOOK_STATUS_SCRIPT = Path("scripts") / "ci" / "hook_status.sh"
 
 #: USB vendor/product pairs, parsed out of the minidsp rules so the rule file stays the
 #: one place that decides what "our hardware" is. ``2752`` is miniDSP (matched on vendor,
@@ -1156,22 +1160,48 @@ def check_remote(ctx: DoctorContext) -> Check:
 
 
 def check_hook(ctx: DoctorContext) -> Check:
-    """The act-mcp post-commit hook: installed, and does it still match its source?
+    """The after-commit act-mcp check: installed, and did it actually run for HEAD?
 
-    Delegated whole to ``scripts/dev/install-hooks.sh --status`` rather than reimplemented
-    here: that script already knows how to tell ours from somebody else's hook, and the
-    markers have to stay its business. No script (an installed wheel, a tarball) is a skip.
+    Delegated whole to ``scripts/ci/hook_status.sh --json`` - that script already knows how
+    to tell our hook from somebody else's, which runner ``run_all.sh`` resolves to, and
+    whether ``.ci/last-run.json`` records this commit, and none of those questions are
+    doctor's to re-answer with a second copy of the logic. A tree that predates the script
+    falls back to ``install-hooks.sh --status``, so an old checkout still gets an honest
+    answer instead of a crash; no script at all (an installed wheel, a tarball) is a skip.
+
+    It is a warning, never a failure: a clone without the hook still measures perfectly - it
+    just stops being checked after each commit, which is a thing to fix today rather than a
+    reason a sweep would lie.
     """
     if ctx.repo_root is None:
         return check(
             "hook",
             SKIP,
-            f"no {HOOKS_SCRIPT} to ask (running from an installed package?)",
+            f"no {HOOK_STATUS_SCRIPT} to ask (running from an installed package?)",
             "run doctor from the checkout",
+        )
+    status_script = ctx.repo_root / HOOK_STATUS_SCRIPT
+    if status_script.is_file():
+        answer = _run_json_check(status_script, ctx, ("--json",))
+        if answer is not None:
+            detail, code = answer
+            if code == 0:
+                return check("hook", OK, detail or "hook installed, HEAD has a run recorded")
+            return check("hook", WARN, detail or f"exit {code}", FIX_HOOKS)
+        return check(
+            "hook",
+            WARN,
+            f"{HOOK_STATUS_SCRIPT} --json did not answer",
+            FIX_HOOKS,
         )
     script = ctx.repo_root / HOOKS_SCRIPT
     if not script.is_file():
-        return check("hook", SKIP, f"{script} does not exist", "see docs/ci.md on the hook")
+        return check(
+            "hook",
+            SKIP,
+            f"neither {HOOK_STATUS_SCRIPT} nor {HOOKS_SCRIPT} exists here",
+            "see docs/ci.md on the hook",
+        )
     try:
         result = subprocess.run(
             ["bash", str(script), "--status"],
@@ -1187,6 +1217,41 @@ def check_hook(ctx: DoctorContext) -> Check:
     if result.returncode == 0:
         return check("hook", OK, detail or "installed and current")
     return check("hook", WARN, detail or f"exit {result.returncode}", FIX_HOOKS)
+
+
+def _run_json_check(
+    script: Path, ctx: DoctorContext, argv: tuple[str, ...]
+) -> tuple[str, int] | None:
+    """``(one-line detail, exit code)`` from a ``--json`` script, or ``None`` if it would not answer.
+
+    The scripts under ``scripts/ci`` print ``problems`` - the sentences an operator acts on -
+    so doctor prints those rather than re-phrasing them. ``None`` means "no answer" (missing
+    interpreter, timeout, no JSON), which the caller turns into a warning about the script.
+    """
+    try:
+        result = subprocess.run(
+            ["bash", str(script), *argv],
+            cwd=str(ctx.repo_root or ctx.cwd),
+            capture_output=True,
+            text=True,
+            timeout=max(1.0, ctx.timeout_s * 4),
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    try:
+        payload = json.loads(result.stdout)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    problems = [str(p) for p in payload.get("problems", []) if str(p).strip()]
+    if problems:
+        return "; ".join(problems), int(payload.get("exit_code", result.returncode) or 1)
+    lines = [
+        str(v[1]) for v in payload.get("lines", {}).values() if isinstance(v, list) and len(v) > 1
+    ]
+    return "; ".join(lines) or "", int(payload.get("exit_code", result.returncode))
 
 
 #: The registry, in the order they read best: what is installed, what it read, then the
