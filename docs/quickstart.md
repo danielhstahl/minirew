@@ -74,6 +74,16 @@ uv run minirew version         # -> minirew 0.1.0
 Python ≥ 3.11. The rest of this page assumes `minirew` is on `PATH` (`uv run minirew` is the
 same commands with three words in front, and `source .venv/bin/activate` fixes it once).
 
+That `uv sync` is pinned, in three ways, so that what you install is what CI runs:
+
+* **the interpreter is 3.12**, named by `.python-version` (the version the non-matrix CI jobs
+  install), and uv may not download one (`UV_PYTHON_DOWNLOADS=never`, set by
+  `scripts/ci/uv_env.sh`). No 3.12 on this box yet? `uv python install 3.12` - said once,
+  on purpose, instead of a silent guess that the tests were never written for.
+* **uv itself** has to be `>=0.5` (`[tool.uv] required-version`), or it says so.
+* **`uv.lock` has to match `pyproject.toml`** - CI's `Lock file is current` step checks it, and
+  `make lock-check` does it here. If it is red, `uv lock` and commit both files.
+
 Rehearse the pipeline with no hardware at all before touching the room - the default backend is
 the simulated rig, so this needs no sound card:
 

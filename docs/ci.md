@@ -5,14 +5,15 @@ third:
 
 | workflow | file | what it gates |
 | --- | --- | --- |
-| CI | `.github/workflows/ci.yml` | **lint + types**, **tests with the coverage floor** (85 %) + the simulated-rig smoke run + the optimiser, web-console and headless-CLI checks, the **deployment artifacts** (systemd unit, udev rules, installer, container - `make deploy-check`), and the **release contract** (`make release-check --consistency`: the version, its one source, this changelog) |
+| CI | `.github/workflows/ci.yml` | **the pins** (`.python-version` = the interpreter the non-matrix jobs use, and `uv.lock` matching `pyproject.toml` - the `Lock file is current` step, `scripts/ci/lock_check.sh`), **lint + types**, **tests with the coverage floor** (85 %) + the simulated-rig smoke run + the optimiser, web-console and headless-CLI checks, the **deployment artifacts** (systemd unit, udev rules, installer, container - `make deploy-check`), and the **release contract** (`make release-check --consistency`: the version, its one source, this changelog) |
 | Benchmark | `.github/workflows/benchmark.yml` | the DSP hot paths against the committed `benchmarks/baseline.json` (20 % gate) |
 | Release | `.github/workflows/release.yml` | the release gate, then the **sdist + wheel** and the **GitHub Release** that carries them - on a `v*` tag only (§ [5](#5-releases-versioning-the-changelog-and-the-tag)) |
 
 The first two trigger on `push` (every branch), `pull_request` and `workflow_dispatch`, so
 "after every commit" is what the hosted runner does.  This document is about doing the same
-thing **locally**, before you push, through the act-mcp action runner - and about §5, how a
-version actually gets shipped.
+thing **locally**, before you push, through the act-mcp action runner - and about §4, what
+pins a clone to CI's interpreter and package set - and about §5, how a version actually gets
+shipped.
 
 ```bash
 bash scripts/ci/run_all.sh          # every workflow, best available runner  (== `make ci`)
@@ -200,6 +201,7 @@ bash scripts/ci/run_all.sh --workflow 'benchmark*' --dryrun
 make lint          # scripts/ci/lint.sh
 make test          # scripts/ci/test.sh --no-lint: floor guard, pytest --cov at 85 %, smoke run
 make bench         # scripts/ci/bench.sh --compare against benchmarks/baseline.json
+make lock-check    # scripts/ci/lock_check.sh: uv.lock still matches pyproject.toml
 ```
 
 The test job runs four more scripts after `test.sh`, and they are the only steps in either
@@ -247,6 +249,25 @@ The same `--workflow` idea reaches act itself: `act push --workflow
 
 ---
 
+## 4. The three pins: the interpreter, uv, and the lock
+
+A fresh clone and a CI job are supposed to be the same machine, downloading the same packages
+onto the same interpreter.  Three rules make that true, and all three are declared in the tree
+rather than remembered by whoever set up a runner:
+
+| pin | where it is declared | what it refuses |
+| --- | --- | --- |
+| the interpreter: **3.12** | `.python-version` (plus `UV_PYTHON_DOWNLOADS=never` in `scripts/ci/uv_env.sh`, and `UV_PYTHON` per matrix row in `ci.yml`) | `uv sync` picking up whatever `python3` is on PATH, or downloading an interpreter the tests were never run on - a box without 3.12 is told to `uv python install 3.12` instead |
+| the package set | `uv.lock`, gated by `scripts/ci/lock_check.sh` (`Lock file is current`, `make lock-check`) | a `pyproject.toml` bump that skipped `uv lock`: every install here is `uv sync --frozen`, which reads the lock and never the manifest, so the drift is a green job measuring something nobody declared. Red means: `uv lock`, then commit **both** files (`make lock` runs it for you) |
+| the uv binary | `[tool.uv] required-version = ">=0.5"` in `pyproject.toml` | an uv too old to read this lock the way it was written - it says so instead of resolving a second way and rewriting the file |
+
+`scripts/ci/lock_check.sh` is the only one of the three that is a step of its own, because it
+is the only one that can drift inside a green tree: `uv lock --check` answers "does the lock
+still match the manifest?" in milliseconds, and on a machine with no uv it reports the skip
+and what it skipped rather than passing silently.  `tests/test_ci_contract.py` pins the rest:
+that `.python-version` exists, is a row of the test matrix, matches what the non-matrix jobs
+install, and that the lock step is still there.
+
 ## 5. Releases: versioning, the changelog and the tag
 
 So the loop ships *versions* instead of a moving `main`.  Three files and one tag do the whole
@@ -266,8 +287,10 @@ job, and each part is a command you can run before you trust it:
 control API's `/health`, a plan's `tool` block and the wheel's `METADATA` all report the same
 number, and there is exactly one line to change per release.  A literal `__version__ = "…"`
 somewhere under `src/` is a second source, so `release_check.py` fails the build when it finds
-one (it also notes, without failing, when `uv.lock` still records the old number - `uv sync
---frozen` installs the new one either way; `uv lock` re-records it).
+one (it also notes, without failing, when `uv.lock` still records the old number - and that
+note is now decoration rather than advice, because the `Lock file is current` step
+(`scripts/ci/lock_check.sh`) is red for any `pyproject.toml` the committed lock was not
+re-recorded from, a version bump included: `uv lock`, commit both files).
 
 A source tree that was never installed has no metadata to read and reports `0.0.0+unknown`.
 Every CI job installs the project, so no job ever sees that.
@@ -312,7 +335,9 @@ git switch -c release/v1.2.0
 # 1. docs/CHANGELOG.md: move [Unreleased] to `## [1.2.0] - 2026-01-31`, keep ≥1 of
 #    Added/Fixed/Breaking, and leave the bullets that describe what a user notices.
 # 2. pyproject.toml: version = "1.2.0"
-uv lock                              # optional: re-record the version in uv.lock (a note, not a gate)
+uv lock                              # not optional: uv.lock records the version too, and the
+                                     # `Lock file is current` step is red if it disagrees
+git add pyproject.toml uv.lock       # the lock and the manifest belong to the same commit
 bash scripts/ci/release_check.sh     # must print PASS before anything is tagged
 git commit -am "release: v1.2.0"
 git push -u origin HEAD              # open the PR; CI's release step is the consistency subset

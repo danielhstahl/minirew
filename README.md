@@ -29,7 +29,23 @@ pip install -e '.[dev]'                   # the same tool set without uv
 apt install libportaudio2                 # only for real audio I/O (ALSA)
 ```
 
-Python >= 3.11. Runtime deps: numpy, scipy, sounddevice (ALSA/PortAudio), pydantic and
+Three rules make that one command mean the same thing on every box and on CI:
+
+* **the interpreter is 3.12**, named by `.python-version` at the repo root - the version the
+  non-matrix CI jobs install, so `uv sync` on a bare clone picks what CI picks instead of
+  whatever `python3` happens to be on `PATH`. `scripts/ci/uv_env.sh` also sets
+  `UV_PYTHON_DOWNLOADS=never`, so uv may use an interpreter already installed but will not
+  fetch one behind your back; on a box with no 3.12 that is one named command -
+  `uv python install 3.12` - rather than a silent upgrade of the thing the tests run on.
+* **uv itself is pinned** by `[tool.uv] required-version = ">=0.5"`, so an ancient uv says so
+  out loud instead of resolving `uv.lock` a different way and rewriting it.
+* **`uv.lock` is gated**, because every install above is `uv sync --frozen`, which reads the
+  lock and never the manifest: `uv lock --check` runs as the `Lock file is current` step of
+  the lint job (`scripts/ci/lock_check.sh`, `make lock-check`) and is red when the lock no
+  longer matches `pyproject.toml`. The fix is `uv lock`, committing both files together.
+
+Python >= 3.11 (the floor the matrix's lowest row tests). Runtime deps: numpy, scipy,
+sounddevice (ALSA/PortAudio), pydantic and
 PyYAML (the config file), fastapi/uvicorn (the control API `minirew serve` hosts).
 `sounddevice` is imported lazily, so nothing needs a sound card to import.
 

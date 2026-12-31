@@ -18,11 +18,14 @@ WEB_FIXTURES   ?=
 
 # uv is the environment manager of record: `uv sync` then `uv run make <target>`.
 # The CI jobs install with `uv sync --frozen` themselves (scripts/ci/uv_env.sh), so every
-# target also works on a bare checkout.
+# target also works on a bare checkout.  Two pins come with that, both set by
+# scripts/ci/uv_env.sh and .python-version: the interpreter (3.12, what the non-matrix CI jobs
+# use) and the rule that uv never downloads an interpreter on its own - install one on purpose
+# with `uv python install 3.12`.
 UV ?= uv
 
 .DEFAULT_GOAL := help
-.PHONY: help install sync lint lint-fix format type test quick cov floor bench bench-update \
+.PHONY: help install sync lock lock-check lint lint-fix format type test quick cov floor bench bench-update \
         smoke ci hooks fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots \
         optimize-check report-goldens web-check headless-check deploy-check quickstart-check \
         release-check release-mode release-build release-notes clean help-ci
@@ -36,6 +39,12 @@ install: ## install the package + dev tools into .venv (pip path)
 
 sync: ## create/refresh the uv environment from uv.lock (includes dev tools)
 	$(UV) sync
+
+lock: ## re-record uv.lock from pyproject.toml (commit it together with pyproject.toml)
+	$(UV) lock
+
+lock-check: ## the lock-drift gate: uv.lock must still match pyproject.toml (the lint job's first step)
+	bash scripts/ci/lock_check.sh
 
 lint: ## ruff check + ruff format --check + mypy (what the lint job runs)
 	bash scripts/ci/lint.sh
@@ -135,6 +144,7 @@ help-ci: ## show which CI job runs which target
 	@echo "test      -> make test          (uv sync, floor guard, pytest --cov at $(COV_FAIL_UNDER)% + smoke)"
 	@echo "benchmark -> make bench         (scripts/benchmark/run_benchmarks.py + compare.py, .github/workflows/benchmark.yml)"
 	@echo "(guard)   -> make floor         (scripts/ci/check_coverage_floor.py)"
+	@echo "(guard)   -> make lock-check    (scripts/ci/lock_check.sh: uv.lock matches pyproject.toml, mini-hv3.1)"
 	@echo "(guard)   -> make fixtures      (scripts/dev/fixtures.py: vendored reference data vs its manifest)"
 	@echo "(docs)    -> make addrmap       (scripts/dev/minidsp_addrmap.py: Flex HT word map -> data/)"
 	@echo "(docs)    -> make spike         (scripts/dev/minidsp_spike.py: the Flex HT XML proofs)"

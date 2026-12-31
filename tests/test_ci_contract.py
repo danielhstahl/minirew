@@ -10,7 +10,12 @@ These are deliberate guard tests.  They exist to fail:
   coverage report;
 * if a workflow names a ``scripts/ci`` script that is missing, not executable or does not
   parse - the other half of "the workflow files only call them" (see
-  :func:`test_workflow_scripts_exist_and_parse`).
+  :func:`test_workflow_scripts_exist_and_parse`);
+* if the pins stop being pins (``mini-hv3.1``): ``.python-version`` missing, off the test
+  matrix, or not what the non-matrix jobs install; ``[tool.uv] required-version`` dropped;
+  the lock-drift step gone from the lint job; or ``scripts/ci/lock_check.sh`` no longer red
+  on a stale ``uv.lock``.  Each of those is a fresh clone and a CI job back on a different
+  interpreter or a different package set, which is the one thing a lock file exists to prevent.
 
 The rules themselves live in ``scripts/ci/check_coverage_floor.py`` so the test job can run
 them as a step too; this module only asserts that the repository obeys them and that the
@@ -20,9 +25,12 @@ guard still bites.
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from types import ModuleType
 
@@ -34,6 +42,16 @@ ENTRY_POINT = REPO / "scripts/ci/test.sh"
 WORKFLOW = REPO / ".github/workflows/ci.yml"
 BENCH_WORKFLOW = REPO / ".github/workflows/benchmark.yml"
 WORKFLOWS = sorted((REPO / ".github").glob("workflows/*.yml"))
+# The pins (`mini-hv3.1`): one interpreter, one uv, and a lock that has to keep agreeing with
+# the manifest it was resolved from.
+PYTHON_VERSION_FILE = REPO / ".python-version"
+PYPROJECT = REPO / "pyproject.toml"
+LOCK_SCRIPT = REPO / "scripts/ci/lock_check.sh"
+UV_ENV_SCRIPT = REPO / "scripts/ci/uv_env.sh"
+GITIGNORE = REPO / ".gitignore"
+README = REPO / "README.md"
+QUICKSTART = REPO / "docs/quickstart.md"
+CI_DOC = REPO / "docs/ci.md"
 # The two workflows that gate a commit.  `.github/workflows/release.yml` is deliberately not
 # in this list: a release is triggered by a tag, not by a commit, and demanding a
 # `pull_request` trigger of the thing that publishes releases would be nonsense. Its own
@@ -204,6 +222,300 @@ def test_guard_notices_the_floor_default_disappearing(tmp_path: Path) -> None:
     script.write_text("pytest --cov=src/minirew --cov-fail-under=99\n", encoding="utf-8")
     problems = [str(p) for p in guard.find_problems(repo)]
     assert any("no COV_FAIL_UNDER default" in p for p in problems), problems
+
+
+# ---------------------------------------------------------------------------------------
+# the pins: one interpreter, one uv, and a lock that has to agree with its manifest
+# ---------------------------------------------------------------------------------------
+
+
+def pinned_python() -> str:
+    """What `.python-version` names, read the way `python_pin` in uv_env.sh reads it."""
+    for line in PYTHON_VERSION_FILE.read_text(encoding="utf-8").splitlines():
+        line = line.split("#")[0].strip()
+        if line:
+            return line
+    return ""
+
+
+def _matrix_python_versions(workflow: dict) -> list[str]:
+    """Every interpreter named by a `python-version` matrix in the workflow."""
+    versions: list[str] = []
+    for job in workflow["jobs"].values():
+        matrix = (job.get("strategy") or {}).get("matrix") or {}
+        versions.extend(str(v) for v in matrix.get("python-version", []))
+    return versions
+
+
+def _literal_setup_python_versions() -> dict[str, list[str]]:
+    """`python-version` per workflow for the setup-python steps that name one outright.
+
+    A matrix row (`${{ matrix.python-version }}`) is not literal and is not what the pin is
+    supposed to agree with; those are the non-matrix jobs - lint, deploy, benchmark, release.
+    """
+    out: dict[str, list[str]] = {}
+    for path in WORKFLOWS:
+        found: list[str] = []
+        for job in _workflow(path)["jobs"].values():
+            for step in job.get("steps", []):
+                if not str(step.get("uses", "")).startswith("actions/setup-python"):
+                    continue
+                value = str((step.get("with") or {}).get("python-version", ""))
+                if "${{" not in value:
+                    found.append(value)
+        if found:
+            out[path.name] = found
+    return out
+
+
+def _markdown_section(path: Path, heading: str) -> str:
+    """One `## …` section of a markdown page, up to the next heading of the same level."""
+    text = path.read_text(encoding="utf-8")
+    assert heading in text, f"{path.name} has no {heading!r} heading"
+    rest = text[text.index(heading) + len(heading) :]
+    match = re.search(r"^#{1,2} ", rest, re.MULTILINE)
+    return rest[: match.start()] if match else rest
+
+
+def test_python_version_file_pins_exactly_one_interpreter() -> None:
+    """A fresh clone must resolve what CI resolves, and `.python-version` is how it is told.
+
+    Without it, `uv sync` on a bare clone picks whatever `python3` is on PATH - which is a
+    different interpreter on every box, and the reason a green local run and a green job
+    stopped meaning the same thing.
+    """
+    assert PYTHON_VERSION_FILE.is_file(), (
+        ".python-version is gone: uv picks an interpreter off PATH again"
+    )
+    pin = pinned_python()
+    assert re.fullmatch(r"\d+\.\d+", pin), f".python-version must be one X.Y version, got {pin!r}"
+    requires = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["requires-python"]
+    major, minor = (int(part) for part in pin.split("."))
+    floor = re.search(r"(\d+)\.(\d+)", requires)
+    assert floor is not None, requires
+    assert (major, int(floor.group(2))) >= (int(floor.group(1)), int(floor.group(2))), (
+        f".python-version {pin} does not satisfy requires-python {requires}"
+    )
+
+
+def test_python_version_file_is_committed() -> None:
+    """A pin in a gitignored file pins nothing."""
+    ignore = {
+        line.strip()
+        for line in GITIGNORE.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+    assert ".python-version" not in ignore, ".python-version is gitignored - un-pin that"
+
+
+def test_pinned_python_is_a_version_the_test_matrix_runs() -> None:
+    """The acceptance rule: the pin is one of the interpreters the matrix tests."""
+    matrix = _matrix_python_versions(_workflow())
+    assert matrix, "the ci.yml test matrix has no python-version: the pin has nothing to match"
+    assert pinned_python() in matrix, (
+        f".python-version pins {pinned_python()}, which the test matrix {matrix} does not run"
+    )
+
+
+def test_pinned_python_is_what_the_non_matrix_jobs_install() -> None:
+    """Every job outside the matrix must set up the pinned interpreter, in every workflow."""
+    literal = _literal_setup_python_versions()
+    assert literal, "no workflow installs a named interpreter any more"
+    for name, versions in literal.items():
+        assert set(versions) == {pinned_python()}, (
+            f"{name} sets up {sorted(set(versions))}, but .python-version pins {pinned_python()}"
+        )
+
+
+def test_pyproject_declares_a_required_uv_version() -> None:
+    """An ancient uv must say so out loud, not resolve the lock a second way.
+
+    The floor is a floor, not a pin: `setup-uv` tracks uv itself, and a pinned equality would
+    turn every upstream uv release into a red build here.
+    """
+    uv_table = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["tool"]["uv"]
+    spec = str(uv_table.get("required-version", ""))
+    assert spec, "[tool.uv] required-version is gone: any uv will do, including a wrong one"
+    match = re.search(r">=\s*(\d+)\.(\d+)", spec)
+    assert match is not None, f"required-version {spec!r} has no >= floor to check"
+    assert (int(match.group(1)), int(match.group(2))) >= (0, 5), (
+        f"required-version {spec!r}: PEP 735 dependency-groups, `uv lock --check` and the "
+        f"uv.lock revision in this tree all postdate 0.5, so the floor must not be lower"
+    )
+
+
+def test_uv_env_forbids_silent_interpreter_downloads() -> None:
+    """`UV_PYTHON_DOWNLOADS=never` lives in the shared helper, not only in the matrix."""
+    bash = shutil.which("bash")
+    assert bash
+
+    def sourced(**extra_env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                bash,
+                "-c",
+                '. "$1"; printf "%s" "$UV_PYTHON_DOWNLOADS"',
+                "sink",
+                str(UV_ENV_SCRIPT),
+            ],
+            env={**os.environ, **extra_env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    run = sourced()
+    assert run.stdout == "never", run
+    # An explicit override still wins, so one command can opt back in.
+    opted = sourced(UV_PYTHON_DOWNLOADS="auto")
+    assert opted.stdout == "auto", opted
+    # The refusal has to be actionable: a box without the pinned interpreter is told the
+    # command that fixes it, because uv itself only says the download is switched off.
+    assert "uv python install" in UV_ENV_SCRIPT.read_text(encoding="utf-8")
+
+
+def test_the_test_matrix_still_sets_both_env_vars_it_ever_did() -> None:
+    """Moving the pin into uv_env.sh must not have dropped the per-job ones."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "UV_PYTHON_DOWNLOADS: never" in text
+    assert "UV_PYTHON: ${{ matrix.python-version }}" in text
+
+
+def test_ci_workflow_has_a_lock_drift_step() -> None:
+    """`uv sync --frozen` installs uv.lock and never re-reads pyproject.toml.
+
+    So a bump that skipped `uv lock` is not cosmetic: the test job stays green while measuring
+    a package set nobody declared. The lint job's lock step is what refuses it, and - like
+    every other step - it is one call into `scripts/ci`.
+    """
+    runs = _runs(_workflow())
+    lock_runs = [(job, command) for job, command in runs if "lock_check" in command]
+    assert lock_runs, f"no lock-drift step in ci.yml: {[c for _, c in runs]}"
+    assert all(command == "bash scripts/ci/lock_check.sh" for _, command in lock_runs), lock_runs
+    assert {job for job, _ in lock_runs} == {"lint"}, (
+        "the drift gate belongs to the lint job: it is cheap, and it must run before anything "
+        "installs from the lock"
+    )
+
+    text = LOCK_SCRIPT.read_text(encoding="utf-8")
+    assert "uv lock --check" in text, (
+        "the step no longer asks uv itself whether the lock is current"
+    )
+    for needle in ("uv.lock", "pyproject.toml", "uv lock"):
+        assert needle in text, f"lock_check.sh no longer names {needle} in its message"
+    assert "SKIPPED" in text, "the no-uv path has to print what it skipped, not stay silent"
+
+
+def _sandbox_bin(tmp_path: Path, uv_body: str | None) -> dict[str, str]:
+    """A PATH holding only what lock_check.sh shells out to, plus a stub `uv` when told to.
+
+    The stub exists because the interesting answers - "stale" and "no interpreter here" -
+    cannot be conjured from a real uv on demand, and because the real one would answer for
+    *this* tree rather than for the tree under test.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for tool in ("dirname",):  # every scripts/ci/*.sh needs it for its ROOT= line
+        located = shutil.which(tool)
+        assert located is not None, f"this test needs `{tool}` on PATH"
+        (bin_dir / tool).symlink_to(located)
+    if uv_body is not None:
+        stub = bin_dir / "uv"
+        # The shebang is absolute because `env bash` would need a PATH, and this PATH is the
+        # point of the test.
+        bash = shutil.which("bash")
+        assert bash is not None
+        stub.write_text(f"#!{bash}\n" + uv_body, encoding="utf-8")
+        stub.chmod(0o755)
+    return {**os.environ, "PATH": str(bin_dir)}
+
+
+def _run_lock_check(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    bash = shutil.which("bash")
+    assert bash
+    return subprocess.run(
+        [bash, str(LOCK_SCRIPT)],
+        cwd=REPO,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_lock_check_is_green_on_a_matching_tree() -> None:
+    """The acceptance check, run for real: `uv lock --check` on this tree, by the real uv."""
+    if shutil.which("uv") is None:
+        pytest.skip("uv is not on PATH; the skip path is pinned by its own test")
+    run = _run_lock_check(dict(os.environ))
+    assert run.returncode == 0, (
+        f"uv.lock is stale, or the gate is broken:\n{run.stdout}{run.stderr}"
+    )
+    assert "OK" in run.stdout
+
+
+def test_lock_check_goes_red_when_the_lock_is_stale(tmp_path: Path) -> None:
+    """The other half of the acceptance: a bump without a re-lock exits non-zero.
+
+    A stub answers for uv here, because "stale" is not a state this tree is allowed to be in
+    (the test above would then fail for the opposite reason).
+    """
+    args = tmp_path / "uv-args.txt"
+    body = (
+        'echo "$*" >"$STUB_UV_ARGS"\n'
+        "echo 'The lockfile at `uv.lock` needs to be updated, but `--check` was provided.' >&2\n"
+        "exit 1\n"
+    )
+    env = {**_sandbox_bin(tmp_path, body), "STUB_UV_ARGS": str(args)}
+    run = _run_lock_check(env)
+    assert run.returncode != 0, f"a stale lock must be red, got:\n{run.stdout}"
+    assert args.read_text(encoding="utf-8").strip() == "lock --check", (
+        "the gate must ask uv, not guess: " + args.read_text(encoding="utf-8")
+    )
+    message = run.stdout + run.stderr
+    assert "uv lock" in message and "pyproject.toml" in message and "uv.lock" in message, message
+    assert "commit" in message.lower(), f"the message must say to commit both files: {message}"
+
+
+def test_lock_check_reports_the_skip_when_uv_is_absent(tmp_path: Path) -> None:
+    """No uv is a reported skip, not a silent pass and not a red build."""
+    run = _run_lock_check(_sandbox_bin(tmp_path, None))
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "SKIPPED" in run.stdout and "uv lock --check" in run.stdout, run.stdout
+
+
+def test_lock_check_answers_the_drift_question_without_the_pinned_interpreter(
+    tmp_path: Path,
+) -> None:
+    """A box with only a newer Python must still get a real verdict on the lock.
+
+    `.python-version` pins 3.12 and downloads are off, so a plain `uv lock --check` there
+    fails on interpreter discovery - which is not drift, and must not be reported as drift.
+    """
+    args = tmp_path / "uv-args.txt"
+    body = (
+        'echo "$*" >>"$STUB_UV_ARGS"\n'
+        'if [[ "$*" == *--python* ]]; then echo "Resolved 52 packages"; exit 0; fi\n'
+        "echo 'error: No interpreter found for Python 3.12 in managed installations' >&2\n"
+        "exit 2\n"
+    )
+    env = {**_sandbox_bin(tmp_path, body), "STUB_UV_ARGS": str(args)}
+    run = _run_lock_check(env)
+    assert run.returncode == 0, f"a missing interpreter is not drift:\n{run.stdout}{run.stderr}"
+    lines = args.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2 and "--python" in lines[1], lines
+
+
+def test_the_pins_are_documented() -> None:
+    """The pages a fresh clone follows have to name the interpreter it is about to get."""
+    pin = pinned_python()
+    assert pin in _markdown_section(README, "## Install"), f"README Install does not say {pin}"
+    assert pin in _markdown_section(QUICKSTART, "## 1. Install"), (
+        f"docs/quickstart.md §1 does not say {pin}"
+    )
+    doc = CI_DOC.read_text(encoding="utf-8")
+    assert "scripts/ci/lock_check.sh" in doc, "docs/ci.md does not list the lock-drift step"
+    assert ".python-version" in doc, "docs/ci.md does not mention the interpreter pin"
 
 
 # ---------------------------------------------------------------------------------------

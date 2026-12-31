@@ -136,6 +136,30 @@ tag.
   `[headroom]` section, with ADR 0003 Decision 3 amended; ADR 0002 carries the refusal-policy
   amendment next to its head-room decision.
 
+* **The interpreter, uv and the lock are pinned (`mini-hv3.1`).** A fresh clone and a CI job
+  are meant to be the same machine, and three things had been free to disagree: `uv sync` took
+  whatever `python3` was on PATH (`requires-python` is a floor, so a box on 3.14 got a 3.14
+  environment and a 3.11 job did not), nothing checked that `uv.lock` still matched
+  `pyproject.toml`, and a uv old enough to read the lock a different way was welcome to try.
+  So `.python-version` at the repo root names **3.12** - one of the three rows of the test
+  matrix, and what every non-matrix job installs - and `scripts/ci/uv_env.sh` now exports
+  `UV_PYTHON_DOWNLOADS=never`, the rule the matrix has always set per job, so an interpreter is
+  installed deliberately (`uv python install 3.12`) rather than downloaded behind the tests' back,
+  and a `uv sync` that fails because of it says which command fixes it.
+  `[tool.uv] required-version = ">=0.5"` is the same refusal aimed at uv itself. And
+  **`scripts/ci/lock_check.sh`** (`make lock-check`, the `Lock file is current` step at the
+  front of the lint job) runs `uv lock --check`, because every install here is
+  `uv sync --frozen`, which reads the lock and never the manifest: a bump that skipped
+  `uv lock` was a green job measuring a package set nobody declared. Red prints the fix (`uv
+  lock`, then commit **both** files), a machine with no uv gets the skip and the reason, and a
+  box without the pinned interpreter still gets a real verdict, because drift depends on
+  `requires-python` - which `uv.lock` records - and not on which patch release did the
+  resolving. `tests/test_ci_contract.py` pins the lot: the pin exists, is a matrix row, is what
+  every literal `setup-python` installs, the step is in the lint job, and the gate is green on
+  a matching tree and red on a stale one (stubbed uv for the states a real one is not allowed to
+  be in). One consequence for releases: `uv lock` is no longer an optional extra step, since the
+  version is recorded in the lock too - [docs/ci.md §5](ci.md#5-releases-versioning-the-changelog-and-the-tag).
+
 ### Fixed
 
 * **`sample-rate` could not be satisfied: two cards with different default rates failed no matter

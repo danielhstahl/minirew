@@ -47,6 +47,14 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+      # Lock drift, before anything installs from it (mini-hv3.1): uv.lock must match
+      # pyproject.toml. Every install in this repo is `uv sync --frozen`, which reads uv.lock and
+      # never pyproject.toml, so a bump that skipped `uv lock` would leave the test job green while
+      # it measured a different package set than the manifest declares. Cheap, so it goes first;
+      # the script prints "run uv lock, commit both files" and, on a box with no uv, what it
+      # skipped and why.
+      - name: Lock file is current
+        run: bash scripts/ci/lock_check.sh
       # ruff check + ruff format --check + mypy src.
       - name: ruff + mypy
         run: bash scripts/ci/lint.sh
