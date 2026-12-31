@@ -93,6 +93,14 @@ FIX_CALIBRATION = (
 FIX_HOOKS = "make hooks    (scripts/dev/install-hooks.sh; docs/ci.md)"
 FIX_PROFILES = "`minirew profiles save RIG.json` stores one; `minirew profiles list` lists them"
 
+#: The file uv reads to decide which interpreter a fresh `.venv` gets (`mini-hv3.1`), and the
+#: fix the interpreter row prints when the process is not on it.
+PYTHON_PIN_FILE = ".python-version"
+FIX_PYTHON_PIN = (
+    "build the venv on the pinned interpreter: `uv python install {pin} && uv sync --frozen`"
+    "    (`make bootstrap` does it); docs/quickstart.md 1"
+)
+
 #: A run store with less than this free is a fail: a session is a few hundred MB of IRs and
 #: a run that fills the disk partway through is worse than one that never started.
 MIN_FREE_BYTES = 100 * 1024 * 1024
@@ -625,6 +633,82 @@ def check_package(_: DoctorContext | None = None) -> Check:
             "two builds are in reach; re-install so the metadata and the import agree",
         )
     return check("package", OK, detail)
+
+
+def running_python() -> str:
+    """The interpreter this process is on, as ``X.Y.Z``.
+
+    A function rather than a ``platform.python_version()`` call at the use site so a test can
+    describe a box running an interpreter the machine running the test does not have.
+    """
+    return platform.python_version()
+
+
+def python_pin(repo_root: Path | None) -> str:
+    """What ``.python-version`` pins, read the way uv reads it: first real line, comments off.
+
+    ``""`` means "nothing is pinned here" - no file (an installed wheel, a tarball), an
+    unreadable file, or a file of nothing but comments. The check turns that into a skip; a
+    repo that pins nothing is not this row's problem to fix.
+    """
+    if repo_root is None:
+        return ""
+    try:
+        text = (Path(repo_root) / PYTHON_PIN_FILE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            return line
+    return ""
+
+
+def check_interpreter(ctx: DoctorContext) -> Check:
+    """Whether the interpreter running this is the interpreter the repo pins.
+
+    ``mini-hv3.1`` added ``.python-version`` and a lock-drift gate, and
+    ``scripts/setup/bootstrap.sh`` warns when ``.venv`` is on something else - but doctor, the
+    command every runbook points at for "is this box ready", printed the running version as a
+    detail and called the row ok either way. A box on 3.14, which no CI job has ever run, said
+    "ready to measure". Warning is the right grade, not failing: the interpreter does not touch
+    the sound card, and the CI matrix deliberately runs three of them.
+
+    The matrix is why ``$UV_PYTHON`` gets its own answer. A workflow leg that sets it has
+    named the interpreter it wants on purpose (``ci.yml`` does exactly that per matrix row),
+    so ``.python-version`` - the pin for the *non*-matrix jobs - is not the thing to compare
+    against there, and saying "warn" on every 3.11 and 3.13 leg would be noise that trains
+    people to ignore the row.
+    """
+    pin = python_pin(ctx.repo_root)
+    running = running_python()
+    where = f"python {running} at {sys.executable}"
+    if not pin:
+        missing = "no checkout to look in" if ctx.repo_root is None else f"no {PYTHON_PIN_FILE}"
+        return check(
+            "interpreter",
+            SKIP,
+            f"{where}; nothing pins the interpreter here ({missing})",
+            "pin one: `echo 3.12 > .python-version`, then `uv sync` to rebuild the venv on it",
+        )
+    if running == pin or running.startswith(f"{pin}."):
+        return check("interpreter", OK, f"{where}; .python-version pins {pin}")
+    matrix = str(ctx.environ.get("UV_PYTHON", "")).strip()
+    if matrix and matrix not in ("system", "default"):
+        return check(
+            "interpreter",
+            SKIP,
+            f"{where}, which $UV_PYTHON={matrix} asked for; .python-version pins {pin} for the"
+            " jobs that do not name an interpreter (the CI matrix runs several on purpose)",
+            "nothing to do here",
+        )
+    return check(
+        "interpreter",
+        WARN,
+        f"{where}, but .python-version pins {pin}: a green run here is not a green run in CI,"
+        " whose non-matrix jobs install the pinned one",
+        FIX_PYTHON_PIN.format(pin=pin),
+    )
 
 
 def check_config(ctx: DoctorContext) -> Check:
@@ -1258,6 +1342,7 @@ def _run_json_check(
 #: three paths out to the hardware, then the store and the network, then the dev hook.
 CHECKS: tuple[tuple[str, Callable[[DoctorContext], Check]], ...] = (
     ("package", check_package),
+    ("interpreter", check_interpreter),
     ("config", check_config),
     ("rig", check_rig),
     ("audio", check_audio_stack),

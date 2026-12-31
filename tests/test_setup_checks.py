@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,7 @@ from minirew.setup_checks import (
     check_config,
     check_devices,
     check_hook,
+    check_interpreter,
     check_minidsp,
     check_package,
     check_remote,
@@ -50,10 +52,30 @@ from minirew.setup_checks import (
     check_udev,
     describe_config_source,
     install_kind,
+    python_pin,
     run_checks,
     unknown_checks,
     usb_pairs_from_rule,
 )
+
+#: Spelled-out counts, so a page that says "all eleven" is checked against the registry.
+COUNT_WORDS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+}
 
 REPO = Path(__file__).resolve().parents[1]
 MIC_CAL = REPO / "tests" / "fixtures" / "mic" / "7103798.txt"
@@ -293,6 +315,128 @@ class TestPackageAndConfig:
     def test_the_rig_row_counts_the_outputs_it_found(self, tmp_path: Path) -> None:
         result = check_rig(make_box(tmp_path))
         assert "7 enabled output(s)" in result.detail and "mic_model=" in result.detail
+
+
+# ---------------------------------------------------------------------------------
+# the interpreter: `.python-version` is only a pin if doctor says whether you are on it
+# ---------------------------------------------------------------------------------
+
+
+class TestInterpreterAgainstThePin:
+    """The gap this closes: the pin exists, and a `.venv` built from another interpreter agrees.
+
+    `mini-hv3.1` pins the interpreter and `scripts/setup/bootstrap.sh` warns when `.venv` is
+    not it, but `doctor` - the command the README, the quickstart and the CI test job all
+    point at for "is this box ready?" - printed the running interpreter as a detail and
+    called the row ok either way. A box on 3.14, where no CI job has ever run, said "ready".
+    """
+
+    def pinned_box(self, tmp_path: Path, pin: str, **kw: Any) -> DoctorContext:
+        box = make_box(tmp_path, **kw)
+        (box.repo_root / ".python-version").write_text(pin, encoding="utf-8")
+        return box
+
+    def test_the_pinned_interpreter_says_so(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setattr(setup_checks, "running_python", lambda: "3.12.7")
+        result = check_interpreter(self.pinned_box(tmp_path, "3.12\n"))
+        assert result.status == OK
+        assert "3.12" in result.detail and ".python-version" in result.detail
+
+    def test_a_patch_pin_is_matched_down_to_the_patch(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setattr(setup_checks, "running_python", lambda: "3.12.7")
+        assert check_interpreter(self.pinned_box(tmp_path, "3.12.7")).status == OK
+        result = check_interpreter(self.pinned_box(tmp_path, "3.12.6"))
+        assert result.status == WARN and "3.12.6" in result.detail
+
+    def test_a_different_interpreter_warns_and_names_the_fix(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(setup_checks, "running_python", lambda: "3.14.5")
+        result = check_interpreter(self.pinned_box(tmp_path, "3.12"))
+        assert result.status == WARN
+        assert "3.14.5" in result.detail and "3.12" in result.detail
+        assert "uv python install 3.12" in result.hint
+
+    def test_a_matrix_leg_that_named_its_own_interpreter_is_a_skip(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """The ci.yml matrix deliberately runs 3.11/3.13; `UV_PYTHON` is how it says so."""
+        monkeypatch.setattr(setup_checks, "running_python", lambda: "3.13.3")
+        box = self.pinned_box(tmp_path, "3.12", environ={"UV_PYTHON": "3.13"})
+        result = check_interpreter(box)
+        assert result.status == SKIP and "UV_PYTHON" in result.detail
+
+    def test_a_tree_that_pins_nothing_has_nothing_to_compare(self, tmp_path: Path) -> None:
+        result = check_interpreter(make_box(tmp_path))
+        assert result.status == SKIP and ".python-version" in result.detail
+
+    def test_an_installed_package_with_no_checkout_is_a_skip(self, tmp_path: Path) -> None:
+        box = make_box(tmp_path, repo_root=None)
+        assert check_interpreter(box).status == SKIP
+
+    def test_the_pin_file_is_read_like_uv_reads_it(self, tmp_path: Path, monkeypatch) -> None:
+        """Comments and blanks are allowed, the first real line wins, whitespace is noise."""
+        monkeypatch.setattr(setup_checks, "running_python", lambda: "3.12.7")
+        box = self.pinned_box(tmp_path, "# the interpreter the CI jobs install\n\n  3.12  \n")
+        assert check_interpreter(box).status == OK
+        assert python_pin(box.repo_root) == "3.12"
+        assert python_pin(tmp_path / "nowhere") == ""
+
+    def test_the_row_is_registered_right_after_the_package_row(self) -> None:
+        assert CHECK_NAMES[0] == "package" and CHECK_NAMES[1] == "interpreter"
+
+    def test_the_cli_prints_the_row(self, capsys: pytest.CaptureFixture) -> None:
+        assert main(["--json", "doctor", "--only", "interpreter"]) == 0
+        rows = json.loads(capsys.readouterr().out)["checks"]
+        assert [r["name"] for r in rows] == ["interpreter"]
+
+
+# ---------------------------------------------------------------------------------
+# the prose that counts the checks
+# ---------------------------------------------------------------------------------
+
+
+class TestTheCheckCountIsWrittenCorrectly:
+    """Every page that counts the checks has to count the ones that exist."""
+
+    def test_readme_names_the_check_count_and_every_check(self) -> None:
+        text = (REPO / "README.md").read_text(encoding="utf-8")
+        row = next(line for line in text.splitlines() if line.startswith("| `doctor` |"))
+        spelled = re.search(r"implemented: (\w+) checks", row)
+        assert spelled, "README's doctor row must say how many checks there are"
+        assert COUNT_WORDS[spelled.group(1)] == len(CHECK_NAMES)
+        for name in CHECK_NAMES:
+            assert name in row, f"README's doctor row does not list the {name} check"
+
+    def test_the_prose_lists_of_the_checks_name_them_all(self) -> None:
+        """Two pages list the checks inline; a new row has to appear in both."""
+        for page in (REPO / "docs" / "cli.md", REPO / "docs" / "quickstart.md"):
+            lines = [
+                line
+                for line in page.read_text(encoding="utf-8").splitlines()
+                if "one line per check" in line
+            ]
+            assert lines, f"{page.name} no longer lists the checks anywhere"
+            for name in CHECK_NAMES:
+                assert name in lines[0], f"{page.name} does not name the {name} check"
+
+    def test_the_sample_transcript_has_a_row_for_each_check(self) -> None:
+        """The example output is what a first-time reader compares against."""
+        text = (REPO / "docs" / "cli.md").read_text(encoding="utf-8")
+        sample = next(b for b in text.split("```") if "doctor (alsa)" in b)
+        for name in CHECK_NAMES:
+            assert re.search(rf"^(ok|warn|fail|skip)\s+{name}\b", sample, re.M), (
+                f"docs/cli.md's sample doctor output has no {name} row"
+            )
+
+    def test_docs_cli_md_names_every_check_and_counts_them_twice(self) -> None:
+        text = (REPO / "docs" / "cli.md").read_text(encoding="utf-8")
+        spelled = re.findall(r"all (\w+) (?:checks|are named)", text)
+        assert spelled, "docs/cli.md must say how many checks doctor runs"
+        for word in spelled:
+            assert COUNT_WORDS[word] == len(CHECK_NAMES), f"docs/cli.md says {word}"
+        for name in CHECK_NAMES:
+            assert f"| `{name}` |" in text, f"docs/cli.md has no row for the {name} check"
 
 
 # ---------------------------------------------------------------------------------

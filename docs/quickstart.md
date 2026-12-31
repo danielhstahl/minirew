@@ -1210,7 +1210,7 @@ Three things to know about the remote path:
 
 | symptom | first thing |
 | --- | --- |
-| which of these is my problem? | `minirew doctor` - one line per check (install, config, rig, audio stack, devices, calibration, minidsp, udev, store, control API, hook), each with the command that fixes it (§1); `--json` for a script, `--strict` to make a warning a failure |
+| which of these is my problem? | `minirew doctor` - one line per check (package, interpreter, config, rig, audio stack, devices, calibration, minidsp, udev, store, remote, hook), each with the command that fixes it (§1); `--json` for a script, `--strict` to make a warning a failure |
 | `audio list` shows no UMIK / no Flex HT | `libportaudio2` and `alsa-utils` installed? `lsmod \| grep snd_usb_audio`? Is PipeWire holding it (`sudo fuser -v /dev/snd/*`)? |
 | the card is in `/proc/asound/cards` (and maybe `aplay -l`) but not in `minirew audio list` | PortAudio drops ALSA devices it cannot open, quietly. `sudo fuser -v /dev/snd/*` for whoever owns it (PipeWire reserving the card is the usual), `ls -l /dev/snd` plus `id` for the group, then `minirew audio probe` - its `playback-device` row names the kernel card it could not reach. `audio list` prints the same thing as a `note:` |
 | `cannot open device` / device busy | a desktop session has the card: mask PipeWire/WirePlumber for that user, or don't run a desktop ([docs/deployment.md §6.2](deployment.md#62-pipewirepulse-vs-the-alsa-hardware-device-and-the-two-naming-layers)) |

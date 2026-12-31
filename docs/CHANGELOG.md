@@ -28,6 +28,26 @@ tag.
 ## [Unreleased]
 
 ### Added
+* **Doctor checks the pin, and the epic is proved in one place (`mini-hv3`, the epic close).**
+  Nine children delivered the pieces of a robust setup - the pins, `minirew doctor`,
+  `make bootstrap`, the workflow hygiene, the audit, the self-installing after-commit run, the
+  dev container - and the seams between them were still open. The one that mattered:
+  `mini-hv3.1` pinned `.python-version` and `scripts/setup/bootstrap.sh` warns when `.venv` is
+  built on something else, but `minirew doctor` - the command every runbook points at for "is
+  this box ready" - printed the running interpreter as a detail and called the row `ok` either
+  way, so a box on 3.14, which no CI job has ever run, said *ready to measure*. Doctor now has a
+  twelfth check, **`interpreter`**, that compares the running interpreter with `.python-version`
+  and `warn`s with the `uv python install` that fixes it; it is `skip` on the CI matrix legs,
+  which name their own interpreter through `$UV_PYTHON` on purpose, and it never fails a run,
+  because an off-pin interpreter is a box to fix today, not a sweep that will lie. The second
+  half is [`tests/test_setup_epic_acceptance.py`](../tests/test_setup_epic_acceptance.py), which
+  walks the epic's five numbered problems and its four constraints in one place - the pin read
+  by doctor as well as by CI, bootstrap delegating to the doctor and the hook installer and never
+  running `sudo`, the heartbeat naming HEAD, both measurement workflows triggering on every
+  commit and pull request and staying reproducible through `make ci`/`cov`/`bench`, and every
+  gate of the epic having both a test and a line in [docs/ci.md](ci.md). Counted prose about
+  doctor's checks is now checked too (`docs/cli.md`, `README.md`), so the list cannot drift from
+  the registry.
 * **Diff coverage and benchmark deltas, on the pull request (`mini-hv3.9`).** Both measurement
   jobs gated and said nothing: the coverage job failed the package below 85 % and the benchmark
   job failed a case more than 20 % slower, and every number a reviewer would have wanted - does

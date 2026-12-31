@@ -305,7 +305,11 @@ workflow that exercise an installed console script rather than the library:
 * **inside `test.sh`, step 6 is `minirew doctor`** (`mini-hv3.2`): the readiness check run on
   the runner itself. Nothing is attached to a CI box - no sound card, no Flex HT - so the
   contract it is testing is its own: every hardware-shaped check must come back `ok`/`skip`
-  and the command must exit `0`. Red here means the checks broke, not the rig.
+  and the command must exit `0`. Red here means the checks broke, not the rig. Its
+  `interpreter` row is the one hardware-free check that reads a pin: it compares the running
+  interpreter with `.python-version` (`mini-hv3.1`) so a box on an interpreter no CI job runs
+  is told so instead of being called ready, and it reports `skip` on the matrix legs, which
+  name their own interpreter through `$UV_PYTHON` on purpose.
 
 * `make optimize-check` (`scripts/ci/optimize_check.sh`) measures a synthetic room on the
   fake backend, writes the optimiser's four artefacts and finishes with
@@ -422,6 +426,17 @@ still match the manifest?" in milliseconds, and on a machine with no uv it repor
 and what it skipped rather than passing silently.  `tests/test_ci_contract.py` pins the rest:
 that `.python-version` exists, is a row of the test matrix, matches what the non-matrix jobs
 install, and that the lock step is still there.
+
+A pin nobody reads is a comment, so the *interpreter* pin has two readers. `minirew doctor`'s
+`interpreter` row compares the running interpreter with `.python-version` and `warn`s - with
+the `uv python install` that fixes it - on a box whose `.venv` was built on something else, so
+a box on an interpreter no CI job runs is told rather than called ready; it reports `skip` on
+the matrix legs, which name their own interpreter through `UV_PYTHON` on purpose
+(`tests/test_setup_checks.py`). And `tests/test_setup_epic_acceptance.py` is the epic-level
+version of the same idea: it walks the whole setup contract - the pins, doctor on a box with no
+hardware, `make bootstrap`'s plan, the after-commit heartbeat, the workflow hygiene, and the
+rule that each of those gates has both a test and a line in this page - in one module, so a
+seam between two of them has somewhere to fail.
 
 ### 4.1 `make bootstrap`: which parts of CI the one command covers
 
