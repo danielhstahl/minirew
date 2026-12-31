@@ -720,6 +720,36 @@ def test_local_fallback_reports_a_failing_job(tmp_path: Path) -> None:
     assert job["status"] == "fail" and "exited 3" in job["detail"]
 
 
+def test_local_fallback_runs_the_always_steps_after_a_failure(tmp_path: Path) -> None:
+    """`if: always()` is honoured locally, because that is where the report blocks live.
+
+    Actions keeps running a step whose `if: always()` after the job went red (mini-hv3.9 puts the
+    coverage and benchmark summary blocks behind exactly that), and the local fallback used to stop
+    at the first failure - so `make ci` printed those blocks on precisely the runs that did not
+    need explaining, and stayed silent on the ones somebody was reading. The verdict is unchanged:
+    the job is still the first failure's, and every ordinary step after it is still skipped.
+    """
+    workspace = make_workspace(tmp_path, 'echo "before the failure"\nexit 3')
+    workflow = workspace / ".github/workflows/fake.yml"
+    workflow.write_text(
+        workflow.read_text(encoding="utf-8")
+        + """      - name: report block
+        if: always()
+        run: echo "the number from the red run"
+      - name: an ordinary step after the failure
+        run: echo "must not run"
+""",
+        encoding="utf-8",
+    )
+    assert run_main("--workspace", str(workspace), "--runner", "local") == 1
+    job = summary_of(workspace / ".ci")["jobs"][0]
+    assert job["status"] == "fail" and "exited 3" in job["detail"], job
+    log = (workspace / ".ci/logs/fake__Fake-job.log").read_text(encoding="utf-8")
+    assert "the number from the red run" in log, log
+    assert "must not run" not in log, log
+    assert "[skip] an ordinary step after the failure" in log, log
+
+
 def test_local_fallback_refuses_a_hardware_labelled_job(tmp_path: Path) -> None:
     """A udev/USB job is not runnable here and must read as skipped, never as green."""
     workspace = make_workspace(tmp_path)

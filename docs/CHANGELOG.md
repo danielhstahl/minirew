@@ -28,6 +28,36 @@ tag.
 ## [Unreleased]
 
 ### Added
+* **Diff coverage and benchmark deltas, on the pull request (`mini-hv3.9`).** Both measurement
+  jobs gated and said nothing: the coverage job failed the package below 85 % and the benchmark
+  job failed a case more than 20 % slower, and every number a reviewer would have wanted - does
+  this patch test its own code, which case got slower, has it been getting slower - was in an
+  artifact or in a log nobody reopens. `scripts/ci/coverage_report.py` (== the step
+  `scripts/ci/coverage_report.sh`, and `make cov`) reads `coverage.xml` plus the diff against
+  the base ref and prints one block: the package total against the floor, the files with the
+  most uncovered lines, and **diff coverage** - of the lines this patch adds that coverage could
+  measure, how many ran, naming the ones that never did. The floor is *reported* there, not
+  re-gated (test.sh still owns it), and `--fail-under-diff <pct>` is the one thing it can fail
+  on - an opt-in patch gate a branch can adopt without touching the 85 % package floor.
+  `scripts/ci/bench_report.py` adds the two things a pass/fail gate cannot say: the cases between
+  10 % and the 20 % gate, printed as a WARNING on a green job, and a trend, from each run's
+  per-case medians appended to the committed `benchmarks/history.json` (last 30 runs, refreshed
+  by `make bench`, uploaded by the job). It never fails a job - `compare.py` remains the only
+  gate, and its 20 % is unchanged. Both blocks go to stdout, are *appended* to
+  `$GITHUB_STEP_SUMMARY` (one file, every step), and are posted as one PR comment each - found by
+  marker and edited in place, so forty pushes make one comment. Least privilege:
+  `pull-requests: write` is set on exactly those two jobs and nowhere else, and with no token
+  (which is what a fork gets) `scripts/ci/pr_comment.py` prints which condition was missing and
+  leaves the block in the summary; both steps run `if: always()`, so the red run - the one
+  somebody needs the number on - still carries the block. The `local` runner in
+  `scripts/ci/run_all.sh` now follows that rule too (it used to stop at the first failing step),
+  and starts each job's `.ci/logs/<job>.summary` empty so a rerun prints this run, so `make ci`
+  shows locally what the job would have published. `tests/test_ci_reports.py` renders both from
+  committed fixtures and a throwaway git repo, no network and no GitHub. And `tests/conftest.py`
+  now scrubs `$GITHUB_STEP_SUMMARY` for the whole suite: half of `test_ci_contract.py` runs
+  `scripts/ci/*.sh` for real, and a suite started from inside a job was appending its planted
+  audit fixtures - including a `**FAIL**` advisory table - to that job's own run summary.
+  **[docs/ci.md §4.8](../docs/ci.md#48-what-the-jobs-tell-you-on-the-pull-request-diff-coverage-and-the-benchmark-trend)**.
 
 * **A dev container that matches CI (`mini-hv3.8`).** A laptop, the measurement box and a
   GitHub runner differed in exactly the ways that make a failure hard to reproduce - the

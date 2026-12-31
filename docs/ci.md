@@ -262,6 +262,13 @@ hears `after-commit CI check not installed: make hooks` from three directions.
   To run one on your own box: `act push --self-hosted -j <job>`, or as root after
   `--device /dev/snd -device /dev/bus/usb` (which is `ACT_EXTRA_ARGS`), and that is still only
   honest if the rig is actually plugged in.
+* **a failed step does not end the job here - not quite.**  The local fallback follows Actions
+  closely enough to keep running the steps that say they must run anyway: after a step exits
+  non-zero, every later step whose `if` is `always()` (the coverage block and the benchmark trend
+  block, §4.8) still runs, and the rest are reported as `[skip] <step>: the job already failed at
+  <step>`. `if: always()` is exactly what a local run needs to reproduce, because it is what puts
+  the numbers on a red run; stopping at the first failure would print the summary only on the runs
+  that did not need it. The job's verdict is still the first failure's.
 * **secrets are not there.**  Nothing in the commit workflows reads a secret any more: the Codecov
   upload was dropped (its token is never set on a fork, so the step was a permanent skip), and
   `coverage.xml` is the record either way - it lands in `.ci/artifacts/ci/` as an artifact. If a
@@ -725,6 +732,113 @@ and at the end of a run it says out loud how much it refused:
 ```
 hermetic: refused 3 outbound connects: metrics.example:443, pypi.org:443
 ```
+
+### 4.8 What the jobs tell you on the pull request: diff coverage and the benchmark trend
+
+Both measurement jobs used to report a verdict and nothing else. The coverage job gated the
+package at 85 %, the benchmark job failed on a >20 % regression, and everything a reviewer
+actually wanted to know - *does this patch test its own code*, *did this make deconvolution
+slower, and is it slower every week* - was in an artifact or scrolled past in a log. Two thin
+steps now put those numbers on the pull request, one per job, each still a single call into
+`scripts/ci`:
+
+```bash
+bash scripts/ci/coverage_report.sh     # == `make cov` (step 2 of the coverage job)
+bash scripts/ci/bench_report.sh        # == `make bench` (step 2 of the benchmark job)
+```
+
+| piece | what it answers | where the block goes |
+| --- | --- | --- |
+| `scripts/ci/coverage_report.py` | the package total against the floor, the files with the most uncovered lines, and **diff coverage**: of the lines this patch adds that coverage could measure, how many ran | stdout, `$GITHUB_STEP_SUMMARY`, and one PR comment |
+| `scripts/ci/bench_report.py` | the cases between 10 % and the 20 % gate - slower, under the gate, warning - and the trend, from `benchmarks/history.json` | stdout, `$GITHUB_STEP_SUMMARY`, and one PR comment |
+| `scripts/ci/pr_comment.py` | how a block gets onto the pull request: find its own comment by marker, edit it, never stack | the only code in either script that touches GitHub at all |
+
+```
+## Coverage
+
+**91.9%** of the package is covered against an **85%** floor - PASS: 18,969 of 20,182 lines (94.0%)
+and 4,931 of 5,814 branches (84.8%) - the total `pytest --cov-fail-under` gates, which is not the
+line rate on its own.
+
+**Diff coverage: 50.0%** - 2 of 4 new executable lines covered, across 1 changed source file(s)
+against `main`.
+- `src/minirew/alpha.py`: 50.0% of 4 added line(s) - never ran: 13-14
+- changed under the source tree but not measured by coverage: `src/minirew/newmodule.py`
+Patch gate: not enabled - this branch has not opted in.
+```
+
+The headline is the **same total the gate compares against**, not the line rate: this package runs
+coverage with `branch = true`, so a fully-taken branch counts as one and the total can read 91.9 %
+while the lines alone read 94.0 %. Printing the second number next to a job that failed on the
+first is how a summary gets ignored, so the block prints both and labels which one is the gate's.
+Diff coverage itself is line-based, and says what it could not measure: a changed file the report
+does not know about is named as unmeasured, and changed files outside `src/minirew` are counted out
+loud rather than silently dropped.
+
+**Reporting, not gating - with one opt-in exception.** `scripts/ci/test.sh` remains the coverage
+gate and `scripts/benchmark/compare.py` the benchmark gate; the blocks report the same numbers
+and cannot fail a job. The exception is deliberate and switched off everywhere today:
+`coverage_report.py --fail-under-diff <pct>` will exit non-zero when a patch covers less than
+that, so a branch can adopt a patch-coverage gate without touching the 85 % package floor,
+without waiting for every other branch, and without a second copy of the package floor existing
+anywhere. `--fail-under` is the floor *shown*, and `scripts/ci/coverage_report.sh` passes
+`COV_FAIL_UNDER`, so the number on the page is the number that was enforced.
+
+Both steps run with `if: always()`. That is not decoration: the run somebody wants the
+diff-coverage number on is the run the floor just turned red, and the run worth a trend block is
+the one that blew the gate. So neither script installs anything (standard library only, so a
+broken `.venv` cannot take the report down with the step above it), neither can exit non-zero for
+a reason it is reporting, and neither fails for want of an input: with no `coverage.xml` or no
+`benchmarks/last.json` - which is what an `always()` step finds when the step above it died at
+`uv sync` - it prints `SKIPPED`, names the step that should have written the file, and exits 0,
+so the red X stays on the failure worth reading. (`--allow-missing` is that bargain; run the
+script by hand without it and a missing file is still exit 2.)
+
+**Which ref "this patch" is measured against.** In order: `--base`, `MINIREW_COV_BASE`,
+`GITHUB_BASE_REF` (what a `pull_request` run is handed), the `before` of a `push` event, and
+`HEAD^`. The `test` job's checkout is `fetch-depth: 0` because a depth-1 clone cannot resolve
+any of them; an explicit `--base` that the clone cannot see is reported as missing rather than
+quietly replaced by a different ref. A run with no diff to show still prints the package block.
+
+**`benchmarks/history.json`, the trend, and why it is committed.** A job cannot read the previous
+job's workspace, so a trend needs a file that outlives a run. It is committed for the same reason
+the baseline is: `make bench` appends this run's per-case medians (bounded to the last 30), a
+human commits the diff, and the next run has a previous run to compare against. The job reads it,
+appends its own entry in the workspace and uploads it with the artifact; it never rewrites the
+committed copy. So yes, `make bench` leaves `benchmarks/history.json` modified in your tree -
+that is the same bargain as `make bench-update`: commit the diff when the run is one worth
+remembering (it usually is, that is what the trend is made of), check it out when it is not. An
+unreadable history is a lost trend and a printed note, never a red job.
+
+**A test session is not a workflow step.** `make ci` runs the suites from inside a job, and half
+of `tests/test_ci_contract.py` runs `scripts/ci/*.sh` for real - so the report scripts would
+gladly append their fixture output to the *job's own* run summary, and a planted
+`**FAIL** - example-dsp GHSA-0000-...` advisory table from a fixture used to land above the real
+coverage block on every coverage job. `tests/conftest.py` now scrubs `$GITHUB_STEP_SUMMARY`,
+`$GITHUB_OUTPUT` and `$GITHUB_ENV` in `pin_environment()`, next to the timezone and the locale:
+the same reason, the same mechanism - a child of the suite cannot depend on, or write into,
+something outside the test. A test that means to exercise those variables sets them itself.
+
+**Least privilege, and the honest degradation.** Workflow-level `permissions:` is still
+`contents: read`. `pull-requests: write` is set on exactly the two jobs that post a comment, and
+nothing else. `scripts/ci/pr_comment.py` posts through `gh api` and needs a token; with none -
+which is what a fork gets, since a `pull_request` run from a fork is read-only by design - it
+prints which condition was missing (`no GITHUB_TOKEN`, `gh is not installed`, `not a
+pull_request event`, `posting failed`) and leaves the block in the step summary. One comment per
+report per pull request: the body carries an HTML marker, and the next push edits that comment
+instead of stacking a second one. `MINIREW_PR_NUMBER=123` points it at a pull request from a
+local run.
+
+**Enforced, not remembered.** `tests/test_ci_reports.py` renders both blocks from committed
+fixtures (`tests/ci_fixtures/coverage`, `tests/ci_fixtures/bench`) and a throwaway `git` repo -
+no network, no GitHub. It pins that a 14 % regression is a warning on a green job while a 26 %
+one is still `compare.py`'s failure, that `--fail-under-diff` is the only thing in the coverage
+report that can fail a run, that a below-floor total is reported without being re-gated here, that
+the step summary is appended rather than overwritten, that the history is bounded and survives
+corruption, and that the PR comment is created once and updated after that - against a stub `gh`
+that records its calls, so the token handling is tested and never printed.
+`tests/test_ci_contract.py` pins the wiring: one step per job, `if: always()`, and
+`pull-requests: write` scoped to the jobs that have a step to use it.
 
 ## 5. Releases: versioning, the changelog and the tag
 

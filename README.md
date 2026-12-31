@@ -581,11 +581,12 @@ the CI job and your shell run the same code.
 make bootstrap            # bare clone -> green tests: prereqs, uv, .venv, hook, doctor, quick
 make lint                 # ruff check + ruff format --check + mypy src
 make test                 # what the test job runs: pytest + coverage floor + smoke run
-make cov                  # same, with COV_FAIL_UNDER as the floor (default 85), writes coverage.xml
+make cov                  # ditto, then the coverage block: floor, top uncovered, diff coverage
 make quick                # pytest without coverage and without the slow-marked numerics
 make floor                # print every declared coverage floor and whether the guard accepts it
-make bench                # benchmarks, failing on a >20% regression vs benchmarks/baseline.json
+make bench                # the >20% gate, then the trend block (warning band + history)
 make bench-update         # re-record the baseline on this machine, then commit the diff
+make bench-report         # the trend block on its own, from the last benchmarks/last.json
 make audit                # uv.lock against the published advisories (exceptions: .ci/audit-ignore.toml)
 make ci                   # every workflow, locally, via act-mcp (act -> local fallback)
 make hooks                # post-commit hook that runs `make ci` after every commit
@@ -612,6 +613,8 @@ scripts/ci/lint.sh              # ruff check + format check + mypy
 scripts/ci/check_coverage_floor.py    # the coverage floor guard, one verdict line
 scripts/ci/bench.sh --compare    # benchmarks against the committed benchmarks/baseline.json
 scripts/ci/bench.sh --update     # re-record the baseline on this machine
+scripts/ci/coverage_report.sh    # the coverage block: floor, top uncovered, diff coverage vs the base ref
+scripts/ci/bench_report.sh       # the benchmark trend block: 10-20% warnings, benchmarks/history.json
 scripts/ci/audit.sh              # the locked dependency set against the published advisories
 scripts/ci/lock_check.sh         # does uv.lock still match pyproject.toml (the lint job's first step)
 scripts/ci/run_all.sh            # every workflow, after a commit, through act-mcp (--list, --dryrun)
@@ -758,8 +761,16 @@ code does.
 than the baseline and **2** when the harness and the baseline disagree about which cases
 exist. It rewrites the baseline only when told to (`--update`, i.e. `make bench-update`),
 so benchmarks get re-baselined explicitly and the diff shows a human did it.
-`.github/workflows/benchmark.yml` runs both through `scripts/ci/bench.sh --compare` on
-every commit and uploads `benchmarks/last.json` as an artifact; `tests/test_benchmarks.py`
+
+`scripts/ci/bench_report.py` is the half that is not a gate (`make bench` runs both, the
+benchmark job runs both): cases between **10 % and the 20 % gate** are printed as a WARNING on
+a green job - slower is slower, even under a gate - and each run's per-case medians are appended
+to the committed `benchmarks/history.json` (last 30 runs), so the block can say which case is
+slower *again* rather than just slower. It never fails a job; compare.py above is the only thing
+that decides.
+`.github/workflows/benchmark.yml` runs both through `scripts/ci/bench.sh --compare` and
+`scripts/ci/bench_report.sh` on every commit, posts both blocks on the pull request when the job
+has a token that may, and uploads the reports as artifacts; `tests/test_benchmarks.py`
 pins the case ids, the 20 % gate and the existence of the committed baseline.
 
 ### What `minirew smoke` checks

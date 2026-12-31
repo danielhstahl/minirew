@@ -4,15 +4,20 @@ name: Benchmark
 # than inside ci.yml so a timing regression is a separate, clearly-named red X, and so the
 # coverage and benchmark jobs can be re-run independently.
 #
-# Like ci.yml, the workflow holds no logic of its own: the one `run:` step is a single call
-# into scripts/ci/bench.sh, so `bash scripts/ci/bench.sh --compare` (or `make bench`)
-# reproduces this job exactly - locally and under act.
+# Like ci.yml, the workflow holds no logic of its own: each `run:` step is a single call into
+# scripts/ci, so `bash scripts/ci/bench.sh --compare` plus `bash scripts/ci/bench_report.sh` (or
+# `make bench`) reproduces this job exactly - locally and under act.
 #
 # bench.sh runs scripts/benchmark/run_benchmarks.py (fixed-seed synthetic workloads),
 # then scripts/benchmark/compare.py against the committed benchmarks/baseline.json.  The
 # per-case table goes to the job log and to $GITHUB_STEP_SUMMARY; the raw JSON goes up as
 # an artifact.  A case more than 20 % slower than the baseline fails the job - baselines
 # move when a human runs `make bench-update` and commits the diff, never on their own.
+#
+# bench_report.sh then adds what a pass/fail gate cannot say: the cases between 10 % and the
+# 20 % gate - slower, under the gate, warning - and the trend against benchmarks/history.json,
+# and it puts both on the pull request when the job has a token that may write one (mini-hv3.9).
+# It never fails the job; compare.py is the only gate here.
 #
 # Like ci.yml, every action here is pinned to a full commit SHA with its version in a trailing
 # comment (docs/ci.md §4.2), and the job declares `timeout-minutes` so a hung benchmark is a
@@ -44,6 +49,13 @@ jobs:
   benchmark:
     name: Benchmark
     runs-on: ubuntu-latest
+    # Least privilege, per job (mini-hv3.9): `contents: read` is the workflow default, and the one
+    # extra - `pull-requests: write` - is for the trend block's PR comment and nothing else. With
+    # no token to write with (a fork's is read-only) scripts/ci/bench_report.sh says so and leaves
+    # the block in the run summary, which is where it would have stayed anyway.
+    permissions:
+      contents: read
+      pull-requests: write
     # Observed wall clock is ~2 min of fixed-seed workloads; 30 min is the loud-hang ceiling
     # (a benchmark that has begun to hang is a bug in the benchmark, and should read as one).
     timeout-minutes: 30
@@ -62,6 +74,15 @@ jobs:
       # and append the same table to the run summary.
       - name: Run benchmarks and compare with the committed baseline
         run: bash scripts/ci/bench.sh --compare
+      # The half the gate cannot say: a case 12 % slower is not a failure and is still worth
+      # reading about, and one run cannot tell you whether a case has been drifting. This step
+      # prints the band between 10 % and the 20 % gate as a WARNING - green job, said out loud -
+      # appends this run's per-case medians to benchmarks/history.json, and puts the whole block
+      # on the pull request when it may. It never decides anything: compare.py above owns the gate,
+      # and `if: always()` is here so a red run still carries the trend that explains it.
+      - name: Benchmark trend (warning band, history, PR summary)
+        if: always()
+        run: bash scripts/ci/bench_report.sh
       - name: Upload benchmark report and baseline
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -70,4 +91,6 @@ jobs:
           path: |
             benchmarks/last.json
             benchmarks/baseline.json
+            benchmarks/history.json
+            benchmarks/report.json
           if-no-files-found: warn

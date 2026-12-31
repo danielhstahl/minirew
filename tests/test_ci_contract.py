@@ -22,6 +22,11 @@ These are deliberate guard tests.  They exist to fail:
   runs with no diff here), a pin whose version is not written next to it, or a retry added to
   the YAML instead of to ``scripts/ci/uv_env.sh`` where the install actually happens.  The retry
   itself is tested by running it against a fake ``uv``, not by reading the script.
+* if the pull-request reports stop being reports (``mini-hv3.9``): the coverage and benchmark
+  jobs each carry one extra step that turns their numbers into a block on the pull request, and
+  those steps are pinned in position, run even when the gate above them went red, and are the
+  *only* thing holding ``pull-requests: write`` - which stays scoped to exactly those two jobs
+  while everything else keeps ``contents: read``.
 * if the dependency audit stops being a gate (``mini-hv3.4``): ``scripts/ci/audit.sh`` is run
   for real against planted reports, and it has to refuse a high advisory, refuse an exception
   whose expiry has passed or whose advisory has gone away (each with the reason on file printed),
@@ -1049,15 +1054,24 @@ def test_workflow_uploads_coverage_and_gates_codecov() -> None:
 #: because "an audit job alongside the coverage and benchmark jobs" is only worth asserting if
 #: "alongside" cannot quietly become "instead of" - which is what would happen if the audit
 #: workflow grew a coverage step and the old job were deleted as a duplicate.
+#:
+#: The two report steps (`mini-hv3.9`) are pinned here too, in position: each is the step that
+#: turns that job's own numbers into something a reviewer can read on the pull request, so
+#: "the report step" cannot quietly become the only step, nor be dropped as redundant with the
+#: gate it reports on.
 COVERAGE_JOB_RUNS = [
     "bash scripts/ci/test.sh --no-lint",
+    "bash scripts/ci/coverage_report.sh",
     "bash scripts/ci/optimize_check.sh",
     "bash scripts/ci/jsdom_install.sh",
     "bash scripts/ci/web_check.sh",
     "bash scripts/ci/headless_check.sh",
     "bash scripts/ci/quickstart_check.sh",
 ]
-BENCHMARK_JOB_RUNS = ["bash scripts/ci/bench.sh --compare"]
+BENCHMARK_JOB_RUNS = [
+    "bash scripts/ci/bench.sh --compare",
+    "bash scripts/ci/bench_report.sh",
+]
 
 #: The planted reports under tests/ci_fixtures/audit/.  The ids in them are fake (GHSA-0000-...)
 #: so a fixture can never be mistaken for a live advisory.
@@ -1568,3 +1582,117 @@ def test_web_check_still_passes_when_there_is_no_jsdom() -> None:
     assert "SKIP" in run.stdout, run.stdout
     web_check = (REPO / "scripts/ci/web_check.sh").read_text(encoding="utf-8")
     assert '"$code" == 3' in web_check, "web_check.sh no longer treats exit 3 as a skip"
+
+
+# ---------------------------------------------------------------------------------------
+# the pull-request report blocks (`mini-hv3.9`): one thin step each, and the token scoped to it
+# ---------------------------------------------------------------------------------------
+
+#: The two scripts that put a block on the pull request, and the workflow each one belongs to.
+REPORT_STEPS = {
+    WORKFLOW: "bash scripts/ci/coverage_report.sh",
+    BENCH_WORKFLOW: "bash scripts/ci/bench_report.sh",
+}
+
+
+def _steps(path: Path) -> list[dict]:
+    return [step for job in _workflow(path)["jobs"].values() for step in job.get("steps", [])]
+
+
+def test_each_report_block_is_one_step_in_the_job_it_reports_on() -> None:
+    """The report is a step in the job that produced the numbers, called like every other step.
+
+    Not a new job (it would need to re-run pytest or the benchmarks to have anything to say) and
+    not logic in the YAML, which is the rule every step in these files obeys.
+    """
+    for path, command in REPORT_STEPS.items():
+        runs = [command for _, command in _runs(_workflow(path))]
+        assert command in runs, f"{path.name} does not run {command}: {runs}"
+        assert runs.count(command) == 1, f"{path.name} runs {command} more than once: {runs}"
+
+
+def test_a_report_step_runs_even_when_the_step_above_it_failed() -> None:
+    """``if: always()`` is the difference between a report and a reward for passing.
+
+    The run a reviewer needs the diff-coverage number on is the one the coverage floor turned
+    red; the run worth the trend block is the one that just blew the 20 % gate.  A report that
+    only runs on green is a report of the cases that needed no explaining.
+    """
+    for path, command in REPORT_STEPS.items():
+        steps = _steps(path)
+        match = [s for s in steps if str(s.get("run", "")).strip() == command]
+        assert match, f"{path.name} has no step running {command}"
+        assert str(match[0].get("if", "")) == "always()", (
+            f"{path.name}: {command} must run with `if: always()`, got "
+            f"{match[0].get('if')!r} - the red run is the one somebody reads"
+        )
+
+
+def test_pull_request_write_is_scoped_to_the_jobs_that_comment() -> None:
+    """``pull-requests: write`` is scoped to a job, and only to the two that post a comment.
+
+    The workflow-level default stays ``contents: read``.  A workflow-wide grant is the shape
+    that turns one reporting step into every step in every job being able to talk back to the
+    pull request, which is exactly the widening this ticket promised not to do.
+    """
+    for path in WORKFLOWS:
+        workflow = _workflow(path)
+        top = workflow.get("permissions") or {}
+        assert "pull-requests" not in top or str(top["pull-requests"]) != "write", (
+            f"{path.name}: pull-requests: write belongs on the job that needs it, not the workflow"
+        )
+        for job_id, job in workflow["jobs"].items():
+            permissions = job.get("permissions") or {}
+            if str(permissions.get("pull-requests", "")) != "write":
+                continue
+            runs = [str(s.get("run", "")).strip() for s in job.get("steps", [])]
+            assert any(command in runs for command in REPORT_STEPS.values()), (
+                f"{path.name} job {job_id}: pull-requests: write with no report step to use it - "
+                "drop the grant or say what else needs it"
+            )
+            assert str(permissions.get("contents", "")) == "read", (
+                f"{path.name} job {job_id}: a job that writes comments still reads contents only"
+            )
+
+
+def test_the_report_blocks_are_documented_and_reachable_from_make() -> None:
+    """``make cov`` and ``make bench`` print what the jobs put in the run summary.
+
+    Same rule as every other job in this file: the local target and the CI job are the same code,
+    and docs/ci.md is where a newcomer finds out that the block exists at all.
+    """
+    make = MAKEFILE.read_text(encoding="utf-8")
+    assert "bash scripts/ci/coverage_report.sh" in make, (
+        "no Makefile target runs the coverage block"
+    )
+    assert "bash scripts/ci/bench_report.sh" in make, "no Makefile target runs the benchmark block"
+
+    doc = CI_DOC.read_text(encoding="utf-8")
+    for needle in (
+        "scripts/ci/coverage_report.py",
+        "scripts/ci/bench_report.py",
+        "diff coverage",
+        "benchmarks/history.json",
+    ):
+        assert needle in doc, f"docs/ci.md never mentions {needle}"
+
+
+def test_the_reports_machine_readable_verdicts_travel_with_the_artifacts() -> None:
+    """The block is the summary; the JSON is the record.  Both have to leave the runner."""
+    coverage_steps = _steps(WORKFLOW)
+    bench_steps = _steps(BENCH_WORKFLOW)
+
+    def paths(steps: list[dict]) -> str:
+        return " ".join(
+            str((s.get("with") or {}).get("path", ""))
+            for s in steps
+            if str(s.get("uses", "")).startswith("actions/upload-artifact")
+        )
+
+    assert "coverage-report.json" in paths(coverage_steps), (
+        "the coverage step's JSON verdict must be uploaded with coverage.xml"
+    )
+    bench_paths = paths(bench_steps)
+    assert "benchmarks/history.json" in bench_paths, (
+        "the history the trend block reads has to survive the run, or the trend is only local"
+    )

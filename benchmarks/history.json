@@ -1,0 +1,54 @@
+{
+  "entries": [
+    {
+      "cases": {
+        "delay_align_7_channels": 4677209,
+        "fft_deconvolve_48k_256k": 14141750,
+        "flex_xml_parse_write_per_config": 11931375,
+        "flex_xml_plan_write": 15746291,
+        "ir_measure_48k_256k": 19472667,
+        "measure_channel_end_to_end": 135952000,
+        "merge_4_positions": 6272792,
+        "optimiser_validation_corpus": 756005459,
+        "peq_optimiser_iteration": 256500250,
+        "smooth_sixth_octave": 5101167,
+        "smooth_third_octave": 5083000,
+        "spl_c_weighting_48k_256k": 5489417,
+        "spl_reading_48k_256k": 5709250,
+        "sweep_generate_48k_256k": 5118125,
+        "transfer_function_48k_256k": 820000
+      },
+      "machine": "aarch64",
+      "python": "3.14.5",
+      "reps": 5,
+      "sha": "local",
+      "ts": "2026-12-31T09:14:02+00:00"
+    },
+    {
+      "cases": {
+        "delay_align_7_channels": 4606125,
+        "fft_deconvolve_48k_256k": 14081041,
+        "flex_xml_parse_write_per_config": 12052875,
+        "flex_xml_plan_write": 15651417,
+        "ir_measure_48k_256k": 19452834,
+        "measure_channel_end_to_end": 135360458,
+        "merge_4_positions": 5995791,
+        "optimiser_validation_corpus": 732621667,
+        "peq_optimiser_iteration": 249819542,
+        "smooth_sixth_octave": 4831708,
+        "smooth_third_octave": 4793959,
+        "spl_c_weighting_48k_256k": 5520958,
+        "spl_reading_48k_256k": 5657625,
+        "sweep_generate_48k_256k": 4960000,
+        "transfer_function_48k_256k": 844000
+      },
+      "machine": "aarch64",
+      "python": "3.14.5",
+      "reps": 5,
+      "sha": "local",
+      "ts": "2026-12-31T09:14:48+00:00"
+    }
+  ],
+  "max_entries": 30,
+  "schema": "minirew-bench-history/1"
+}

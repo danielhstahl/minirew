@@ -16,6 +16,10 @@ mact.log
 .coverage
 coverage.xml
 coverage.cobertura.xml
+# ...except the one a guard test reads: the committed Cobertura fixture behind the coverage
+# report block (mini-hv3.9). A bare `coverage.xml` above matches it at any depth, so this is the
+# one line that makes the fixture a tracked file - the same un-ignore `.ci/audit-ignore.toml` needs.
+!tests/ci_fixtures/coverage/coverage.xml
 smoke-report.json
 headless-report.json
 doctor-report.json
@@ -25,9 +29,17 @@ runs/
 __pycache__/
 *.pyc
 
-# benchmark run artefacts: the baseline is committed, the last run is not
+# benchmark run artefacts: the baseline is committed, the last run is not.
+# benchmarks/history.json is the exception and is committed on purpose (mini-hv3.9): it is the
+# only thing that survives between runs, so it is what the trend column trends against - like
+# the baseline, `make bench` refreshes it and a human commits the diff.
 benchmarks/last.json
 benchmarks/last-partial.json
+benchmarks/report.json
+
+# the coverage block's machine-readable twin (scripts/ci/coverage_report.py), uploaded as an
+# artifact next to coverage.xml and never worth a diff
+coverage-report.json
 
 # The Node half of CI: package.json + package-lock.json are committed (they pin the jsdom the
 # render check runs against), the tree they install is not. scripts/ci/jsdom_install.sh puts it

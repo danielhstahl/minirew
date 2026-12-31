@@ -88,6 +88,13 @@ jobs:
   test:
     name: Tests and coverage
     runs-on: ubuntu-latest
+    # Least privilege, per job (mini-hv3.9).  `contents: read` is the workflow default; this job
+    # additionally needs `pull-requests: write` for exactly one step - the coverage report, which
+    # posts its block as a pull-request comment.  No other job here gets it, and that one script
+    # degrades to the step summary alone when it has no token (a fork's token never does).
+    permissions:
+      contents: read
+      pull-requests: write
     # Per matrix leg: pytest under coverage plus the smoke, doctor, optimiser, web, headless and
     # quickstart replays. Observed ~10-14 min; 30 min leaves room for a slow runner without
     # letting a hang run to the 6 h default.
@@ -101,7 +108,12 @@ jobs:
       UV_PYTHON: ${{ matrix.python-version }}
       UV_PYTHON_DOWNLOADS: never
     steps:
+      # A full history, because the coverage block answers what this patch covers and has to diff
+      # against the pull request's base ref; a depth-1 clone cannot resolve it. Every other step
+      # in this job behaves the same either way.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -115,6 +127,16 @@ jobs:
       # total under the floor; its last line is always `COVERAGE: <pct>%`.
       - name: Install, test and gate coverage
         run: bash scripts/ci/test.sh --no-lint
+      # The number a red X cannot tell you: the package total against the 85 % floor, the top
+      # uncovered files, and diff coverage for the source files this patch touches. It goes to the
+      # run summary, to the job log, and - on a pull request whose token may write one - to the PR
+      # as a comment that is updated in place rather than stacked. `if: always()` because the run
+      # the coverage floor turned red is exactly the run somebody needs the diff-coverage number
+      # on; the step installs nothing and needs only the standard library, so a broken .venv does
+      # not take it down with the step above. The floor stays enforced by test.sh - this reports.
+      - name: Coverage report (package floor, diff coverage)
+        if: always()
+        run: bash scripts/ci/coverage_report.sh
       # The optimiser's own end-to-end check, through the installed console script rather
       # than in-process: measure a synthetic room on the fake backend, write plan.json +
       # report.md + report.html + the Flex HT preset (+ the REW text and the plots), then
@@ -168,6 +190,7 @@ jobs:
           name: coverage-py${{ matrix.python-version }}
           path: |
             coverage.xml
+            coverage-report.json
             smoke-report.json
             headless-report.json
           if-no-files-found: warn

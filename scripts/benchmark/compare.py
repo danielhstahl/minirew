@@ -371,7 +371,11 @@ def main(argv: list[str] | None = None) -> int:
             shown = str(baseline_path.resolve().relative_to(ROOT))
         except ValueError:  # pragma: no cover - a baseline outside the repo
             shown = str(baseline_path)
-        Path(target).write_text(format_markdown(rows, baseline_path=shown), encoding="utf-8")
+        # Appended, never overwritten: the step summary is one file shared by every step of the
+        # job, and the benchmark trend block (scripts/ci/bench_report.py) writes alongside this
+        # one since mini-hv3.9.
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(format_markdown(rows, baseline_path=shown))
     return code
 
 

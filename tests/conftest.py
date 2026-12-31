@@ -71,6 +71,11 @@ from minirew.util import SOUND_SPEED_M_S, seconds_to_samples
 # this machine actually has, so a decimal point, a thousand separator or an error string
 # cannot depend on the runner's shell.
 #
+# **A scrubbed step environment.**  ``$GITHUB_STEP_SUMMARY``/``$GITHUB_OUTPUT``/``$GITHUB_ENV``
+# are removed (see :func:`pin_environment`): half of these tests run ``scripts/ci/*.sh`` for
+# real, those scripts write to the step summary when they see it, and the suite is routinely
+# started from inside a CI job - by ``make ci``, or by the test job itself.
+#
 # ``scripts/ci/test.sh`` sets ``MINIREW_TEST_NETWORK=deny`` explicitly so the job is strict
 # by construction; ``MINIREW_TEST_NETWORK=allow scripts/ci/test.sh`` loosens exactly one
 # run.  The rule and the way out are written up in ``docs/ci.md`` §4.7.
@@ -311,6 +316,14 @@ def pin_environment(locales: Sequence[str] = LOCALE_CANDIDATES) -> str:
     machine does not have is skipped rather than trusted).
     """
     os.environ["TZ"] = PINNED_TZ
+    # A pytest session is not a workflow step. Several of these tests run `scripts/ci/*.sh` for
+    # real, and the scripts write to `$GITHUB_STEP_SUMMARY` / `$GITHUB_OUTPUT` when they see it -
+    # so a suite started from inside a CI job (which is what `make ci` does locally, and what the
+    # test job does on a runner) would otherwise append fixture output to that job's own summary:
+    # the audit contract tests planted a **FAIL** advisory table, from a fixture, right above the
+    # coverage block. Tests that mean to exercise those variables set them themselves.
+    for name in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STATE"):
+        os.environ.pop(name, None)
     chosen = os.environ.get("LC_ALL") or ""
     for candidate in locales:
         try:

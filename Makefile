@@ -31,7 +31,7 @@ BOOTSTRAP_ARGS ?=
 .PHONY: help bootstrap install sync lock lock-check lint lint-fix format type test quick cov floor bench bench-update \
         smoke ci ci-container hooks hooks-status ci-status fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots \
         optimize-check report-goldens web-check headless-check deploy-check devcontainer-check quickstart-check \
-        release-check release-mode release-build release-notes audit audit-raw clean help-ci
+        release-check release-mode release-build release-notes audit audit-raw clean help-ci bench-report
 
 help: ## show these targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -76,17 +76,26 @@ test: ## what the test job runs: pytest with the coverage floor + the smoke run
 quick: ## pytest without the slow-marked numerics and without coverage
 	bash scripts/ci/test.sh --no-lint --no-cov --quick
 
-cov: ## pytest with coverage, gated at COV_FAIL_UNDER (default 85)
-	COV_FAIL_UNDER=$(COV_FAIL_UNDER) bash scripts/ci/test.sh --no-lint
+cov: ## pytest with the coverage floor, then the coverage block (floor, top uncovered, diff coverage)
+	@status=0; \
+	COV_FAIL_UNDER=$(COV_FAIL_UNDER) bash scripts/ci/test.sh --no-lint || status=1; \
+	COV_FAIL_UNDER=$(COV_FAIL_UNDER) bash scripts/ci/coverage_report.sh || status=1; \
+	exit $$status
 
 floor: ## show every declared coverage floor and whether the guard accepts them
 	$(PYTHON) scripts/ci/check_coverage_floor.py --print
 
-bench: ## benchmarks, failing on a >20% regression vs benchmarks/baseline.json
-	bash scripts/ci/bench.sh $(BENCH_ARGS)
+bench: ## benchmarks: the >20% gate (compare.py), then the trend block (warning band + history)
+	@status=0; \
+	bash scripts/ci/bench.sh $(BENCH_ARGS) || status=1; \
+	bash scripts/ci/bench_report.sh || status=1; \
+	exit $$status
 
 bench-update: ## re-record benchmarks/baseline.json on this machine (then commit it)
 	bash scripts/ci/bench.sh --update
+
+bench-report: ## the benchmark trend block on its own, from the last benchmarks/last.json
+	bash scripts/ci/bench_report.sh
 
 smoke: ## hardware smoke self-test against the fake backend
 	$(PYTHON) scripts/hw_smoke.py --self-test --json >smoke-report.json
@@ -166,7 +175,8 @@ clean: ## remove caches, coverage output and run directories
 help-ci: ## show which CI job runs which target
 	@echo "lint      -> make lint          (ruff check, ruff format --check, mypy src)"
 	@echo "test      -> make test          (uv sync, floor guard, pytest --cov at $(COV_FAIL_UNDER)% + smoke)"
-	@echo "benchmark -> make bench         (scripts/benchmark/run_benchmarks.py + compare.py, .github/workflows/benchmark.yml)"
+	@echo "cov       -> make cov           (test.sh, then coverage_report.sh: the floor, the top uncovered files, diff coverage)"
+	@echo "benchmark -> make bench         (run_benchmarks.py + compare.py + bench_report.py: the gate and the trend block, .github/workflows/benchmark.yml)"
 	@echo "audit     -> make audit         (scripts/ci/audit.sh: the locked set vs the published advisories, .github/workflows/security.yml)"
 	@echo "(guard)   -> make floor         (scripts/ci/check_coverage_floor.py)"
 	@echo "(guard)   -> make lock-check    (scripts/ci/lock_check.sh: uv.lock matches pyproject.toml, mini-hv3.1)"

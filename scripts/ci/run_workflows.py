@@ -1076,21 +1076,31 @@ def reason_python(chosen: Job, python_minor: str) -> str:
 
 
 def run_job_steps(job: Job, log_path: Path) -> tuple[str, str, list[str]]:
-    """Every step of one job, in order.  Returns (status, detail, log lines)."""
+    """Every step of one job, in order.  Returns (status, detail, log lines).
+
+    The job's run summary starts empty (``summary_path``): under Actions every step *appends* to
+    one document that exists only for this run, and the writers here obey that - ``compare.py``'s
+    table and the benchmark trend block are meant to end up in the same page.  Truncating is what
+    makes a rerun show this run, rather than this run after last week's.
+    """
     lines: list[str] = []
+    summary_path = Path(str(log_path) + ".summary")
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text("", encoding="utf-8")
     env = {
         **os.environ,
         **{k: _substitute(str(v), job) for k, v in job.env.items()},
         "CI": "true",
         "GITHUB_ACTIONS": "true",
         "GITHUB_OUTPUT": str(log_path) + ".output",
-        "GITHUB_STEP_SUMMARY": str(log_path) + ".summary",
+        "GITHUB_STEP_SUMMARY": str(summary_path),
         "GITHUB_SHA": os.environ.get("GITHUB_SHA", "local"),
         "GITHUB_REF": os.environ.get("GITHUB_REF", "refs/heads/local"),
     }
     venv_bin = ROOT / ".venv" / "bin"
     if venv_bin.is_dir():
         env["PATH"] = f"{venv_bin}{os.pathsep}{env.get('PATH', '')}"
+    failed: str = ""
     for index, step in enumerate(job.steps, 1):
         name = str(step.get("name") or step.get("uses") or f"step {index}")
         if "uses" in step:
@@ -1106,7 +1116,17 @@ def run_job_steps(job: Job, log_path: Path) -> tuple[str, str, list[str]]:
             continue
         if "run" not in step:
             continue
-        decide, why = _step_condition(str(step.get("if") or ""), job, ROOT)
+        condition = str(step.get("if") or "")
+        if failed and not runs_after_failure(condition):
+            # Actions skips the rest of a failed job; the only steps that keep going are the ones
+            # whose `if` says so (always(), failure()). This matters for the report steps
+            # (mini-hv3.9): the block a reviewer reads is the one from the run that went red, and
+            # a local `make ci` that stopped at the failure would not print it.
+            lines.append(
+                f"[skip] {name}: the job already failed at {failed}; `if: {condition or 'success()'}`"
+            )
+            continue
+        decide, why = _step_condition(condition, job, ROOT)
         if decide is False:
             lines.append(f"[skip] {name}: {why}")
             continue
@@ -1129,9 +1149,24 @@ def run_job_steps(job: Job, log_path: Path) -> tuple[str, str, list[str]]:
             lines.append(step_log.stderr.rstrip())
         if step_log.returncode != 0:
             lines.append(f"[fail] {name} exited {step_log.returncode}")
-            return FAIL, f"{name} exited {step_log.returncode}", lines
+            if not failed:
+                failed = f"{name} exited {step_log.returncode}"
+            continue
         lines.append(f"[ ok ] {name}")
+    if summary_path.is_file() and summary_path.stat().st_size:
+        lines.append(f"[note] run summary ({summary_path.name}): {summary_path}")
+    if failed:
+        return FAIL, failed, lines
     return PASS, "all runnable steps passed", lines
+
+
+def runs_after_failure(condition: str) -> bool:
+    """Does this step's `if` survive a failed job?  `always()` and `failure()` do."""
+    body = condition.strip()
+    if body.startswith("${{") and body.endswith("}}"):
+        body = body[3:-2].strip()
+    lowered = body.lower()
+    return "always()" in lowered or lowered.startswith("failure()") or "!cancelled()" in lowered
 
 
 def local_serve(job: Job) -> tuple[str, str]:
