@@ -74,6 +74,28 @@ uv run minirew version         # -> minirew 0.1.0
 Python ≥ 3.11. The rest of this page assumes `minirew` is on `PATH` (`uv run minirew` is the
 same commands with three words in front, and `source .venv/bin/activate` fixes it once).
 
+Then ask the box, before plugging anything in:
+
+```console
+$ minirew doctor --only package --only audio --only store
+minirew 0.1.0 doctor - backend fake, rig from the built-in reference 5.2 rig (no config file, no --rig)
+
+status  check    detail                                                                                          fix
+------  -------  ------------------------------------------------------------------------------------------------  ------------------------------------------------
+ok      package  minirew 0.1.0 (editable) from /srv/minirew/src/minirew; python 3.12.8 at /srv/minirew/.venv/bin/python
+warn    audio    sounddevice does not import - OSError: PortAudio library not found (the fake backend needs none of this)  sudo apt-get install -y libportaudio2 alsa-utils; docs/deployment.md 3.1
+ok      store    /srv/minirew/runs exists and is writable, 41.2 GiB free of 228.3 GiB
+
+doctor (fake): 2 ok, 1 warn, 0 failed, 0 skipped - this box is ready to measure
+        1 warning(s) did not stop the run; --strict makes them stop it
+```
+
+`minirew doctor` is every "did I install the thing" question in this page answered at once,
+with the fix on the same line as the reason; §13 is the same list in prose. On a box with no
+card and no Flex HT it exits `0` and skips what it could not look at, so it is the first
+command to run on a machine you have never seen - and the one the test job runs for that
+reason. `minirew doctor --list-checks` says what each row asks.
+
 That `uv sync` is pinned, in three ways, so that what you install is what CI runs:
 
 * **the interpreter is 3.12**, named by `.python-version` (the version the non-matrix CI jobs
@@ -1174,6 +1196,7 @@ Three things to know about the remote path:
 
 | symptom | first thing |
 | --- | --- |
+| which of these is my problem? | `minirew doctor` - one line per check (install, config, rig, audio stack, devices, calibration, minidsp, udev, store, control API, hook), each with the command that fixes it (§1); `--json` for a script, `--strict` to make a warning a failure |
 | `audio list` shows no UMIK / no Flex HT | `libportaudio2` and `alsa-utils` installed? `lsmod \| grep snd_usb_audio`? Is PipeWire holding it (`sudo fuser -v /dev/snd/*`)? |
 | the card is in `/proc/asound/cards` (and maybe `aplay -l`) but not in `minirew audio list` | PortAudio drops ALSA devices it cannot open, quietly. `sudo fuser -v /dev/snd/*` for whoever owns it (PipeWire reserving the card is the usual), `ls -l /dev/snd` plus `id` for the group, then `minirew audio probe` - its `playback-device` row names the kernel card it could not reach. `audio list` prints the same thing as a `note:` |
 | `cannot open device` / device busy | a desktop session has the card: mask PipeWire/WirePlumber for that user, or don't run a desktop ([docs/deployment.md §6.2](deployment.md#62-pipewirepulse-vs-the-alsa-hardware-device-and-the-two-naming-layers)) |

@@ -101,7 +101,7 @@ sudo apt-get install -y python3-venv python3-pip libportaudio2 alsa-utils
 
 | package | why | what is missing without it |
 | --- | --- | --- |
-| `libportaudio2` | the PortAudio library `sounddevice` dlopens | the `alsa` backend cannot open anything (`sounddevice` import fails when the first stream is created) while the `fake` backend keeps working - which is exactly how a box ends up serving a healthy-looking UI that measures nothing |
+| `libportaudio2` | the PortAudio library `sounddevice` dlopens | the `alsa` backend cannot open anything (`sounddevice` import fails when the first stream is created) while the `fake` backend keeps working - which is exactly how a box ends up serving a healthy-looking UI that measures nothing. `minirew doctor`'s `audio` row is the import attempted out loud, with `sudo apt-get install -y libportaudio2 alsa-utils` next to it |
 | `alsa-utils` | pulls `libasound2` (the ALSA library, i.e. `plughw`/`dmix`) and gives `arecord`, `aplay`, `amixer`, `alsactl` | the rig is invisible and you cannot tell whether ALSA sees it |
 | `python3-venv` | the venv under `/opt/minirew` | system-wide pip into a Debian-managed interpreter, which is a `PEP 668` refusal these days |
 
@@ -174,6 +174,13 @@ udevadm info -q property -n /dev/snd/controlC1 | grep -Ei 'VENDOR|MODEL|PRODUCT'
 
 Keep the rules whose id or product string you actually saw. A rule that matches nothing is not
 an error, it is a silent no-op.
+
+`minirew doctor` answers the two questions this section leaves open: whether the rule files in
+`deploy/udev` are actually in `/etc/udev/rules.d` and still match their source (the `udev`
+row, with the install command in its fix), and whether the daemon can see the box the rule is
+supposed to hand over (the `minidsp` row - a miniDSP on the USB bus the daemon cannot open is
+almost always this rule missing). `minirew doctor --only udev --only minidsp` is that pair
+alone.
 
 What each half buys:
 

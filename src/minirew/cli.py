@@ -19,7 +19,7 @@ Five families of subcommands live here:
 
 * the implemented measurement commands - ``devices``, ``audio``, ``measure``, ``sessions``,
   ``summary``, ``quality-checks``, ``trims``, ``delays``, ``merge``, ``identify``, ``smoke``,
-  ``rig``, ``config``, ``version``;
+  ``rig``, ``config``, ``doctor``, ``version``;
 * ``xml``, the Flex HT settings XML, four subcommands over the codec in
   :mod:`minirew.minidsp`: ``write`` turns a template preset plus an optimiser plan into a file
   the desktop app loads (``minirew.minidsp.config_write``), ``inspect`` prints one preset as a
@@ -118,6 +118,15 @@ from .report import (
 )
 from .rig import Rig, reference_rig
 from .session import Job, MeasurementSession, MeasurementStore
+from .setup_checks import (
+    CHECK_NAMES,
+    DoctorContext,
+    check_summaries,
+    describe_config_source,
+    resolve_config,
+    run_checks,
+    unknown_checks,
+)
 from .signals import describe_sweep
 from .spl import SPLReading, TrimLimits, solve_gain_trims
 from .util import dumps, format_table, read_json
@@ -145,6 +154,16 @@ RESULT_REFUSED_EXIT = 2
 
 #: What ``xml diff`` suppresses unless told otherwise, for the help text.
 DEFAULT_IGNORE_TEXT = ", ".join(DEFAULT_IGNORE)
+
+#: Commands that run against *this* box even when ``--remote``/``$MINIREW_REMOTE`` names a
+#: server, because the question they answer is about the machine they were typed on.
+#: ``doctor`` is the only one: it audits the local install, the local sound card and the
+#: local store, and probes the named control API as one of its checks rather than becoming
+#: a client of it.
+LOCAL_ALWAYS: frozenset[str] = frozenset({"doctor"})
+#: How many seconds a doctor probe waits - the daemon, the control API and the hook script
+#: each get this, so ``doctor`` stays a reflex rather than a timeout parade.
+DOCTOR_TIMEOUT_S = 5.0
 
 #: Scaffold stubs and the promise each one makes (kept in sync with the epic).
 #: Nothing is scaffolded right now: ``report``, ``xml`` and ``optimize`` graduated in
@@ -738,6 +757,69 @@ def cmd_config(args: argparse.Namespace) -> int:
         return 0
     print(text, end="" if text.endswith("\n") else "\n")
     return 0
+
+
+# ---------------------------------------------------------------------------------
+# doctor: is this box ready to measure (mini-hv3.2)
+#
+# The checks themselves are in :mod:`minirew.setup_checks`, one small function each; this is
+# the part that resolves the same config/rig/backend a real command would use, prints the
+# table, and turns the statuses into an exit code. The contract is that it always answers:
+# a check that cannot run on this machine says ``skip`` and says what would have made it run.
+# ---------------------------------------------------------------------------------
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """``minirew doctor``: one command that says whether this box is ready to measure.
+
+    One row per check with a reason and, where there is one, the command that fixes it; exit
+    ``1`` if anything failed so a shell loop or a CI job can gate on it, and exit ``1`` on
+    warnings too with ``--strict``.  With ``--remote``/``$MINIREW_REMOTE`` set it still audits
+    *this* box and probes the named control API as one of its rows (see
+    :data:`LOCAL_ALWAYS`).
+    """
+    wanted = [str(name) for name in (args.only or [])]
+    missing = unknown_checks(wanted)
+    if missing:
+        raise ConfigError(
+            f"doctor has no check {', '.join(missing)}; it runs: " + ", ".join(CHECK_NAMES)
+        )
+    if args.list_checks:
+        summaries = check_summaries()
+        rows = [[name, text] for name, text in summaries.items()]
+        return _emit(
+            {"checks": summaries},
+            args.json,
+            format_table(["check", "what it asks"], rows, align="<<"),
+        )
+    config, config_error = resolve_config(args.config)
+    timeout = timeout_of(args) if getattr(args, "timeout", None) else DOCTOR_TIMEOUT_S
+    context = DoctorContext(
+        config=config,
+        config_error=config_error,
+        config_source=describe_config_source(args.config),
+        backend=backend_of(args),
+        rig_path=str(args.rig or ""),
+        profile=str(args.profile or ""),
+        runs_root=str(args.root or ""),
+        remote_url=remote_url_of(args),
+        token=str(getattr(args, "token", None) or ""),
+        timeout_s=float(timeout),
+        strict=bool(args.strict),
+    )
+    report = run_checks(context, only=wanted)
+    text = (
+        f"minirew {__version__} doctor - backend {context.backend}, rig from"
+        f" {context.rig_source()}\n\n{report.table()}\n\n{report.summary()}"
+    )
+    if report.warnings and not args.strict:
+        text += (
+            f"\n        {len(report.warnings)} warning(s) did not stop the run; --strict makes them"
+            " stop it"
+        )
+    elif report.strict and report.warnings:
+        text += "\n        --strict: a warning counts as a failure here"
+    return _emit_as(report.to_dict(), args.json, text, report.exit_code)
 
 
 # ---------------------------------------------------------------------------------
@@ -1974,6 +2056,10 @@ REMOTE_NOEquivalent = {
     "config": "the server's own settings are `minirew serve --print-config`, not a client call",
     "xml": "a Flex HT preset is a file: `minirew report --remote --plan-id ID --out DIR` downloads the one the plan wrote",
     "serve": "that is the server; --remote talks to one",
+    "doctor": (
+        "it audits the box you typed it on - the install, the sound card, the store - and probes"
+        " the API --remote names as one of its checks; on the server itself, run it there"
+    ),
 }
 
 
@@ -3213,6 +3299,37 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_config)
 
     p = sub.add_parser(
+        "doctor",
+        help="is this box ready to measure? one line per check, each with the fix (exit 1 if not)",
+    )
+    p.add_argument(
+        "--rig",
+        help="rig file to check (.toml/.json); the default is the rig your config file describes",
+    )
+    p.add_argument("--profile", help="check a stored profile instead of the config's rig")
+    p.add_argument(
+        "--root",
+        help="run store to check (default: runs_root from the config, else runs)",
+    )
+    p.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit non-zero on warnings as well as failures",
+    )
+    p.add_argument(
+        "--only",
+        action="append",
+        metavar="CHECK",
+        help="run just this check (repeatable); `--only nope` lists the ones that exist",
+    )
+    p.add_argument(
+        "--list-checks",
+        action="store_true",
+        help="print the check names --only takes and what each one asks (no probes run)",
+    )
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser(
         "xml",
         help="Flex HT settings XML: write a config from a plan, inspect, diff and validate one",
     )
@@ -3852,13 +3969,15 @@ def main(argv: list[str] | None = None) -> int:
         # shape, and the server's own refusal if the command has no remote spelling at all.
         # ``--from-rew`` is not one of them: a folder of REW exports is on this machine, so the
         # remote route would refuse about a missing session and hide what the operator meant.
+        # ``doctor`` is the other one (``LOCAL_ALWAYS``): "is this box ready" is a question about
+        # the box it was typed on, even when $MINIREW_REMOTE points somewhere else.
         if remote_url_of(args) and getattr(args, "from_rew", None):
             raise ConfigError(
                 "optimize --from-rew reads a local folder of REW exports and cannot be combined "
                 "with --remote: drop --remote to plan the folder, or drop --from-rew to plan a "
                 "session the server measured"
             )
-        if remote_url_of(args):
+        if remote_url_of(args) and str(args.command) not in LOCAL_ALWAYS:
             return int(dispatch_remote(args))
         return int(args.func(args))
     except RemoteError as exc:

@@ -5,7 +5,7 @@ third:
 
 | workflow | file | what it gates |
 | --- | --- | --- |
-| CI | `.github/workflows/ci.yml` | **the pins** (`.python-version` = the interpreter the non-matrix jobs use, and `uv.lock` matching `pyproject.toml` - the `Lock file is current` step, `scripts/ci/lock_check.sh`), **lint + types**, **tests with the coverage floor** (85 %) + the simulated-rig smoke run + the optimiser, web-console and headless-CLI checks, the **deployment artifacts** (systemd unit, udev rules, installer, container - `make deploy-check`), and the **release contract** (`make release-check --consistency`: the version, its one source, this changelog) |
+| CI | `.github/workflows/ci.yml` | **the pins** (`.python-version` = the interpreter the non-matrix jobs use, and `uv.lock` matching `pyproject.toml` - the `Lock file is current` step, `scripts/ci/lock_check.sh`), **lint + types**, **tests with the coverage floor** (85 %) + the simulated-rig smoke run + `minirew doctor` on a box with nothing attached (mini-hv3.2) + the optimiser, web-console and headless-CLI checks, the **deployment artifacts** (systemd unit, udev rules, installer, container - `make deploy-check`), and the **release contract** (`make release-check --consistency`: the version, its one source, this changelog) |
 | Benchmark | `.github/workflows/benchmark.yml` | the DSP hot paths against the committed `benchmarks/baseline.json` (20 % gate) |
 | Release | `.github/workflows/release.yml` | the release gate, then the **sdist + wheel** and the **GitHub Release** that carries them - on a `v*` tag only (§ [5](#5-releases-versioning-the-changelog-and-the-tag)) |
 
@@ -199,13 +199,18 @@ bash scripts/ci/run_all.sh --workflow 'benchmark*' --dryrun
 
 ```bash
 make lint          # scripts/ci/lint.sh
-make test          # scripts/ci/test.sh --no-lint: floor guard, pytest --cov at 85 %, smoke run
+make test          # scripts/ci/test.sh --no-lint: floor guard, pytest --cov at 85 %, smoke run, `minirew doctor`
 make bench         # scripts/ci/bench.sh --compare against benchmarks/baseline.json
 make lock-check    # scripts/ci/lock_check.sh: uv.lock still matches pyproject.toml
 ```
 
 The test job runs four more scripts after `test.sh`, and they are the only steps in either
 workflow that exercise an installed console script rather than the library:
+
+* **inside `test.sh`, step 6 is `minirew doctor`** (`mini-hv3.2`): the readiness check run on
+  the runner itself. Nothing is attached to a CI box - no sound card, no Flex HT - so the
+  contract it is testing is its own: every hardware-shaped check must come back `ok`/`skip`
+  and the command must exit `0`. Red here means the checks broke, not the rig.
 
 * `make optimize-check` (`scripts/ci/optimize_check.sh`) measures a synthetic room on the
   fake backend, writes the optimiser's four artefacts and finishes with

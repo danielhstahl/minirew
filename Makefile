@@ -80,6 +80,9 @@ smoke: ## hardware smoke self-test against the fake backend
 	$(PYTHON) scripts/hw_smoke.py --self-test --json >smoke-report.json
 	@echo "wrote smoke-report.json"
 
+doctor: ## is this box ready to measure? (install, config, rig, audio, devices, calibration, minidsp, udev, store)
+	$(PYTHON) -m minirew.cli doctor
+
 ci: ## run every workflow (coverage, benchmarks, release) locally: act-mcp -> act -> local
 	bash scripts/ci/run_all.sh
 
@@ -161,3 +164,4 @@ help-ci: ## show which CI job runs which target
 	@echo "(release) -> make release-notes  (the changelog section this version ships)"
 	@echo "ci        -> make ci            (scripts/ci/run_all.sh: ci.yml + benchmark.yml, through act-mcp)"
 	@echo "hooks     -> make hooks         (post-commit hook that runs make ci; docs/ci.md)"
+	@echo "doctor    -> make doctor        (minirew doctor: is this box ready to measure, mini-hv3.2)"

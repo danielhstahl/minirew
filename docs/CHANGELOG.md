@@ -29,6 +29,31 @@ tag.
 
 ### Added
 
+* **`minirew doctor`: one command that says whether this box is ready to measure (`mini-hv3.2`).**
+  Until now the answer was [docs/quickstart.md](quickstart.md) plus a failure - the sweep that
+  died on `PortAudio library not found`, the rig file naming a microphone that was never
+  plugged in, the calibration path pointing at a file on another machine, the Flex HT the
+  daemon could not open because `99-minirew-minidsp.rules` never made it into
+  `/etc/udev/rules.d`. Eleven checks now ask those questions up front - package (version,
+  editable or wheel), config (which file won the `-c` / `$MINIREW_CONFIG` / `minirew.toml`
+  race, and does it validate), rig (which of the four sources a run would use), audio stack,
+  devices (does each configured name exist at the configured rate, and what were the nearest
+  names that do), calibration file (exists and parses, or what it covers), the minidsp-rs
+  daemon, the udev rules (installed, and current), the run store (writable, and how much room
+  is left in it), a named control API (up, and does the token work), and the act-mcp
+  post-commit hook. Each row is `ok`/`warn`/`fail`/`skip` with the reason and the command that
+  fixes it; exit is `1` on any `fail` so a shell loop can gate on it, and `--strict` makes the
+  warnings gate too. The clause that makes it usable everywhere is that a check with no
+  hardware to ask reports `skip` and says what would have made it run - so on the fake
+  backend, in a container, on a laptop, `minirew doctor` and `minirew --json doctor` name all
+  eleven rows and exit `0`, and `scripts/ci/test.sh` now runs it as its last step for exactly
+  that reason. New module [`src/minirew/setup_checks.py`](../src/minirew/setup_checks.py)
+  (one small function per check, each taking the `DoctorContext` that carries its own `/sys`,
+  `/dev`, `/etc/udev/rules.d` and environ - which is how the failure states are testable at
+  all), `cmd_doctor` in the CLI, the checks in
+  [docs/cli.md § doctor](cli.md#doctor-is-this-box-ready-to-measure), and
+  `tests/test_setup_checks.py`.
+
 * **§5.1 of the quickstart: gain staging, the one setup step with no button.** The page already
   promised "set the amp gains so the mic sees about 75 dB" and then never said which knob that was or
   what happens if you leave the job to the trims - which matters on sensitive speakers behind a

@@ -53,6 +53,7 @@ PyYAML (the config file), fastapi/uvicorn (the control API `minirew serve` hosts
 
 ```bash
 # No hardware needed - runs the whole pipeline against the simulated rig
+minirew doctor                         # is this box ready to measure? (one line per check, with the fix)
 minirew measure --backend fake --run-id demo
 
 # What the pipeline produced
@@ -120,8 +121,8 @@ carry it (better default → rig key → config key → flag → API field → U
 
 [`docs/adr/0003-scope-and-settings-budget.md`](docs/adr/0003-scope-and-settings-budget.md) is the
 full decision: the one-sentence scope, the non-goals table, the settings rule with its current
-budget (**85 config keys, 9 serve settings, 29 rig keys, 24 commands,
-258 flags, 12 environment variables, 47 web-console controls**), **the defaults table** with
+budget (**85 config keys, 9 serve settings, 29 rig keys, 25 commands,
+269 flags, 12 environment variables, 47 web-console controls**), **the defaults table** with
 where each number comes from in the recorded
 reference rig, the five places our default deliberately differs from that rig, and the power-user
 escape hatch (profile JSON, plan TOML, config file, API - no new knobs). The numbers and the
@@ -202,6 +203,7 @@ The reference for every command, its flags, its `--json` shape and its exit code
 | command | status |
 | --- | --- |
 | `devices`, `measure`, `summary`, `trims`, `delays`, `merge`, `identify`, `smoke`, `rig`, `config`, `version` | implemented |
+| `doctor` | implemented: eleven checks - install, config, rig, audio stack, devices, calibration, minidsp, udev, run store, control API, commit hook - each with a status and the command that fixes it, exit `1` on any failure (`--strict` counts warnings too). Checks that have no hardware to ask report `skip` instead of crashing, so it is CI-safe and the first thing to run on an unknown box (§ [docs/cli.md § doctor](docs/cli.md#doctor-is-this-box-ready-to-measure); `make doctor`) |
 | `xml write` | implemented: a template preset + a TOML plan in, a complete Flex HT preset out (§ [docs/minidsp-xml.md §14](docs/minidsp-xml.md)) |
 | `xml inspect`, `xml diff`, `xml validate` | implemented: read a preset as a table, diff two of them, check one against the format and the device limits (§ [docs/minidsp-xml.md §15](docs/minidsp-xml.md)) |
 | `device probe`, `device push` | implemented for the parts that are safe without hardware: classify what the minidsp-rs daemon has attached, and render a plan as the daemon payloads it would receive. **Nothing is written to the box** - `--apply` refuses until ADR 0004's hardware checklist is run (§ [docs/cli.md § talking to the box](docs/cli.md#talking-to-the-box)) |

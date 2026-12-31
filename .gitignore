@@ -15,6 +15,7 @@ coverage.xml
 coverage.cobertura.xml
 smoke-report.json
 headless-report.json
+doctor-report.json
 smoke.json
 runs/
 .venv/
