@@ -29,6 +29,29 @@ tag.
 
 ### Added
 
+* **A dev container that matches CI (`mini-hv3.8`).** A laptop, the measurement box and a
+  GitHub runner differed in exactly the ways that make a failure hard to reproduce - the
+  PortAudio/ALSA libraries, node + jsdom for the console render check, uv itself, and whether an
+  act/act-mcp runner can reach docker or `/dev/snd` at all - and `deploy/container/Containerfile`
+  built the runtime image and nothing else. `deploy/container/Containerfile.dev` is the
+  development half: the `.python-version` interpreter, uv at bootstrap's pin (same installer
+  sha256), node 20, `act` + the `docker` client, git/curl/make, `libportaudio2` and the ALSA
+  utils, with the CI `env:` block baked in and both lock files warmed at build time; no sudo and
+  no `.venv`, so nothing can be installed into the box that CI would not have. `.devcontainer/devcontainer.json`
+  builds it, opens the checkout as `dev` (in `audio` and `docker`) and runs `make bootstrap` on
+  create, with the `/dev/snd` and docker-socket mounts kept opt-in and their act caveats written
+  next to them. The versions are cross-checked, not duplicated:
+  `tests/test_dev_container.py` reads `.python-version`, the `ci.yml` matrix and `setup-node`
+  version, `[tool.uv] required-version`, bootstrap's uv pin and `package.json`'s `engines` floor
+  and refuses a container that pins anything else - or whose two copies of a version disagree.
+  `make devcontainer-check` (`scripts/ci/dev_container_check.sh`) builds the image and proves
+  `make bootstrap`, `make lint` and `make quick` pass inside it against a copy of the checkout
+  (your host `.venv` cannot be what passed, thanks to the new `.dockerignore`), and skips out loud
+  where there is no container engine. And `scripts/ci/run_all.sh --list` now says so when an
+  `act` runner has no engine to run jobs on, instead of letting act discover it later.
+  **[docs/ci.md §3.1](../docs/ci.md#31-the-dev-container-a-box-that-already-has-what-the-jobs-need)**,
+  [docs/deployment.md §7.1](deployment.md).
+
 * **The dependency audit, and a pinned jsdom for the render check (`mini-hv3.4`).** Nothing in
   this repository looked at the dependency tree for known vulnerabilities, and the one
   network-dependent step of the test job installed an unpinned `jsdom` - so the check that proves

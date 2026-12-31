@@ -68,6 +68,22 @@ sounddevice (ALSA/PortAudio), pydantic and
 PyYAML (the config file), fastapi/uvicorn (the control API `minirew serve` hosts).
 `sounddevice` is imported lazily, so nothing needs a sound card to import.
 
+**A box where you cannot install those two things** - no root, no `apt`, a laptop you would
+rather not change - does not have to: `deploy/container/Containerfile.dev` builds a
+development image with the interpreter, uv, node, `act`, the `docker` client, `libportaudio2`
+and the ALSA utils already in it, and `.devcontainer/devcontainer.json` opens that image as a VS
+Code dev container whose `postCreateCommand` is `make bootstrap`:
+
+```bash
+docker build -f deploy/container/Containerfile.dev -t minirew:dev .
+docker run --rm -it minirew:dev bash     # then: git clone, make bootstrap, make quick
+make devcontainer-check                  # or skip the shell: build it and prove bootstrap/lint/quick pass in it
+```
+
+Same pins, checked against the CI files by `tests/test_dev_container.py`; the sound card and the
+docker socket are opt-in mounts, so `make ci` there is as honest as it is on a hosted runner.
+[docs/ci.md §3.1](docs/ci.md#31-the-dev-container-a-box-that-already-has-what-the-jobs-need).
+
 ## Quick start
 
 ```bash
@@ -521,6 +537,7 @@ lifting it is the last section of ADR 0004.
 | `src/minirew/hardware_smoke.py` | the smoke checks themselves, so they are unit-tested |
 | `scripts/ci/`, `scripts/benchmark/` | CI entry points (lint, coverage + its floor guard, benchmarks + its gate, the release gate `release_check.sh` / `release_mode.sh` / `release_build.sh`) |
 | `scripts/setup/bootstrap.sh` | `make bootstrap`: one command from a bare clone to a green test run - prerequisites, pinned + checksummed uv, `.venv`, the hook, `doctor`, `make quick` (`--dry-run`, `--offline`, `--yes`) |
+| `deploy/container/Containerfile.dev`, `.devcontainer/devcontainer.json` | the **development** image (uv, node, act, docker CLI, `libportaudio2`, ALSA utils, git, curl) and the dev container that builds it and runs `make bootstrap` on open; `make devcontainer-check` (`scripts/ci/dev_container_check.sh`) builds it and proves `make bootstrap`, `make lint` and `make quick` pass inside (§ [docs/ci.md §3.1](docs/ci.md#31-the-dev-container-a-box-that-already-has-what-the-jobs-need)) |
 | `scripts/deploy/install.sh` | the Linux service install, idempotently: user, directories, config, token file, udev rules, units (`--dry-run`, `--dest`, `--no-apply`) |
 | `scripts/ci/run_all.sh` | runs both workflows after a commit through act-mcp (`act`/local fallbacks) |
 | `scripts/dev/` | the post-commit hook source + its installer (`make hooks`), the fixture manifest tool and its fetcher, the Flex HT XML spike (`minidsp_spike.py`), its address-map generator (`minidsp_addrmap.py`) and the xml CLI snapshot recorder (`minidsp_snapshots.py`) |
@@ -528,11 +545,11 @@ lifting it is the last section of ADR 0004.
 | `tests/golden/` | this repo's own expected output - a write plan and the preset it generates - byte-compared by the tests, and deliberately outside `tests/fixtures/` so the manifest keeps claiming only upstream data |
 | `tests/validation/` | the optimiser validation corpus (`mini-lu3.7`): five seeded synthetic rooms, the measurement path, the quality floors (improvement, prediction honesty, runtime), the end-to-end preset check and the closed-loop acceptance runs (`mini-lu3.8`) - the same corpus the `optimiser_validation_corpus` benchmark case fits (§ [tests/validation/README.md](tests/validation/README.md)) |
 | `docs/quickstart.md` | the runbook: a fresh Linux box with a UMIK-2 and a Flex HT to a verified preset - one numbered path, replayed by `make quickstart-check` |
-| `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only, and (§5) the release procedure - version, changelog, tag, publish |
+| `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only, the dev container (§3.1), and (§5) the release procedure - version, changelog, tag, publish |
 | `docs/CHANGELOG.md` | one section per release (`## [X.Y.Z] - date`, with Added/Fixed/Breaking), written by the release commit and published as the GitHub Release body |
 | `docs/api.md` | the control API contract: settings and their precedence, bearer auth, the error envelope and its codes, the session lifecycle, the SSE event stream, profiles, devices and plans |
 | `docs/remote-control.md` | the `mini-pep` acceptance map: the whole calibration over one port, clause by clause, with the file that proves each clause and the surface counts recomputed |
-| `docs/deployment.md` | the box as a service: systemd unit, dedicated user in `audio`, `EnvironmentFile` + token policy, udev rules for the UMIK-2 and the Flex HT, LAN access (bearer header, TLS proxy, tunnel, firewall), the USB sample-rate/latency gotchas, the OCI image |
+| `docs/deployment.md` | the box as a service: systemd unit, dedicated user in `audio`, `EnvironmentFile` + token policy, udev rules for the UMIK-2 and the Flex HT, LAN access (bearer header, TLS proxy, tunnel, firewall), the USB sample-rate/latency gotchas, the OCI image, and (§7.1) the dev container |
 | `deploy/` | the shipped deployment artefacts: `systemd/minirew.service`, `systemd/minirew.env.example`, `systemd/minidspd.service`, `udev/99-minirew-audio.rules`, `udev/99-minirew-minidsp.rules`, `container/Containerfile` (§ [docs/deployment.md](docs/deployment.md)) |
 | `docs/minidsp-xml.md` | the reverse-engineered Flex HT settings-XML contract: word address map, float32/delay encodings, `<bypass>` polarity, biquad conventions, and (§14) the writer that implements it |
 | `docs/target-curves.md` | the target-curve contract: the file format and its refusals, the shaping formulas, the per-class/LFE bands, the reference-level normalization and the stored-target schema |
@@ -579,6 +596,7 @@ make addrmap              # regenerate data/minidsp_addr_map.json from the Flex 
 make spike                # re-derive every numeric claim in docs/minidsp-xml.md
 make snapshots            # re-record the three `xml inspect|diff|validate` tables
 make quickstart-check     # replay docs/quickstart.md - the whole runbook - on the fake backend
+make devcontainer-check   # build the dev container and run bootstrap/lint/quick inside it
 make install / make sync  # pip -e '.[dev]' / uv sync
 ```
 
@@ -597,6 +615,7 @@ scripts/ci/bench.sh --update     # re-record the baseline on this machine
 scripts/ci/audit.sh              # the locked dependency set against the published advisories
 scripts/ci/lock_check.sh         # does uv.lock still match pyproject.toml (the lint job's first step)
 scripts/ci/run_all.sh            # every workflow, after a commit, through act-mcp (--list, --dryrun)
+scripts/ci/dev_container_check.sh --fast  # build the dev image and check its pins (no engine: an announced skip)
 scripts/dev/install-hooks.sh     # install the post-commit hook that runs the line above
 scripts/dev/fixtures.py --check  # verify tests/fixtures/ against tests/fixtures/expected.json
 scripts/dev/fetch_fixtures.sh    # re-pull tests/fixtures/ from the pinned upstream commit

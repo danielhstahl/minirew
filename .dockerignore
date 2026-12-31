@@ -1,0 +1,49 @@
+# What a container build gets to see (`docker build -f deploy/container/Containerfile*  .`).
+#
+# The rule is: send the build context that `git` would commit, plus nothing.  Everything below
+# is gitignored scratch (compare .gitignore) - the interpreter environment, the caches, the
+# run output, the CI scratch directory - and none of it is what an image is supposed to install
+# from.  The `.venv` line is the one that matters: it is 400 MB, and shipping it would put a
+# host-built environment inside an image whose whole job is to prove that a *fresh* box builds
+# its own (mini-hv3.8).
+#
+# The runtime Containerfile copies only pyproject.toml, README.md and src/, so this file is
+# about context size there and about correctness for the dev image, whose checker
+# (scripts/ci/dev_container_check.sh) copies the checkout in.
+
+# environments and caches
+.venv/
+venv/
+node_modules/
+__pycache__/
+*.pyc
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# CI and tool scratch.  `.ci/audit-ignore.toml` stays: it is the audit's reviewable exception
+# list, and the same exception .gitignore makes.
+.ci/*
+!.ci/audit-ignore.toml
+.pi/
+.transcripts/
+.fathom/
+mact.log
+
+# build and run output
+dist/
+build/
+runs/
+coverage.xml
+coverage.cobertura.xml
+.coverage
+*-report.json
+smoke.json
+benchmarks/last.json
+benchmarks/last-partial.json
+release-notes.md
+*.egg-info/
+
+# the container's own things (an image never needs an image)
+*.tar
+Dockerfile.backup

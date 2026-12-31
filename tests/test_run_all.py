@@ -561,6 +561,74 @@ def test_plain_act_is_used_when_act_mcp_is_absent(
     assert rw.detect_runner(tmp_path).kind == "act"
 
 
+# -- the daemon act needs (docs/ci.md 3, 3.1: a container without the socket mounted) ----------
+
+
+def stub_act(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`act` on PATH and no act-mcp, so the act runner is the one that gets chosen."""
+    act = tmp_path / "act"
+    act.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    act.chmod(0o755)
+    monkeypatch.delenv("ACT_MCP_BIN", raising=False)
+    monkeypatch.setenv("ACT_MCP_URL", "")
+    monkeypatch.setenv("ACT_BIN", str(act))
+
+
+def test_act_without_a_daemon_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An act with no engine is not a slow runner, it is one that cannot start a job.
+
+    The dev container's case (`mini-hv3.8`): act is installed, `/var/run/docker.sock` is not
+    mounted, and the honest answer belongs next to the runner name rather than 40 seconds later
+    in an act log nobody recognises.
+    """
+    stub_act(tmp_path, monkeypatch)
+    monkeypatch.setenv("DOCKER_HOST", f"unix://{tmp_path}/no-such-daemon.sock")
+    ok, how = rw.docker_daemon()
+    assert not ok and "DOCKER_HOST" in how
+    runner = rw.detect_runner(tmp_path)
+    assert runner.kind == "act" and runner.notes(), "the caveat went unsaid"
+    assert "container engine" in runner.notes()[0]
+
+
+def test_act_with_a_reachable_daemon_says_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caveat that prints in the good case is a caveat nobody reads."""
+    import socket as _socket
+
+    sock_path = tmp_path / "docker.sock"
+    server = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    server.bind(str(sock_path))
+    server.listen(1)
+    try:
+        stub_act(tmp_path, monkeypatch)
+        monkeypatch.setenv("DOCKER_HOST", f"unix://{sock_path}")
+        assert rw.docker_daemon()[0] is True
+        assert rw.detect_runner(tmp_path).notes() == []
+    finally:
+        server.close()
+
+
+def test_a_remote_docker_host_is_believed_not_probed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--list` must not make a network call, and must not need a daemon to exist either."""
+    monkeypatch.setenv("DOCKER_HOST", "tcp://nowhere.invalid:2375")
+    ok, how = rw.docker_daemon()
+    assert ok and "not probed" in how
+
+
+def test_list_reports_the_missing_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`run_all.sh --list` inside a container with no socket: the workflows, and the note."""
+    workspace = make_workspace(tmp_path)
+    stub_act(tmp_path, monkeypatch)
+    monkeypatch.setenv("DOCKER_HOST", f"unix://{tmp_path}/absent.sock")
+    assert run_main("--workspace", str(workspace), "--list", "--no-record") == 0
+    out = capsys.readouterr().out
+    assert "runner    act" in out, out
+    assert "note      act needs a container engine" in out, out
+
+
 def fake_act_script(tmp_path: Path) -> Path:
     script = tmp_path / "act-mcp-fake"
     script.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
@@ -858,6 +926,15 @@ def test_docs_ci_md_documents_the_exit_codes_and_the_mact_history() -> None:
     assert "mact.log" in text, "the no-.github refusal is worth writing down"
     for code in ("`0`", "`1`", "`2`", "`3`"):
         assert code in text, f"docs/ci.md does not document exit code {code}"
+
+
+def test_docs_ci_md_documents_the_engine_note() -> None:
+    """The sentence the runner prints is the sentence the document carries (§3, §3.1)."""
+    text = DOCS.read_text(encoding="utf-8")
+    assert "act needs a container engine" in text, (
+        "docs/ci.md does not carry the note `run_all.sh` prints next to an act runner with no "
+        "daemon - which is what a container without /var/run/docker.sock mounts"
+    )
 
 
 def test_makefile_exposes_ci_and_hooks() -> None:

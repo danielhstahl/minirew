@@ -130,9 +130,14 @@ class Runner:
     kind: str  # act-mcp | act | local
     detail: str = ""
     argv: list[str] = field(default_factory=list)
+    caveat: str = ""
 
     def label(self) -> str:
         return f"{self.kind} ({self.detail})" if self.detail else self.kind
+
+    def notes(self) -> list[str]:
+        """Anything worth saying *next to* the runner name - a caveat, never a failure."""
+        return [self.caveat] if self.caveat else []
 
 
 # ---------------------------------------------------------------------------------------
@@ -354,6 +359,48 @@ def act_binary() -> str:
     return shutil.which("act") or ""
 
 
+def docker_daemon() -> tuple[bool, str]:
+    """Is a docker-compatible daemon reachable?  ``(yes/no, how it was decided)``.
+
+    ``act`` runs every job as a container, so without a daemon it is not a slow runner, it is a
+    runner that cannot start one - the case docs/ci.md 3 warns about for a container that has no
+    ``/var/run/docker.sock`` mounted (docs/ci.md 3.1, the dev container).  Cheap and local on
+    purpose: a socket stat, not ``docker info``, because this is called on the ``--list`` path
+    too, where nothing may start a container or wait on a daemon that is not there.
+    """
+    host = os.environ.get("DOCKER_HOST", "").strip()
+    if host:
+        if host.startswith("unix://"):
+            path = Path(host[len("unix://") :])
+            return path.is_socket(), f"$DOCKER_HOST={host}"
+        # tcp:// and ssh:// endpoints are the caller's business; probing one is a network call.
+        return True, f"$DOCKER_HOST={host} (not probed)"
+    candidates = [
+        Path("/var/run/docker.sock"),
+        Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "podman" / "podman.sock",
+    ]
+    for sock in candidates:
+        if sock.is_socket():
+            return True, f"socket {sock}"
+    return (
+        False,
+        "no docker socket and no $DOCKER_HOST (mount /var/run/docker.sock, or --runner local)",
+    )
+
+
+def act_caveat() -> str:
+    """The sentence that goes under a chosen ``act`` runner when its daemon is not there.
+
+    Empty when there is nothing to say.  This is reporting, not policy: the runner is still the
+    one that was asked for (``--runner act`` means act), but a box that cannot start a job
+    container hears it before act spends a minute saying the same thing less clearly.
+    """
+    ok, how = docker_daemon()
+    if ok:
+        return ""
+    return f"act needs a container engine and none is reachable here: {how} (docs/ci.md 3)"
+
+
 def requested_runner(explicit: str = "") -> str:
     """The runner the caller asked for: ``--runner`` wins, then ``$MINIREW_RUNNER``.
 
@@ -397,7 +444,7 @@ def detect_runner(root: Path, requested: str = "", require_mcp: bool = False) ->
     if requested in ("", "act"):
         act = act_binary()
         if act:
-            return Runner("act", act, [act])
+            return Runner("act", act, [act], caveat=act_caveat())
         if requested == "act":
             raise ConfigError("no `act` on PATH (fix: install nektos/act, or set ACT_BIN)")
 
@@ -1398,6 +1445,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.list:
         print(f"workspace {root}")
         print(f"runner    {runner.label()}")
+        for note in runner.notes():
+            print(f"note      {note}")
         for path in paths:
             print(f"workflow  {path.name}")
         for job in jobs:
@@ -1406,6 +1455,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"run_all: workspace {root}")
     print(f"run_all: runner {runner.label()}")
+    for note in runner.notes():
+        print(f"run_all: note {note}")
     print(
         f"run_all: {len(jobs)} job(s) from {len({j.workflow for j in jobs})} workflow(s); logs -> {log_dir}"
     )

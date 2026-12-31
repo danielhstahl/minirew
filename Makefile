@@ -29,8 +29,8 @@ BOOTSTRAP_ARGS ?=
 
 .DEFAULT_GOAL := help
 .PHONY: help bootstrap install sync lock lock-check lint lint-fix format type test quick cov floor bench bench-update \
-        smoke ci hooks hooks-status ci-status fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots \
-        optimize-check report-goldens web-check headless-check deploy-check quickstart-check \
+        smoke ci ci-container hooks hooks-status ci-status fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots \
+        optimize-check report-goldens web-check headless-check deploy-check devcontainer-check quickstart-check \
         release-check release-mode release-build release-notes audit audit-raw clean help-ci
 
 help: ## show these targets
@@ -137,6 +137,9 @@ headless-check: ## the remote CLI: real server + installed console script, no so
 deploy-check: ## the Linux service: staged install, EnvironmentFile -> live server, udev/units (mini-pep.5)
 	bash scripts/ci/deploy_check.sh
 
+devcontainer-check: ## build deploy/container/Containerfile.dev and prove bootstrap/lint/quick pass in it (mini-hv3.8)
+	bash scripts/ci/dev_container_check.sh
+
 quickstart-check: ## replay docs/quickstart.md end to end with no hardware (mini-e39.1)
 	bash scripts/ci/quickstart_check.sh
 
@@ -177,6 +180,7 @@ help-ci: ## show which CI job runs which target
 	@echo "(web)     -> make web-check      (scripts/ci/web_check.sh: the console render + SSE smoke, mini-pep.2)"
 	@echo "(remote)  -> make headless-check (scripts/ci/headless_check.sh: minirew --remote end to end, mini-pep.6)"
 	@echo "(deploy)  -> make deploy-check    (scripts/ci/deploy_check.sh: the systemd/udev/container artifacts, mini-pep.5)"
+	@echo "(devbox)  -> make devcontainer-check (scripts/ci/dev_container_check.sh: build the DEV image and run bootstrap/lint/quick in it, mini-hv3.8)"
 	@echo "(docs)    -> make quickstart-check (scripts/ci/quickstart_check.sh: docs/quickstart.md replayed, mini-e39.1)"
 	@echo "(release) -> make release-check (scripts/ci/release_check.sh: version bump + changelog entry since the last tag)"
 	@echo "(release) -> make release-mode  (scripts/ci/release_mode.sh: what this ref may publish - .github/workflows/release.yml)"

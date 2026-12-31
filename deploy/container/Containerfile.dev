@@ -1,0 +1,217 @@
+# minirew - the DEVELOPMENT image: a box that can run this repository's CI jobs
+# (mini-hv3.8).  `deploy/container/Containerfile` is the runtime image - a server, nothing
+# else; this one is the toolbox, and the point of it is that a laptop, the measurement box and
+# a GitHub runner differ in exactly the ways that make a failure hard to reproduce: the
+# PortAudio/ALSA system libraries, node + jsdom for the console render check, and whether an
+# act/act-mcp runner can reach docker or a sound card at all.
+#
+# Build and run (podman works with every command below):
+#
+#   docker build -f deploy/container/Containerfile.dev -t minirew:dev .
+#   docker run --rm -it minirew:dev bash
+#   # then, inside: a checkout, and the CI targets against it
+#   make bootstrap BOOTSTRAP_ARGS=--yes && make lint && make quick
+#
+# The three commands in that comment are exactly what `scripts/ci/dev_container_check.sh`
+# (`make devcontainer-check`) runs for you, in a throwaway image that FROMs this one and COPYs the
+# checkout in - so the acceptance check never touches your host tree or your host `.venv`.
+#
+# What is in here, and why each one is a build-time pin rather than a hopeful `apt-get` in a
+# README (the versions are cross-checked against the files CI reads by `tests/test_dev_container.py`,
+# which is what stops this image drifting a month later):
+#
+#   python 3.12   `.python-version`, i.e. the interpreter the non-matrix CI jobs install.
+#                 The base image IS the interpreter, so nothing has to download one at run
+#                 time: `UV_PYTHON_DOWNLOADS=never` stays on, exactly as `scripts/ci/uv_env.sh`
+#                 leaves it on a host.
+#   uv 0.11.13    the same pin as `scripts/setup/bootstrap.sh` - same version, same installer
+#                 sha256 - installed the same way, and it still has to satisfy
+#                 `[tool.uv] required-version` in pyproject.toml.
+#   node 20 + npm the version `.github/workflows/ci.yml` installs with `actions/setup-node`,
+#                 and the `engines` floor in package.json: this is what runs the console's
+#                 jsdom render check (`make web-check`).
+#   act + docker CLI  `make ci` runs the workflows through act-mcp/act, which needs a `docker`
+#                 client. The CLI ships here; the DAEMON does not and cannot - it is the host's.
+#                 See the mounts below.
+#   libportaudio2 + alsa-utils, git, curl, make, openssh-client - the system half of
+#                 `make bootstrap`'s prerequisite list, so bootstrap inside this image prints
+#                 nothing under "needs your password".
+#
+# What is NOT in here, on purpose:
+#
+#   * sudo.  The image is the privilege boundary; a package you need is a line added to this
+#     file and a rebuild, not an ad-hoc `apt-get` that makes the box quietly different from CI.
+#     `make bootstrap` never runs sudo either (docs/quickstart.md 1).
+#   * `.venv`.  It belongs to the checkout: bind-mounted in a dev container, built by
+#     `make bootstrap` (== the `postCreateCommand` in `.devcontainer/devcontainer.json`).
+#     The build does warm uv's and npm's caches from the two committed lock files, which is
+#     both a proof that the locked sets install on this interpreter and the reason the first
+#     `uv sync` inside a container is not a download.
+#   * the docker daemon, and a sound card.  Both are the host's and are mounted opt-in;
+#     `.devcontainer/devcontainer.json` carries them as commented `runArgs` and
+#     docs/ci.md 3.1 says what they cost.  Note what the mounts do not buy: the
+#     `runs-on: [self-hosted, hardware]` jobs stay skipped even with the socket mounted (act
+#     needs `--self-hosted` plus an image that carries those labels), and act hands the daemon a
+#     HOST path, so a job container only sees this checkout if the same absolute path exists on
+#     the host.  With no socket, `scripts/ci/run_all.sh --list` says so and `--runner local`
+#     remains the fallback - which is the honest answer, and the one CI itself gives.
+
+# ------------------------------- the pins (also the FROM lines; ARG before FROM is FROM-only)
+# Every one of these is a full version, never a moving `latest`.
+ARG PYTHON_VERSION=3.12
+ARG NODE_VERSION=20.20.2
+ARG DOCKER_CLI_VERSION=28.5.1
+
+# Copied out of two images rather than downloaded: the registry gives us the digest check and
+# the right architecture for free, and the tags below are exact versions, not a floating major.
+FROM node:${NODE_VERSION}-bookworm-slim AS node
+FROM docker:${DOCKER_CLI_VERSION}-cli AS dockercli
+
+FROM python:${PYTHON_VERSION}-slim-bookworm
+
+LABEL org.opencontainers.image.title="minirew-dev" \
+  org.opencontainers.image.description="Development image: the toolchain this repository's CI jobs run (uv, libportaudio2, node, act, docker CLI)" \
+  org.opencontainers.image.source="https://github.com/minirew/minirew" \
+  org.opencontainers.image.documentation="https://github.com/minirew/minirew/blob/main/docs/ci.md" \
+  org.opencontainers.image.licenses="MIT"
+
+# Re-declared so `RUN` can see them (an ARG declared before FROM is only usable in FROM).
+# The uv pin is the one in scripts/setup/bootstrap.sh; tests/test_dev_container.py fails the
+# suite if the two ever disagree, so bump both together.
+ARG PYTHON_VERSION
+ARG UV_VERSION=0.11.13
+ARG UV_INSTALLER_SHA256=48cd5aca5d5671a3b3d5f61538cc8622e4434af63319115159990d8b0dd02416
+# act, pinned by release and by the sha256 of the per-architecture tarball (the same digests
+# GitHub publishes in the release's checksums.txt).  Raise both together.
+ARG ACT_VERSION=v0.2.99
+ARG ACT_SHA256_X86_64=244abf6b011257ae959be907d618a8243863991020190c9107e151b545e32cdd
+ARG ACT_SHA256_ARM64=e7544abd0d74a06fd63a158a45c0f935c54a3f8759bf4c615034b1eb66d3a950
+
+# One RUN for the OS packages so the layer is one cache key, and `--no-install-recommends`
+# because alsa-utils' recommends drag in a wall of firmware.  This is the same list as the
+# runtime image plus what a *job* needs:
+#   libportaudio2     the library sounddevice dlopens (`import sounddevice` fails without it)
+#   alsa-utils        libasound2 plus arecord/aplay/amixer - the diagnosis path
+#   git               bootstrap's hook step, and act's workspace export
+#   curl              uv's installer below, and every "fetch the thing" step in scripts/ci
+#   make              the Makefile is the entry point to every CI job
+#   openssh-client    `git push`, and the private-clone case
+#   libstdc++6        the node binary copied out of the node image is linked against it, and
+#                     python:slim has no reason to carry a C++ runtime of its own
+#   ca-certificates   TLS for curl, uv, npm, act, git
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    alsa-utils \
+    ca-certificates \
+    curl \
+    git \
+    libportaudio2 \
+    libstdc++6 \
+    make \
+    openssh-client \
+  && rm -rf /var/lib/apt/lists/*
+
+# uv at the pinned version, and the installer checked against the pinned sha256 before it runs -
+# the identical rule scripts/setup/bootstrap.sh applies to itself, for the identical reason:
+# the tool that resolves the lock has to be as pinned as the lock is.
+RUN curl -fsSL --retry 3 -o /tmp/uv-install.sh "https://astral.sh/uv/${UV_VERSION}/install.sh" \
+  && echo "${UV_INSTALLER_SHA256}  /tmp/uv-install.sh" | sha256sum -c - \
+  && UV_INSTALL_DIR=/usr/local/bin sh /tmp/uv-install.sh \
+  && rm -f /tmp/uv-install.sh
+
+# node + npm, copied out of the node image (see the two stages at the top).  npm and npx are
+# symlinks into the copied node_modules tree, made by hand so nothing extra from that image
+# (yarn, corepack, its entrypoint) arrives here by accident.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+  && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+  && chmod 0755 /usr/local/lib/node_modules/npm/bin/npm-cli.js \
+       /usr/local/lib/node_modules/npm/bin/npx-cli.js
+
+# The docker CLI - client only, no daemon. `act` shells out to this binary and talks to
+# whatever daemon the socket points at.
+COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
+
+# act, pinned and checksummed per architecture: `make ci` -> scripts/ci/run_all.sh prefers
+# act-mcp, then plain act, and a box with neither gets the `local` fallback and says so.
+RUN set -eux; \
+  arch="$(dpkg --print-architecture)"; \
+  case "$arch" in \
+    amd64) act_arch="x86_64"; act_sha="$ACT_SHA256_X86_64" ;; \
+    arm64) act_arch="arm64"; act_sha="$ACT_SHA256_ARM64" ;; \
+    *) echo "act: no release for architecture $arch - drop this RUN or add the digest" && exit 1 ;; \
+  esac; \
+  curl -fsSL --retry 3 -o /tmp/act.tgz \
+    "https://github.com/nektos/act/releases/download/${ACT_VERSION}/act_Linux_${act_arch}.tar.gz"; \
+  echo "${act_sha}  /tmp/act.tgz" | sha256sum -c -; \
+  tar -xzf /tmp/act.tgz -C /tmp act; \
+  install -m 0755 /tmp/act /usr/local/bin/act; \
+  rm -rf /tmp/act /tmp/act.tgz
+
+# The developer, and the two groups that decide whether this image can see any hardware.
+#   audio  gid 29 is Debian's; /dev/snd/* on the host is group audio too, but the HOST's gid -
+#          which is why a run adds `--group-add "$(getent group audio | cut -d: -f3)"` rather
+#          than trusting the number in here (docs/deployment.md 7).
+#   docker the group that may open /var/run/docker.sock.  Same story: mount the socket and
+#          `--group-add` the host's gid; the gid below only exists so the image is self-contained.
+RUN getent group audio >/dev/null || groupadd --gid 29 audio \
+  && getent group docker >/dev/null || groupadd --gid 977 docker \
+  && useradd --create-home --uid 1000 --shell /bin/bash --groups audio,docker dev \
+  && mkdir -p /opt/uv-cache /opt/npm-cache /workspaces/minirew \
+  && chown -R dev:dev /opt/uv-cache /opt/npm-cache /workspaces/minirew
+
+# The CI environment, so a container run mirrors the jobs (`.github/workflows/ci.yml`'s `env:`
+# block plus the matrix job's two uv rules).  PIPELINE_LOG_LEVEL=WARNING is what the jobs see;
+# `export PIPELINE_LOG_LEVEL=INFO` in your own shell if you want the noise back.
+# UV_PYTHON_DOWNLOADS=never is scripts/ci/uv_env.sh's rule: uv may use the 3.12 in this image
+# and may not fetch an interpreter behind your back, so a base-image bump shows up as a named
+# failure rather than a silent one.
+# UV_LINK_MODE=copy / npm_config_cache: in a dev container the checkout is a bind mount, i.e. a
+# different filesystem from these caches, so hardlinking would fall back to copying anyway -
+# say copy and go straight to it.
+ENV PYTHONUNBUFFERED=1 \
+  PIPELINE_LOG_LEVEL=WARNING \
+  UV_PYTHON_DOWNLOADS=never \
+  UV_CACHE_DIR=/opt/uv-cache \
+  UV_LINK_MODE=copy \
+  npm_config_cache=/opt/npm-cache \
+  MPLCONFIGDIR=/tmp/matplotlib \
+  PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# Warm both caches from the two committed lock files, and prove they install on THIS
+# interpreter: that is the "a fresh box reproduces the jobs" claim, checked at build time
+# instead of at the first `make test`.  `--no-install-project` skips this package itself (there
+# is no src/ in the image - the checkout brings it), so the layer is the dependency set alone;
+# the same trick warms npm for the render check, whose tree the runner caches on
+# package-lock.json too.
+COPY pyproject.toml uv.lock .python-version /tmp/warm-python/
+COPY package.json package-lock.json /tmp/warm-node/
+RUN cd /tmp/warm-python \
+  && uv sync --frozen --no-install-project \
+  && cd / && rm -rf /tmp/warm-python \
+  && cd /tmp/warm-node \
+  && npm ci --no-audit --no-fund \
+  && cd / && rm -rf /tmp/warm-node \
+  && chown -R dev:dev /opt/uv-cache /opt/npm-cache
+
+# The build fails if the image does not actually contain what its ARGs claim - which is the
+# whole point of pinning them.  Note `docker --version` and `act --version` answer without a
+# daemon: they prove the client is installed, nothing more.
+RUN set -eux; \
+  test "$(python -c 'import sys; print("%d.%d" % sys.version_info[:2])')" = "${PYTHON_VERSION}"; \
+  test "$(uv --version | awk '{print $2}')" = "${UV_VERSION}"; \
+  test "$(node --version | sed 's/^v//')" = "${NODE_VERSION}"; \
+  act --version; \
+  docker --version; \
+  git --version; \
+  make --version >/dev/null; \
+  curl --version >/dev/null; \
+  python -c "import ctypes; ctypes.CDLL('libportaudio.so.2')"
+
+USER dev
+WORKDIR /workspaces/minirew
+
+# A dev container needs a shell, not a service; devcontainer.json leaves the container running
+# (`overrideCommand`, which is the default) and VS Code brings its own server.
+CMD ["bash"]

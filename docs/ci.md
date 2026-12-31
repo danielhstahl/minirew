@@ -243,7 +243,10 @@ hears `after-commit CI check not installed: make hooks` from three directions.
 * **docker is required.**  `docker info` must work for your user; if the daemon is not
   running, act-mcp and `act` both fail and `run_all.sh` falls back to `local` (and says so).
   In a container without `/var/run/docker.sock` mounted, act can never work - use
-  `--runner local` there.
+  `--runner local` there.  It is said at the time you ask, too: an `act` runner with no engine
+  reachable gets a second line, `note act needs a container engine and none is reachable
+  here: ...`, from `--list` as well as from a real run, so the box in §3.1 reports the missing
+  mount instead of failing inside act forty seconds later.
 * **first run pulls an image** (`catthehacker/ubuntu:act-latest` by default, GBs).  Point
   `ACT_IMAGE`/`--image` at a mirror if your network cares.
 * **`--dryrun` is the cheap check.**  It resolves the workflow, the matrix and the images and
@@ -338,6 +341,55 @@ workflow that exercise an installed console script rather than the library:
 
 The same `--workflow` idea reaches act itself: `act push --workflow
 .github/workflows/benchmark.yml`, or `-j benchmark` for a single job.
+
+### 3.1 The dev container: a box that already has what the jobs need
+
+`deploy/container/Containerfile.dev` builds a **development** image - the runtime image's
+system libraries plus the toolchain the jobs install: the 3.12 of `.python-version`, uv at the
+pin `scripts/setup/bootstrap.sh` uses, node 20 for the jsdom render check, `act` and the
+`docker` client, git/curl/make, `libportaudio2` and the ALSA utils. It exists for the box where
+you cannot (or should not) install those: a locked-down laptop, a container with no root, the
+one machine whose `apt` you are not allowed to touch. `.devcontainer/devcontainer.json` builds
+the same image for VS Code's *Dev Containers: Reopen in Container*, and its
+`postCreateCommand` is `make bootstrap`, so opening the folder leaves you in a tree whose tests
+have just run.
+
+```bash
+docker build -f deploy/container/Containerfile.dev -t minirew:dev .   # or: make devcontainer-check
+docker run --rm -it minirew:dev bash
+make bootstrap BOOTSTRAP_ARGS=--yes && make lint && make quick        # inside
+```
+
+`make devcontainer-check` (`scripts/ci/dev_container_check.sh`) is those commands as one check:
+it builds the image, then a throwaway image `FROM` it that COPYs this checkout in (so your host
+`.venv` is never what passed), compares each installed tool against the pin the Containerfile
+claims, runs `make bootstrap` + `make lint` + `make quick` inside, and finishes with what
+`scripts/ci/run_all.sh --list` says about the runner. With no `podman` or `docker` it **skips
+and says so** rather than reds - the same rule `scripts/ci/deploy_check.sh --container` follows.
+
+The versions are written in two places (the Containerfile and `devcontainer.json`) and **checked
+as one**: `tests/test_dev_container.py` reads the CI files themselves and fails if the pinned
+interpreter is not the one in `.python-version` and a row of the `ci.yml` matrix, if the uv
+pin is under `[tool.uv] required-version` or disagrees with bootstrap's, if node's major is not
+what `actions/setup-node` installs or is under `package.json`'s `engines` floor, or if the two
+copies of a version stop matching each other. That is what keeps a dev image from drifting a
+month after the ticket that added it.
+
+What a container cannot do by itself, and does not pretend to:
+
+| mount | what it buys, and what it costs |
+| --- | --- |
+| `/dev/snd` (`--device`, plus `--group-add <host audio gid>`) | real capture and playback: the UMIK-2 and the Flex HT are `/dev/snd/*` nodes on the host, mode `0660` group `audio` **there**. Without it `minirew audio list` is empty and every hardware check reports `skip`, which is exactly what CI does and is fine for the suite |
+| `/var/run/docker.sock` (`-v`, plus `--group-add <host docker gid>`) | `make ci` under `act`: act needs a daemon and the only one available is the host's. Three costs, all in `.devcontainer/devcontainer.json`'s commented `runArgs`: the container's user must be in the **host's** docker gid; act hands the daemon a *host* path, so a job container only sees the checkout if that same absolute path exists on the host; and anything that stops or removes containers now reaches every container that daemon runs - which is why `"shutdownActions": []` is not decorative |
+| nothing (the default) | the honest case, and the one CI itself is: no socket, so act can never start a job container. `bash scripts/ci/run_all.sh --list` then prints `runner act (...)` **and** `note act needs a container engine and none is reachable here: no docker socket and no $DOCKER_HOST (mount /var/run/docker.sock, or --runner local)` - and `--runner local` remains available, at act's expense: no isolation, no other Pythons |
+| still skipped either way | the `runs-on: [self-hosted, hardware]` jobs. act needs `--self-hosted` and an image carrying those labels, and the udev/USB steps are only honest with the rig plugged in - mounted socket or not (§3) |
+
+The image ships **no sudo** and **no `.venv`**: a package you need is a line added to the
+Containerfile (so the next box gets it too), and the environment belongs to the checkout -
+`make bootstrap` builds it, from `uv.lock`, on the pinned interpreter. The build does warm
+uv's and npm's caches from the two committed lock files, which is both why the first `uv sync`
+inside a container is not a download and a build-time proof that the locked sets install on
+that interpreter.
 
 ---
 
