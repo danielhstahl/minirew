@@ -9,8 +9,8 @@ keeps *when* out, because three things used to be able to change a result quietl
   :func:`minirew.util.utc_now` is the only call in the package that asks a clock what time it
   is, and ``frozen_clock`` replaces that binding - and every module that imported it - for one
   test.  The byte-identity claim is then checkable in one run instead of two runs eight hours
-  apart: freeze the clock at two instants eight hours apart, build, and the artefacts have to be
-  the same bytes.
+  apart: freeze the clock at two instants years apart, build twice, and the artefacts have to
+  be the same bytes.
 * **the timezone**.  Everything that stamps uses UTC-aware times, so ``TZ`` cannot move a stamp;
   ``scripts/ci/test.sh`` exports ``TZ=UTC`` and the conftest pins it again inside the process,
   and one test here puts the machine in UTC+14 to prove the artefacts do not care.
@@ -55,10 +55,10 @@ REPO = Path(__file__).resolve().parents[1]
 GOLDEN = REPO / "tests" / "golden" / "report"
 SRC = REPO / "src" / "minirew"
 
-#: A second instant, eight hours and a calendar change away from the default frozen one.
-#: Chosen so that a stamp taken from it cannot accidentally equal a stamp taken from the first.
+#: A second instant, years and a different time-of-day away from the default frozen one, so a
+#: stamp taken from it cannot accidentally equal a stamp taken from the first.
 LATER_INSTANT = "2031-06-11T23:47:12+00:00"
-#: A zone that is neither UTC nor the runner's, and is ahead of the epoch by a whole day edge.
+#: A zone that is neither UTC nor the runner's, and far enough ahead to cross a date boundary.
 FAR_AHEAD_TZ = "Pacific/Kiritimati"  # UTC+14, no DST
 
 
