@@ -16,6 +16,7 @@ pins a clone to CI's interpreter and package set - and about §5, how a version 
 shipped.
 
 ```bash
+bash scripts/setup/bootstrap.sh --dry-run # what a fresh clone needs, planned out loud  (== `make bootstrap`)
 bash scripts/ci/run_all.sh          # every workflow, best available runner  (== `make ci`)
 bash scripts/ci/run_all.sh --list   # what would run, and where - runs nothing
 bash scripts/dev/install-hooks.sh   # git runs run_all.sh after every commit  (== `make hooks`)
@@ -272,6 +273,31 @@ still match the manifest?" in milliseconds, and on a machine with no uv it repor
 and what it skipped rather than passing silently.  `tests/test_ci_contract.py` pins the rest:
 that `.python-version` exists, is a row of the test matrix, matches what the non-matrix jobs
 install, and that the lock step is still there.
+
+### 4.1 `make bootstrap`: which parts of CI the one command covers
+
+`make bootstrap` (`scripts/setup/bootstrap.sh`, `mini-hv3.5`) is the bare-clone-to-green-tests
+half of this page - the four steps that used to be scattered across README and the quickstart,
+in the order that works. It is worth saying exactly which parts of CI it stands in for, and
+which it does not, because "I ran bootstrap" is a claim about a specific set of things:
+
+| bootstrap step | what it does | the CI step it matches |
+| --- | --- | --- |
+| prerequisites | git, curl/wget, python >= 3.11, `libportaudio2` looked up in the loader cache, node + jsdom as *optional* (only `make web-check` wants them), and the exact `apt`/`dnf` line for anything missing - never `sudo` itself | the hosted image plus `actions/setup-node` and `scripts/ci/jsdom_install.sh`; no job installs `libportaudio2`, which is why the test job's own `doctor` step reports it as a warning rather than a failure |
+| uv | installed only if missing, at `UV_VERSION` and only after its installer's sha256 matches the pin in the script; anything else - airgapped, mismatch, no `sha256sum` - is reported and falls through to the pip path | `astral-sh/setup-uv@v5` + `actions/setup-python@v5` |
+| `.venv` | `scripts/ci/uv_env.sh` again: `uv sync --frozen`, or `pip install -e '.[dev]'` on stderr when there is no uv | every job's install step, and the `UV_PYTHON_DOWNLOADS=never` rule above |
+| git hook | `scripts/dev/install-hooks.sh --status`, install when it is missing or stale, status reported either way (§2) | the trigger this whole page is about |
+| `minirew doctor` | the readiness audit, skipped out loud when the tree predates the subcommand | the test job's `doctor` step (§1, mini-hv3.2) |
+| `make quick` | pytest with the `slow` marks deselected and coverage off | the fast half of the test job, and nothing else |
+
+What bootstrap does **not** cover is still CI's, or `make ci`'s (§1): the **coverage floor**
+(`make cov`, 85 %), the **benchmark gate** against `benchmarks/baseline.json` (`make bench`),
+the **lock-drift gate** (`make lock-check`), the lint job's `ruff` + `mypy`, the
+deployment-artifact / headless / web / quickstart replays, and every interpreter in the test
+matrix but the one this box has. `make ci` runs those locally through act-mcp, and the hook
+bootstrap installs is what runs them after your first commit - so the honest summary is:
+bootstrap gets a stranger to a tree that has been tested once; `make ci` is what says it is
+still green for the other nine interpretations of "green".
 
 ## 5. Releases: versioning, the changelog and the tag
 

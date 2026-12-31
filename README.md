@@ -19,8 +19,25 @@ the `FakeAudioBackend`.
 
 ## Install
 
-The environment is managed by **uv**; `pyproject.toml` is the single source of truth and
-`uv.lock` is committed, so a fresh clone is one command:
+One command, from a bare clone to a tree whose tests have just been run:
+
+```bash
+git clone <this repo> minirew && cd minirew
+make bootstrap        # prereqs -> uv -> .venv -> git hook -> doctor -> make quick
+```
+
+`make bootstrap` is `scripts/setup/bootstrap.sh`, and it is the four manual steps this page
+used to list, in the order that works: it prints the plan before running it, checks the
+prerequisites and prints the exact `apt`/`dnf` line for anything only you can install (it never
+runs `sudo`, and a missing `libportaudio2` is a warning because the test suite needs no sound
+card), installs uv at a pinned version behind a pinned sha256 when uv is missing, builds `.venv`
+with `uv sync --frozen`, installs the act-mcp post-commit hook, runs `minirew doctor`, and ends
+with `make quick` plus one verdict line. `--dry-run` prints that plan and changes nothing,
+`--offline` refuses every step that needs the network, `--yes` is the unattended form, and a
+second run changes nothing. [docs/ci.md](docs/ci.md) §4.1 says which parts of CI that covers.
+
+The environment itself is managed by **uv**; `pyproject.toml` is the single source of truth and
+`uv.lock` is committed, so the same install by hand is still one command:
 
 ```bash
 uv sync                                   # package + dev tools (pytest, ruff, mypy, ...)
@@ -501,6 +518,7 @@ lifting it is the last section of ADR 0004.
 | `scripts/hw_smoke.py` | hardware smoke test for the UMIK-2 + Flex HT path (thin wrapper) |
 | `src/minirew/hardware_smoke.py` | the smoke checks themselves, so they are unit-tested |
 | `scripts/ci/`, `scripts/benchmark/` | CI entry points (lint, coverage + its floor guard, benchmarks + its gate, the release gate `release_check.sh` / `release_mode.sh` / `release_build.sh`) |
+| `scripts/setup/bootstrap.sh` | `make bootstrap`: one command from a bare clone to a green test run - prerequisites, pinned + checksummed uv, `.venv`, the hook, `doctor`, `make quick` (`--dry-run`, `--offline`, `--yes`) |
 | `scripts/deploy/install.sh` | the Linux service install, idempotently: user, directories, config, token file, udev rules, units (`--dry-run`, `--dest`, `--no-apply`) |
 | `scripts/ci/run_all.sh` | runs both workflows after a commit through act-mcp (`act`/local fallbacks) |
 | `scripts/dev/` | the post-commit hook source + its installer (`make hooks`), the fixture manifest tool and its fetcher, the Flex HT XML spike (`minidsp_spike.py`), its address-map generator (`minidsp_addrmap.py`) and the xml CLI snapshot recorder (`minidsp_snapshots.py`) |
@@ -541,6 +559,7 @@ decisions.
 the CI job and your shell run the same code.
 
 ```bash
+make bootstrap            # bare clone -> green tests: prereqs, uv, .venv, hook, doctor, quick
 make lint                 # ruff check + ruff format --check + mypy src
 make test                 # what the test job runs: pytest + coverage floor + smoke run
 make cov                  # same, with COV_FAIL_UNDER as the floor (default 85), writes coverage.xml
@@ -563,6 +582,8 @@ make install / make sync  # pip -e '.[dev]' / uv sync
 Equivalents without make:
 
 ```bash
+scripts/setup/bootstrap.sh --dry-run   # the plan for this box: read-only checks, nothing written
+scripts/setup/bootstrap.sh --yes       # what `make bootstrap` runs, for a rebuilt box
 scripts/ci/test.sh              # uv sync if needed, ruff+mypy, pytest at >=85%, smoke run
 scripts/ci/test.sh --no-lint    # ditto without the lint step (this is what the CI test job runs)
 scripts/ci/test.sh --no-cov --quick   # the fastest local loop; no coverage.xml, no gate

@@ -29,6 +29,25 @@ tag.
 
 ### Added
 
+* **`make bootstrap`: one command from a bare clone to a green test run (`mini-hv3.5`).** Setting
+  this box up was four manual steps across two documents - `apt install libportaudio2`, `uv sync`,
+  `make hooks`, then discovering the rest by failure - and each one was a different person's first
+  afternoon. `scripts/setup/bootstrap.sh` is those steps in the order that works: it reports the
+  platform and the plan before doing anything, checks the prerequisites and prints the exact
+  `apt`/`dnf` line for what only you can install (it has no `sudo` and wants none, and a missing
+  `libportaudio2` is a warning because the fake backend needs no sound card), installs uv at a
+  pinned version but only after the installer's sha256 matches the pin in the script, builds
+  `.venv` through `scripts/ci/uv_env.sh` - so `uv sync --frozen`, or the pip fallback on stderr
+  when uv cannot be had - installs the act-mcp hook through `install-hooks.sh --status`, runs
+  `minirew doctor` (skipped by name when the tree predates it), and ends with `make quick` plus one
+  verdict line saying what is ready, what needs a password or hardware, and what to run next.
+  `--dry-run` prints the plan and the read-only checks and writes nothing; `--offline` refuses every
+  step that needs the network; `--yes` is the unattended form; a second run changes nothing on
+  disk. [`tests/test_bootstrap.py`](../tests/test_bootstrap.py) drives all of it against a throwaway
+  clone in a temp HOME with a stub `curl` as a network tripwire - no root, no network, no sound
+  card - and [`docs/ci.md` §4.1](ci.md) says which parts of CI the command covers and which stay
+  with `make ci`.
+
 * **`minirew doctor`: one command that says whether this box is ready to measure (`mini-hv3.2`).**
   Until now the answer was [docs/quickstart.md](quickstart.md) plus a failure - the sweep that
   died on `PortAudio library not found`, the rig file naming a microphone that was never

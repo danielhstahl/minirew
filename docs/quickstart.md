@@ -61,11 +61,25 @@ Two conventions this page keeps to, both inherited from REW:
 
 ## 1. Install
 
-On the box that the UMIK-2 and the Flex HT are plugged into:
+On the box that the UMIK-2 and the Flex HT are plugged into, this is one command:
 
 ```bash
-sudo apt-get install -y libportaudio2 alsa-utils
 git clone <this repo> minirew && cd minirew
+make bootstrap                # prereqs -> uv -> .venv -> git hook -> doctor -> make quick
+```
+
+`make bootstrap` is `scripts/setup/bootstrap.sh`, i.e. the four steps below written down once:
+it prints the plan before running it, reports what is missing without ever running `sudo` (a box
+with no `libportaudio2` gets the exact `apt` line and keeps going, because the fake backend
+needs no sound card), installs uv at a pinned, checksum-verified version when there is no uv,
+builds `.venv`, installs the post-commit hook, runs `minirew doctor` and finishes with
+`make quick`. `make bootstrap BOOTSTRAP_ARGS=--dry-run` prints that plan and changes nothing;
+`BOOTSTRAP_ARGS=--offline` refuses every step that needs the network.
+
+The same steps by hand, if you would rather pace yourself (from inside the clone):
+
+```bash
+sudo apt-get install -y libportaudio2 alsa-utils   # only for real audio I/O (ALSA)
 uv sync                        # package + dev tools, from uv.lock
 uv run minirew version         # -> minirew 0.1.0
 ```

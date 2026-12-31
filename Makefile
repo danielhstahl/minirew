@@ -23,9 +23,12 @@ WEB_FIXTURES   ?=
 # use) and the rule that uv never downloads an interpreter on its own - install one on purpose
 # with `uv python install 3.12`.
 UV ?= uv
+# Passed straight to scripts/setup/bootstrap.sh by `make bootstrap`, e.g.
+# `make bootstrap BOOTSTRAP_ARGS=--dry-run` to see the plan, or `--yes` for a rebuilt box.
+BOOTSTRAP_ARGS ?=
 
 .DEFAULT_GOAL := help
-.PHONY: help install sync lock lock-check lint lint-fix format type test quick cov floor bench bench-update \
+.PHONY: help bootstrap install sync lock lock-check lint lint-fix format type test quick cov floor bench bench-update \
         smoke ci hooks fixtures fixtures-refresh fixtures-fetch addrmap spike snapshots \
         optimize-check report-goldens web-check headless-check deploy-check quickstart-check \
         release-check release-mode release-build release-notes clean help-ci
@@ -33,6 +36,9 @@ UV ?= uv
 help: ## show these targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+
+bootstrap: ## one command from a bare clone to a green test run (prereqs, uv, .venv, hook, doctor, quick)
+	bash scripts/setup/bootstrap.sh $(BOOTSTRAP_ARGS)
 
 install: ## install the package + dev tools into .venv (pip path)
 	$(PYTHON) -m pip install -e '.[dev]'
@@ -165,3 +171,5 @@ help-ci: ## show which CI job runs which target
 	@echo "ci        -> make ci            (scripts/ci/run_all.sh: ci.yml + benchmark.yml, through act-mcp)"
 	@echo "hooks     -> make hooks         (post-commit hook that runs make ci; docs/ci.md)"
 	@echo "doctor    -> make doctor        (minirew doctor: is this box ready to measure, mini-hv3.2)"
+	@echo "bootstrap -> make bootstrap     (scripts/setup/bootstrap.sh: bare clone to a green quick run, mini-hv3.5)"
+	@echo "             it is the install plus the quick suite; the coverage floor and the benchmarks are 'make ci'"
