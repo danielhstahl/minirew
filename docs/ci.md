@@ -290,6 +290,11 @@ which it does not, because "I ran bootstrap" is a claim about a specific set of 
 | `minirew doctor` | the readiness audit, skipped out loud when the tree predates the subcommand | the test job's `doctor` step (§1, mini-hv3.2) |
 | `make quick` | pytest with the `slow` marks deselected and coverage off | the fast half of the test job, and nothing else |
 
+The last thing it prints is one verdict line - `READY` or `NOT READY` with the counts behind it -
+followed by three lists: what needs your password (the `apt`/`dnf` lines it will not run), what
+needs the rig attached (the checks no software box can answer), and what to run next. The exit
+code is that verdict: `0` ready, `1` anything failed or was refused, `2` bad arguments.
+
 What bootstrap does **not** cover is still CI's, or `make ci`'s (§1): the **coverage floor**
 (`make cov`, 85 %), the **benchmark gate** against `benchmarks/baseline.json` (`make bench`),
 the **lock-drift gate** (`make lock-check`), the lint job's `ruff` + `mypy`, the

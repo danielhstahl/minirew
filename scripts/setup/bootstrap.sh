@@ -120,6 +120,7 @@ trap cleanup EXIT
 # ---------------------------------------------------------------------------- the verdict book
 n_did=0 n_reused=0 n_skip=0 n_warn=0 n_fail=0 n_block=0 n_ran=0
 NEEDS_PASSWORD="" # one command per line, printed verbatim
+NEEDS_HW="" # what needs the rig attached, not the operator's password
 NEEDS_YOU="" # anything else a human has to do
 NEXT_UP="" # what to run next, in order
 
@@ -146,6 +147,7 @@ res() {
 step() { printf '\n== %s ==\n' "$*"; }
 note() { printf '%s\n' "$*"; }
 want_password() { NEEDS_PASSWORD+="$1"$'\n'; }
+want_hardware() { NEEDS_HW+="$1"$'\n'; }
 want_you() { NEEDS_YOU+="$1"$'\n'; }
 then_next() { NEXT_UP+="$1"$'\n'; }
 
@@ -483,6 +485,7 @@ step_prerequisites() {
       note "         fix: $FIX_PORTAUDIO"
       note "         not fatal: the fake backend needs no PortAudio, so make quick still runs"
       want_password "$FIX_PORTAUDIO"
+      want_hardware "real capture/playback needs the UMIK-2 (and the ALSA backend): minirew audio probe --backend alsa"
       then_next "minirew doctor --backend alsa   # after the library is in, with the UMIK-2 plugged in"
       ;;
     *)
@@ -624,11 +627,13 @@ step_doctor() {
   bin="$(doctor_binary)"
   if [[ -z "$bin" ]]; then
     res skip "minirew doctor is not here yet (no .venv/bin/minirew and no minirew on PATH) - skipped"
+    want_hardware "the readiness audit itself (rig, devices, calibration, miniDSP, udev) has not been run: minirew doctor once the environment is built"
     then_next "minirew doctor   # is this box ready to measure (docs/quickstart.md 1)"
     return 0
   fi
   if ! "$bin" doctor --help >/dev/null 2>&1; then
     res skip "$bin has no \`doctor\` subcommand yet - skipped (mini-hv3.2 is what ships it)"
+    want_hardware "the readiness audit was not run (this minirew has no doctor): upgrade the environment, then minirew doctor"
     return 0
   fi
   note "  running: $bin doctor"
@@ -637,6 +642,7 @@ step_doctor() {
     res reused "minirew doctor is happy with this box"
   else
     res warn "minirew doctor exited ${rc} - the box is not ready to measure (the lines above say what is missing)"
+    want_hardware "whatever doctor warned or skipped: rerun \`minirew doctor --backend alsa\` with the UMIK-2 and the Flex HT attached"
     want_you "read minirew doctor's fix column; hardware-shaped checks need the rig attached"
   fi
   return 0
@@ -683,6 +689,10 @@ print_needs() {
   if [[ -n "$NEEDS_PASSWORD" ]]; then
     printf 'bootstrap: needs your password (bootstrap never runs sudo):\n'
     while IFS= read -r l; do [[ -n "$l" ]] && printf '                 %s\n' "$l"; done <<<"$NEEDS_PASSWORD"
+  fi
+  if [[ -n "$NEEDS_HW" ]]; then
+    printf 'bootstrap: needs hardware (bootstrap cannot see the rig, and nothing here can fix it):\n'
+    while IFS= read -r l; do [[ -n "$l" ]] && printf '                 %s\n' "$l"; done <<<"$NEEDS_HW"
   fi
   if [[ -n "$NEEDS_YOU" ]]; then
     printf 'bootstrap: needs you:\n'

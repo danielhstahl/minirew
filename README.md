@@ -32,9 +32,11 @@ prerequisites and prints the exact `apt`/`dnf` line for anything only you can in
 runs `sudo`, and a missing `libportaudio2` is a warning because the test suite needs no sound
 card), installs uv at a pinned version behind a pinned sha256 when uv is missing, builds `.venv`
 with `uv sync --frozen`, installs the act-mcp post-commit hook, runs `minirew doctor`, and ends
-with `make quick` plus one verdict line. `--dry-run` prints that plan and changes nothing,
-`--offline` refuses every step that needs the network, `--yes` is the unattended form, and a
-second run changes nothing. [docs/ci.md](docs/ci.md) §4.1 says which parts of CI that covers.
+with `make quick` plus one verdict line - READY or NOT READY, then what needs your password,
+what needs the rig attached, and what to run next. `--dry-run` prints that plan and changes
+nothing, `--offline` refuses every step that needs the network, `--yes` is the unattended form,
+and a second run changes nothing. [docs/ci.md](docs/ci.md) §4.1 says which parts of CI that
+covers.
 
 The environment itself is managed by **uv**; `pyproject.toml` is the single source of truth and
 `uv.lock` is committed, so the same install by hand is still one command:

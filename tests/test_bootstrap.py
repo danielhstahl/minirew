@@ -507,6 +507,7 @@ def test_missing_libportaudio_names_the_command_and_does_not_stop_the_run(tmp_pa
     assert "libportaudio.so.2 is NOT in the loader cache" in run.stdout
     assert "sudo apt-get install -y libportaudio2 alsa-utils" in run.stdout
     assert "needs your password" in run.stdout
+    assert "needs hardware" in run.stdout
     assert "not fatal" in run.stdout
     assert "quick" in box.log("make.log"), "the suite did not run without PortAudio"
     assert "NOT READY" not in run.stdout
@@ -697,6 +698,8 @@ def test_doctor_is_skipped_gracefully_before_it_ships(box: Box) -> None:
     run = box.run("--yes")
     assert run.returncode == 0, run.stdout + run.stderr
     assert "minirew doctor is not here yet" in run.stdout
+    # The verdict still says what was not answered, and who has to answer it.
+    assert "needs hardware" in run.stdout
 
 
 def test_doctor_without_the_subcommand_is_a_skip(tmp_path: Path) -> None:
