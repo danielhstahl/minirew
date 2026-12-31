@@ -187,6 +187,8 @@ git config mact.require-mcp true    # never fall back to the local runner
   kind of run this is, find a branch instead of a `v*` tag, and exit 0. Point `RELEASE_REF` at a
   tag to rehearse one (§ [5](#5-releases-versioning-the-changelog-and-the-tag)).
 * **nothing is cached across runs** unless you pass `--reuse` via `ACT_EXTRA_ARGS`.
+* **job timeouts are not enforced.**  `timeout-minutes` (§4.3) is a hosted-runner feature; the
+  `local` fallback runs the steps until you stop it.
 
 ### Running one workflow, or one job, only
 
@@ -255,17 +257,18 @@ The same `--workflow` idea reaches act itself: `act push --workflow
 
 ---
 
-## 4. The three pins: the interpreter, uv, and the lock
+## 4. The pins: the interpreter, uv, the lock, and the actions
 
 A fresh clone and a CI job are supposed to be the same machine, downloading the same packages
-onto the same interpreter.  Three rules make that true, and all three are declared in the tree
-rather than remembered by whoever set up a runner:
+onto the same interpreter, running the same actions.  Four rules make that true, and all four
+are declared in the tree rather than remembered by whoever set up a runner:
 
 | pin | where it is declared | what it refuses |
 | --- | --- | --- |
 | the interpreter: **3.12** | `.python-version` (plus `UV_PYTHON_DOWNLOADS=never` in `scripts/ci/uv_env.sh`, and `UV_PYTHON` per matrix row in `ci.yml`) | `uv sync` picking up whatever `python3` is on PATH, or downloading an interpreter the tests were never run on - a box without 3.12 is told to `uv python install 3.12` instead |
 | the package set | `uv.lock`, gated by `scripts/ci/lock_check.sh` (`Lock file is current`, `make lock-check`) | a `pyproject.toml` bump that skipped `uv lock`: every install here is `uv sync --frozen`, which reads the lock and never the manifest, so the drift is a green job measuring something nobody declared. Red means: `uv lock`, then commit **both** files (`make lock` runs it for you) |
 | the uv binary | `[tool.uv] required-version = ">=0.5"` in `pyproject.toml` | an uv too old to read this lock the way it was written - it says so instead of resolving a second way and rewriting the file |
+| the actions themselves | every `uses:` in `.github/workflows/*.yml` is a full commit SHA with its version in a comment (§4.2) | a retagged upstream (`@v4` moved to a new commit) changing what a job runs with no diff in this repository |
 
 `scripts/ci/lock_check.sh` is the only one of the three that is a step of its own, because it
 is the only one that can drift inside a green tree: `uv lock --check` answers "does the lock
@@ -284,7 +287,7 @@ which it does not, because "I ran bootstrap" is a claim about a specific set of 
 | bootstrap step | what it does | the CI step it matches |
 | --- | --- | --- |
 | prerequisites | git, curl/wget, python >= 3.11, `libportaudio2` looked up in the loader cache, node + jsdom as *optional* (only `make web-check` wants them), and the exact `apt`/`dnf` line for anything missing - never `sudo` itself | the hosted image plus `actions/setup-node` and `scripts/ci/jsdom_install.sh`; no job installs `libportaudio2`, which is why the test job's own `doctor` step reports it as a warning rather than a failure |
-| uv | installed only if missing, at `UV_VERSION` and only after its installer's sha256 matches the pin in the script; anything else - airgapped, mismatch, no `sha256sum` - is reported and falls through to the pip path | `astral-sh/setup-uv@v5` + `actions/setup-python@v5` |
+| uv | installed only if missing, at `UV_VERSION` and only after its installer's sha256 matches the pin in the script; anything else - airgapped, mismatch, no `sha256sum` - is reported and falls through to the pip path | `astral-sh/setup-uv` + `actions/setup-python`, both SHA-pinned (§4.2) |
 | `.venv` | `scripts/ci/uv_env.sh` again: `uv sync --frozen`, or `pip install -e '.[dev]'` on stderr when there is no uv | every job's install step, and the `UV_PYTHON_DOWNLOADS=never` rule above |
 | git hook | `scripts/dev/install-hooks.sh --status`, install when it is missing or stale, status reported either way (§2) | the trigger this whole page is about |
 | `minirew doctor` | the readiness audit, skipped out loud when the tree predates the subcommand | the test job's `doctor` step (§1, mini-hv3.2) |
@@ -303,6 +306,123 @@ matrix but the one this box has. `make ci` runs those locally through act-mcp, a
 bootstrap installs is what runs them after your first commit - so the honest summary is:
 bootstrap gets a stranger to a tree that has been tested once; `make ci` is what says it is
 still green for the other nine interpretations of "green".
+
+### 4.2 The action pins: a job runs a commit, not a moving tag
+
+Every `uses:` line in all three workflows names a full 40-character commit SHA, with the release
+it is kept in a trailing comment:
+
+```yaml
+- uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+```
+
+| action | pinned version | commit |
+| --- | --- | --- |
+| `actions/checkout` | `v4.4.0` | `11d5960a326750d5838078e36cf38b85af677262` |
+| `actions/setup-python` | `v5.6.0` | `a26af69be951a213d495a4c3e4e4022e16d87065` |
+| `astral-sh/setup-uv` | `v5.4` | `d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86` |
+| `actions/setup-node` | `v4.4.0` | `49933ea5288caeca8642d1e84afbd3f7d6820020` |
+| `actions/upload-artifact` | `v4.6.2` | `ea165f8d65b6e75b540449e92b4886f43607fa02` |
+| `actions/download-artifact` | `v4.3.0` | `d3f86a106a0bac45b974a628896c90dbdf5c8093` |
+| `softprops/action-gh-release` | `v2.6.2` | `3bb12739c298aeb8a4eeaf626c5b8d85266b0e65` |
+| `pypa/gh-action-pypi-publish` | `v1.12.4` | `76f52bc884231f62b9a034ebfe128415bbaabdfc` |
+
+**Why.** `@v4` is a pointer upstream can move at any time: somebody retags `v4` on a Tuesday
+evening and every job here starts running code nobody reviewed, with nothing in `git log` to show
+it. A commit SHA cannot move, so the workflow file states exactly what runs - the same instinct
+as bootstrap's sha256-pinned uv installer (§4.1) and the committed `uv.lock`. The comment is what
+keeps a SHA reviewable: `git log -p` on a workflow then reads `v4.4.0 → v4.5.0` instead of two
+opaque hex strings.
+
+**Enforced, not remembered.** `tests/test_ci_contract.py` fails the suite if a `uses:` ref is not
+40 hex characters, if a pin has no version comment, or if the table above stops agreeing with the
+workflow files.
+
+**Bumping a pin** takes about three minutes - and do not type a SHA off a web page, resolve it:
+
+```bash
+action=actions/upload-artifact           # owner/repo
+tag=v4.6.2                               # the release you want; read its notes first
+ref="$(git ls-remote "https://github.com/$action" "refs/tags/$tag^{}" | cut -f1)"
+[[ -n "$ref" ]] || ref="$(git ls-remote "https://github.com/$action" "refs/tags/$tag" | cut -f1)"
+printf '%s -> %s\n' "$tag" "$ref"       # this is what goes after the `@` in the workflow
+```
+
+The `^{}` suffix is the peeled commit and it is the one to use when it exists: annotated tags
+(`astral-sh/setup-uv`, `pypa/gh-action-pypi-publish`) otherwise print the *tag object's* SHA,
+which GitHub will not accept in a `uses:`.  Lightweight tags (`actions/checkout`,
+`actions/setup-python`, `actions/setup-node`, `actions/upload-artifact`,
+`actions/download-artifact`, `softprops/action-gh-release`) have no peeled ref, so the plain tag
+ref already is the commit.
+
+Then:
+
+1. change **every** `uses:` line for that action - most of them are used in more than one
+   workflow - and keep the `# vX.Y.Z` comment honest; it is the only human-readable half;
+2. read the upstream release notes first: a major bump (`v4` → `v5`) is a deliberate behaviour
+   change and belongs in a commit of its own, not folded into a chore;
+3. `bash scripts/ci/test.sh --no-lint` (or `make test`), which is where a stale comment or a
+   stale row in the table above turns red.
+
+No `dependabot.yml` / Renovate is configured here, so bumps stay manual: a bot PR that moves a
+SHA is a change to the machinery that runs these tests, and it should read like one.
+
+### 4.3 Job timeouts: a hang is a red X, not a six-hour runner
+
+An unset `timeout-minutes` means GitHub's own default - 360 minutes per job.  Nothing here needs
+six hours, so every job declares its own ceiling, set a little above the wall clock it really
+takes:
+
+| workflow | job | `timeout-minutes` | what the time is for (observed) |
+| --- | --- | --- | --- |
+| `ci.yml` | `lint` | 10 | lock-drift check, `ruff`, `mypy`, `act --list`, release-consistency (~1-2 min) |
+| `ci.yml` | `test` | 30 | **per matrix leg**: pytest under coverage, then the smoke, doctor, optimiser, web, headless and quickstart replays (~10-14 min) |
+| `ci.yml` | `deploy` | 15 | staged install plus a live control API off the EnvironmentFile (~2 min) |
+| `benchmark.yml` | `benchmark` | 30 | the fixed-seed DSP workloads and the baseline compare (~2 min) |
+| `release.yml` | `release` | 20 | the gate, the sdist + wheel, the artefact checks (~1-2 min) |
+| `release.yml` | `pypi` | 20 | uploading two files that were already built |
+
+A job that hits its ceiling is reported as a timeout, and the log's last started step is where it
+hung - which is the first question you would ask anyway.  Raise a number when a leg genuinely got
+slower; the guard test names the job whose value no longer matches this table and refuses anything
+outside `1..360` (GitHub caps a job at 360 min, so a bigger number is decoration).
+
+They are per **job** on purpose.  A step-level `timeout-minutes` would be more precise, but the
+step that matters is `bash scripts/ci/test.sh` - one call into a script (§1) - so the precision
+would have to live in the script regardless.
+
+### 4.4 Retries: the install gets three attempts
+
+`uv sync --frozen` downloads the whole dependency set from the index.  One dropped connection in
+the middle of that is a flake, not a broken tree, and until now it arrived as an unrelated red X
+that someone re-ran by hand.  `scripts/ci/uv_env.sh` - the helper every CI job and every local
+entry point installs through - now retries it:
+
+```
+== uv sync --frozen (installs the project + dev tools from uv.lock, on python 3.12, pinned by .python-version) ==
+uv sync --frozen: attempt 1 of 3
+error: Failed to fetch: files.pythonhosted.org (connection reset by peer)
+uv sync --frozen: attempt 1 of 3 failed; retrying in 5s
+uv sync --frozen: attempt 2 of 3
+Resolved 52 packages in 1.1s
+uv sync --frozen: OK on attempt 2 of 3 (the earlier attempts were flakes)
+```
+
+| knob | default | meaning |
+| --- | --- | --- |
+| `UV_SYNC_ATTEMPTS` | `3` | tries before the install is declared broken |
+| `UV_SYNC_RETRY_DELAY` | `5` | base backoff in seconds, linear (5 s, then 10 s); `0` waits for nothing |
+
+Two refusals are **not** retried, because waiting cannot fix them and the message that names the
+fix is already printed: uv could not find the interpreter `.python-version` pins (the
+`UV_PYTHON_DOWNLOADS=never` rule, §4), and `uv.lock` disagrees with `pyproject.toml` (which
+`scripts/ci/lock_check.sh` gates anyway).  Everything else gets all three attempts.
+
+It lives in the sourced helper rather than in a YAML retry step for the same reason everything
+else here does (§1): the workflow files hold no logic.  A retry in the YAML would also only exist
+on a hosted runner, so local and `act` would keep dying on the first hiccup while CI quietly
+retried.  `tests/test_ci_contract.py` runs the retry for real against a fake `uv` that fails its
+first call, and asserts the log reports the second attempt.
 
 ## 5. Releases: versioning, the changelog and the tag
 
@@ -444,3 +564,6 @@ policy is one command away on a laptop (`make release-mode`) instead of buried i
 | every job `skipped`, nothing ran | your filters matched nothing (`--list` shows what would run), or `--dryrun` was left on |
 | docker errors | daemon down or socket not mounted; `--runner local` still gives a real verdict |
 | `tests/test_run_all.py` fails after editing the runner | the runner's contract changed: the tests pin the exit codes, the precedence and the log parsing |
+| a job log ends in `timed out after 10m` / `The operation was canceled. ... timeout` | the job hit its `timeout-minutes` (§4.3). The last step it started is where it hung; fix the hang rather than raising the number |
+| `uv sync --frozen: attempt 1 of 3 failed; retrying in 5s` | an index hiccup, and the retry is doing its job. Only the last attempt's error is the real one (§4.4) |
+| the local fallback hangs on an install | `timeout-minutes` is a hosted-runner feature; the `local` runner does not enforce it. Ctrl-C is your timeout (§3) |

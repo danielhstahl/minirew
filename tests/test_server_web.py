@@ -508,7 +508,8 @@ class TestCiWiring:
         text = WORKFLOW.read_text(encoding="utf-8")
         assert "bash scripts/ci/web_check.sh" in text, "the console check is not in CI"
         # Node is a language dependency of the render half, so it is pinned explicitly
-        assert "actions/setup-node@v4" in text, "node is used implicitly; pin it with the action"
+        # (the action, by commit: tests/test_ci_contract.py polices the SHA pin)
+        assert "actions/setup-node@" in text, "node is used implicitly; pin it with the action"
         # ... and every run step is still a single scripts/ci call (the CI contract)
         assert "run: npm " not in text, "workflow logic belongs in scripts/ci"
         assert "bash scripts/ci/jsdom_install.sh" in text

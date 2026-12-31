@@ -757,10 +757,15 @@ def test_the_release_workflow_uses_explicit_pinned_actions() -> None:
         for job in _workflow()["jobs"].values()
         for step in job.get("steps", [])
     ]
-    assert any(u.startswith("actions/checkout@v4") for u in uses), uses
-    assert any(u.startswith("actions/setup-python@v5") for u in uses), uses
-    assert any(u.startswith("astral-sh/setup-uv@v5") for u in uses), uses
+    assert any(u.startswith("actions/checkout@") for u in uses), uses
+    assert any(u.startswith("actions/setup-python@") for u in uses), uses
+    assert any(u.startswith("astral-sh/setup-uv@") for u in uses), uses
     assert all("@" in u for u in uses if u), f"unpinned action: {uses}"
+    # `mini-hv3.3`: a release is where a silently retagged action would do the most damage, so
+    # the ref has to be a commit - tests/test_ci_contract.py is what polices the format.
+    assert all(re.fullmatch(r"[^@]+@[0-9a-f]{40}", u) for u in uses if u), (
+        f"an action in the release workflow is pinned to a mutable ref: {uses}"
+    )
 
 
 def test_the_release_workflow_clone_is_deep_enough_to_see_the_last_tag() -> None:

@@ -678,8 +678,11 @@ every step is one call into `scripts/ci`. `ci.yml` holds **lint and types** and
 `coverage-py<version>/coverage.xml`, plus a Codecov upload when the `CODECOV_TOKEN` secret
 is set); `benchmark.yml` holds the **benchmark** job (see below), so a timing regression is
 its own red X. Every job installs with `uv sync --frozen` from the committed lock file, via
-`actions/checkout@v4` + `actions/setup-python@v5` + `astral-sh/setup-uv@v5` - no ad-hoc
-system Python. No job needs audio hardware - `--backend fake` builds a room from the rig
+`actions/checkout` + `actions/setup-python` + `astral-sh/setup-uv` - each pinned to a full commit
+SHA with its version in a comment, so no upstream retag can change what runs without a diff - and
+no ad-hoc system Python (`docs/ci.md` §4.2). Every job also declares `timeout-minutes`, and the
+install retries itself, so neither a hang nor one dropped download is a mystery red X (§4.3,
+§4.4). No job needs audio hardware - `--backend fake` builds a room from the rig
 file itself, and `tests/conftest.py` hands every test the same fake:
 
 | fixture | what a test gets |

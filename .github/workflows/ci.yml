@@ -2,6 +2,14 @@ name: CI
 
 # Everything here runs against the fake backend, so no job needs audio hardware.
 #
+# Two hygiene rules apply to this file and are refused by tests/test_ci_contract.py:
+#
+#   * every action is pinned to a full commit SHA, with the human-readable version kept in a
+#     trailing comment (`uses: actions/checkout@<40 hex>  # v4.4.0`), so a retagged major
+#     cannot silently change what runs here; see docs/ci.md §4.2 for how to bump a pin;
+#   * every job declares `timeout-minutes`, sized a little above its observed wall clock, so a
+#     hung job fails loudly instead of burning a runner for six hours.
+#
 # The workflow holds no logic of its own: every step is one call into scripts/ci, so
 # `bash scripts/ci/test.sh` (or `make lint / test / cov / bench`) reproduces a CI job
 # exactly - locally and under act.  If a step looks like it needs an `if` or a loop, it
@@ -37,14 +45,16 @@ jobs:
   lint:
     name: Lint and types
     runs-on: ubuntu-latest
+    # Observed wall clock is ~1-2 min cold, ~1 min warm; 10 min is the loud-hang ceiling.
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
       # Explicit action for the package/venv manager: no ad-hoc pip/apt bootstrapping, and
       # uv.lock is the cache key.
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4
         with:
           enable-cache: true
       # Lock drift, before anything installs from it (mini-hv3.1): uv.lock must match
@@ -78,6 +88,10 @@ jobs:
   test:
     name: Tests and coverage
     runs-on: ubuntu-latest
+    # Per matrix leg: pytest under coverage plus the smoke, doctor, optimiser, web, headless and
+    # quickstart replays. Observed ~10-14 min; 30 min leaves room for a slow runner without
+    # letting a hang run to the 6 h default.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -87,11 +101,11 @@ jobs:
       UV_PYTHON: ${{ matrix.python-version }}
       UV_PYTHON_DOWNLOADS: never
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4
         with:
           enable-cache: true
       # scripts/ci/test.sh installs with `uv sync --frozen`, guards the coverage floor,
@@ -113,7 +127,7 @@ jobs:
       # renders the profile editor and paints the results. The jsdom install is best effort
       # (it always exits 0); the checks that use it are not.
       - name: Node toolchain for the console render check
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
           node-version: "20"
       - name: Install jsdom (optional; the render check skips without it)
@@ -135,7 +149,7 @@ jobs:
         run: bash scripts/ci/quickstart_check.sh
       - name: Upload coverage report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: coverage-py${{ matrix.python-version }}
           path: |
@@ -152,12 +166,14 @@ jobs:
   deploy:
     name: Deployment artifacts (systemd, udev, container)
     runs-on: ubuntu-latest
+    # Staged install plus a live server over HTTP; observed ~2 min, so 15 is generous.
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4
         with:
           enable-cache: true
       # Stages the whole install into a throwaway prefix, boots a real control API off the

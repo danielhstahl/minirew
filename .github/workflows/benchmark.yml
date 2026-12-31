@@ -13,6 +13,10 @@ name: Benchmark
 # per-case table goes to the job log and to $GITHUB_STEP_SUMMARY; the raw JSON goes up as
 # an artifact.  A case more than 20 % slower than the baseline fails the job - baselines
 # move when a human runs `make bench-update` and commits the diff, never on their own.
+#
+# Like ci.yml, every action here is pinned to a full commit SHA with its version in a trailing
+# comment (docs/ci.md §4.2), and the job declares `timeout-minutes` so a hung benchmark is a
+# red X rather than a six-hour runner.  tests/test_ci_contract.py refuses both regressions.
 
 on:
   # Every commit, on every branch - not just the default branch.
@@ -40,14 +44,17 @@ jobs:
   benchmark:
     name: Benchmark
     runs-on: ubuntu-latest
+    # Observed wall clock is ~2 min of fixed-seed workloads; 30 min is the loud-hang ceiling
+    # (a benchmark that has begun to hang is a bug in the benchmark, and should read as one).
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
       # Explicit action for the package/venv manager: no ad-hoc pip/apt bootstrapping, and
       # uv.lock is the cache key.
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4
         with:
           enable-cache: true
       # One call into scripts/ci: `uv sync --frozen`, run the benchmarks, print the per-case
@@ -57,7 +64,7 @@ jobs:
         run: bash scripts/ci/bench.sh --compare
       - name: Upload benchmark report and baseline
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: benchmark-${{ github.sha }}
           path: |

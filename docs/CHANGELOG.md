@@ -29,6 +29,26 @@ tag.
 
 ### Added
 
+* **Hardened workflow files: per-job timeouts, SHA-pinned actions, a retrying install
+  (`mini-hv3.3`).** Three ways a green tree could still waste a runner or lie about what ran, all
+  closed at once. Every job in `.github/workflows/ci.yml`, `benchmark.yml` and `release.yml` now
+  declares `timeout-minutes` (lint 10, test 30 per matrix leg, deploy 15, benchmark 30, release
+  and PyPI 20 - a little above the observed wall clock) instead of inheriting GitHub's 360-minute
+  default, so a hang is a red X that names its last step rather than six hours of silence. Every
+  `uses:` is now a full commit SHA with its release in a trailing comment
+  (`uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0`), because a
+  floating `@v4` is a pointer upstream can move and the version that runs would change with no
+  diff here. And `uv sync --frozen` is retried - three attempts, linear backoff, each attempt
+  printed - inside `scripts/ci/uv_env.sh` rather than as a YAML step, so local, `act` and the
+  hosted runner all retry identically and the workflow keeps its no-logic rule; the two refusals
+  no retry can fix (a missing pinned interpreter, a stale `uv.lock`) are named and not retried.
+  The knobs are `UV_SYNC_ATTEMPTS` and `UV_SYNC_RETRY_DELAY`. The whole set is refused by new
+  guard tests in [`tests/test_ci_contract.py`](../tests/test_ci_contract.py) - a job without a
+  timeout, a `uses:` at a mutable ref, a pin without its version comment, a table row in
+  [`docs/ci.md`](ci.md) that disagrees with the YAML - plus retry tests that run it against a
+  fake `uv` that fails its first call. Documented in
+  [`docs/ci.md` §4.2-§4.4](ci.md#42-the-action-pins-a-job-runs-a-commit-not-a-moving-tag).
+
 * **`make bootstrap`: one command from a bare clone to a green test run (`mini-hv3.5`).** Setting
   this box up was four manual steps across two documents - `apt install libportaudio2`, `uv sync`,
   `make hooks`, then discovering the rest by failure - and each one was a different person's first

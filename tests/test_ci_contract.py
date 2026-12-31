@@ -16,6 +16,12 @@ These are deliberate guard tests.  They exist to fail:
   the lock-drift step gone from the lint job; or ``scripts/ci/lock_check.sh`` no longer red
   on a stale ``uv.lock``.  Each of those is a fresh clone and a CI job back on a different
   interpreter or a different package set, which is the one thing a lock file exists to prevent.
+* if the workflows stop being hardened (``mini-hv3.3``): a job without ``timeout-minutes`` (a
+  hung job then burns a runner for the platform's 6 h default), a ``uses:`` line pointing at a
+  branch or a floating major tag instead of a full commit SHA (a retagged upstream changes what
+  runs with no diff here), a pin whose version is not written next to it, or a retry added to
+  the YAML instead of to ``scripts/ci/uv_env.sh`` where the install actually happens.  The retry
+  itself is tested by running it against a fake ``uv``, not by reading the script.
 
 The rules themselves live in ``scripts/ci/check_coverage_floor.py`` so the test job can run
 them as a step too; this module only asserts that the repository obeys them and that the
@@ -63,6 +69,33 @@ COMMIT_WORKFLOWS = [WORKFLOW, BENCH_WORKFLOW]
 # in the same file - that is the whole point of this module, so the value is asserted here
 # rather than trusted from the script.
 GUARD_FLOOR = 85
+
+# The per-job wall-clock ceilings (`mini-hv3.3`), as the ticket set them: a little above the
+# observed wall clock of that job, so a hang fails loudly instead of running to GitHub's own 6 h
+# default.  Raising one because a leg genuinely got slower is legitimate - change it here and in
+# the workflow together, so the number stays a decision rather than a default.
+EXPECTED_TIMEOUTS: dict[str, dict[str, int]] = {
+    "ci.yml": {"lint": 10, "test": 30, "deploy": 15},
+    "benchmark.yml": {"benchmark": 30},
+    "release.yml": {"release": 20, "pypi": 20},
+}
+
+# GitHub's own ceiling for one job.  Asking for more is silently capped, so a bigger number is a
+# mistake pretending to be a safety net.
+MAX_TIMEOUT_MINUTES = 360
+
+#: A full commit SHA, which is the only ref a `uses:` line is allowed to name.  A branch or a
+#: major tag is a pointer somebody else can move.
+FULL_SHA = re.compile(r"[0-9a-f]{40}\Z")
+
+#: One `uses: owner/repo@ref  # vX.Y.Z` line.  `owner` and `repo` are deliberately strict: a
+#: reusable-workflow call (`uses: ./.github/workflows/x.yml`) has no action ref to pin, and the
+#: `@`-less line is skipped by :func:`_action_pins` before this is ever tried.
+_USES_LINE = re.compile(
+    r"^\s*(?:-\s+)?uses:\s*"
+    r"(?P<action>[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)@(?P<ref>[^\s#]+)"
+    r"\s*(?:#\s*(?P<comment>.*?))?\s*$"
+)
 
 
 def _load_guard() -> ModuleType:
@@ -519,6 +552,280 @@ def test_the_pins_are_documented() -> None:
 
 
 # ---------------------------------------------------------------------------------------
+# workflow hygiene: per-job timeouts, SHA-pinned actions, and where the retry lives
+# ---------------------------------------------------------------------------------------
+
+
+def _action_pins(path: Path) -> list[tuple[int, str, str, str]]:
+    """``(line number, action, ref, trailing comment)`` for every ``uses:`` line in a workflow.
+
+    Read from the raw text, not from the parsed YAML, for two reasons: the trailing comment is
+    not data YAML can see, and the parse silently normalises away the difference between
+    ``@v4``, ``@v4.4.0`` and ``@11d5960…`` - which is the whole thing being policed here.
+    """
+    pins: list[tuple[int, str, str, str]] = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if "uses:" not in line or line.lstrip().startswith("#"):
+            continue
+        if "@" not in line.split("uses:", 1)[1].split("#", 1)[0]:
+            continue  # a reusable-workflow call: no action ref to pin
+        match = _USES_LINE.match(line)
+        assert match is not None, f"{path.name}:{number}: unreadable `uses:` line: {line!r}"
+        pins.append((number, match["action"], match["ref"], (match["comment"] or "").strip()))
+    assert pins, f"{path.name}: no `uses:` lines at all?"
+    return pins
+
+
+def test_every_action_is_pinned_to_a_full_commit_sha() -> None:
+    """No ``uses:`` line may name a branch or a floating major tag.
+
+    ``actions/checkout@v4`` is a pointer upstream can move at any time, and the version that runs
+    changes without a diff in this repository.  A commit SHA cannot move, so what was reviewed is
+    what runs.
+    """
+    mutable = [
+        f"{path.name}:{line}: {action}@{ref}"
+        for path in WORKFLOWS
+        for line, action, ref, _ in _action_pins(path)
+        if not FULL_SHA.match(ref)
+    ]
+    assert mutable == [], (
+        "these `uses:` lines point at a mutable ref, not a full 40-character commit SHA "
+        "(docs/ci.md §4.2 is how to bump one):\n  " + "\n  ".join(mutable)
+    )
+
+
+def test_every_pin_says_which_version_it_is() -> None:
+    """A bare SHA tells a reviewer nothing, so the release it is has to sit next to it.
+
+    ``# v4.4.0`` is what makes a pin bump reviewable, and what makes ``git log -p`` on a workflow
+    readable; a comment that is prose rather than a version does not count.
+    """
+    missing = [
+        f"{path.name}:{line}: {action}@{ref[:12]}… comment={comment!r}"
+        for path in WORKFLOWS
+        for line, action, ref, comment in _action_pins(path)
+        if not re.fullmatch(r"v?\d+(\.\d+)*", comment)
+    ]
+    assert missing == [], (
+        "every pinned `uses:` line needs its version as a trailing comment "
+        "(`uses: actions/checkout@<sha>  # v4.4.0`):\n  " + "\n  ".join(missing)
+    )
+
+
+def test_the_retry_is_in_the_script_and_not_in_the_yaml() -> None:
+    """Retrying belongs to the step that can actually fail, which is the install inside the script.
+
+    A YAML-level retry step re-runs the whole job for one dropped download, cannot tell a flake
+    from a broken lock file, and only exists on a hosted runner - so local, ``act`` and CI would
+    behave differently.  ``scripts/ci/uv_env.sh`` is where it lives; these words in a workflow
+    file mean somebody moved it back.
+    """
+    for path in WORKFLOWS:
+        text = path.read_text(encoding="utf-8")
+        assert "retry" not in text.lower(), (
+            f"{path.name} mentions a retry: the install retry lives in scripts/ci/uv_env.sh "
+            "(UV_SYNC_ATTEMPTS), so local/act/CI behave identically"
+        )
+    script = UV_ENV_SCRIPT.read_text(encoding="utf-8")
+    assert "UV_SYNC_ATTEMPTS" in script and "uv_retry" in script, (
+        "scripts/ci/uv_env.sh no longer retries the install: an index flake is a red X again"
+    )
+
+
+def _uv_sandbox(tmp_path: Path, body: str, **extra_env: str) -> dict[str, str]:
+    """A PATH holding only a stub ``uv``, for running the install decision for real.
+
+    Same trick as :func:`_sandbox_bin`: the interesting states - "the first attempt failed, the
+    second one did not" - cannot be conjured from a real uv on demand, and the real one would
+    answer for this tree rather than for the retry logic.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    located = shutil.which("dirname")  # every scripts/ci/*.sh needs it for its ROOT= line
+    assert located is not None
+    if not (bin_dir / "dirname").exists():
+        (bin_dir / "dirname").symlink_to(located)
+    stub = bin_dir / "uv"
+    bash = shutil.which("bash")
+    assert bash is not None
+    stub.write_text(f"#!{bash}\n" + body, encoding="utf-8")
+    stub.chmod(0o755)
+    return {**os.environ, "PATH": str(bin_dir), "UV_SYNC_RETRY_DELAY": "0", **extra_env}
+
+
+def _ensure_venv(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """``ensure_venv 1`` (always install) with the stub on PATH, in this tree."""
+    bash = shutil.which("bash")
+    assert bash
+    return subprocess.run(
+        [bash, "-c", '. "$1"; ensure_venv 1', "sink", str(UV_ENV_SCRIPT)],
+        cwd=REPO,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_a_flaky_install_retries_and_says_which_attempt_worked(tmp_path: Path) -> None:
+    """The acceptance check: first ``uv sync`` fails, and the log says the second one ran.
+
+    So "the install flaked" stops being a reason to re-run a job: the job re-runs the install by
+    itself, and the attempt line in the log is the evidence it did.
+    """
+    calls = tmp_path / "uv-calls.log"
+    body = (
+        'echo "uv $*" >>"$STUB_UV_CALLS"\n'
+        'if [[ "$1" == sync ]]; then\n'
+        '  if [[ ! -e "$STUB_UV_MARK" ]]; then\n'
+        '    : >"$STUB_UV_MARK"\n'
+        '    echo "error: Failed to fetch: files.pythonhosted.org (connection reset by peer)" >&2\n'
+        "    exit 1\n"
+        "  fi\n"
+        '  echo "Resolved 52 packages in 1.1s"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    env = {
+        **_uv_sandbox(tmp_path, body),
+        "STUB_UV_CALLS": str(calls),
+        "STUB_UV_MARK": str(tmp_path / "seen"),
+    }
+    run = _ensure_venv(env)
+    output = run.stdout + run.stderr
+    assert run.returncode == 0, output
+    assert calls.read_text(encoding="utf-8").count("uv sync --frozen") == 2, (
+        f"the install should have been tried twice:\n{output}"
+    )
+    assert "attempt 1 of 3" in output and "attempt 2 of 3" in output, output
+    assert "OK on attempt 2" in output, output
+
+
+def test_a_failure_that_is_not_a_flake_gives_up_after_the_declared_attempts(tmp_path: Path) -> None:
+    """Three attempts, then red - a broken tree is a red X, just a slightly slower one."""
+    calls = tmp_path / "uv-calls.log"
+    body = (
+        'echo "uv $*" >>"$STUB_UV_CALLS"\n'
+        'echo "error: the build backend exited with a signal" >&2\n'
+        "exit 1\n"
+    )
+    env = {**_uv_sandbox(tmp_path, body), "STUB_UV_CALLS": str(calls)}
+    run = _ensure_venv(env)
+    output = run.stdout + run.stderr
+    assert run.returncode != 0, f"a permanently failing install must be red:\n{output}"
+    assert calls.read_text(encoding="utf-8").count("uv sync --frozen") == 3, output
+    assert "attempt 3 of 3" in output, output
+    assert "not a flake" in output, output
+
+
+def test_a_deterministic_refusal_is_not_retried(tmp_path: Path) -> None:
+    """No interpreter at the pinned version, or a stale lock: retrying cannot fix either.
+
+    Both are refusals this repo can name, and both already have a message that says what to do -
+    so burning three attempts and a backoff on them is just a slower version of the same red X.
+    """
+    calls = tmp_path / "uv-calls.log"
+    for message, needle in (
+        ("No interpreter found for Python 3.12 in managed installations", "uv python install"),
+        (
+            "The lockfile at `uv.lock` needs to be updated, but `--check` was provided",
+            "needs to be updated",
+        ),
+    ):
+        calls.unlink(missing_ok=True)
+        body = f'echo "uv $*" >>"$STUB_UV_CALLS"\necho "error: {message}" >&2\nexit 2\n'
+        env = {**_uv_sandbox(tmp_path, body), "STUB_UV_CALLS": str(calls)}
+        run = _ensure_venv(env)
+        output = run.stdout + run.stderr
+        assert run.returncode != 0, output
+        assert calls.read_text(encoding="utf-8").count("uv sync --frozen") == 1, (
+            f"{message!r} is not a flake, so it must not be retried:\n{output}"
+        )
+        assert "not a retryable failure" in output, output
+        assert needle in output, output
+
+
+def test_the_attempt_count_is_a_knob(tmp_path: Path) -> None:
+    """``UV_SYNC_ATTEMPTS=1`` makes the install strict again, for one command."""
+    calls = tmp_path / "uv-calls.log"
+    body = 'echo "uv $*" >>"$STUB_UV_CALLS"\necho "error: no" >&2\nexit 1\n'
+    env = {**_uv_sandbox(tmp_path, body, UV_SYNC_ATTEMPTS="1"), "STUB_UV_CALLS": str(calls)}
+    run = _ensure_venv(env)
+    assert run.returncode != 0, run.stdout + run.stderr
+    assert calls.read_text(encoding="utf-8").count("uv sync --frozen") == 1, run.stdout
+    assert "attempt 1 of 1" in run.stdout + run.stderr
+
+
+def test_every_job_declares_a_timeout_minutes() -> None:
+    """A job with no ``timeout-minutes`` inherits 6 h, which is not a limit anyone chose."""
+    missing = [
+        f"{path.name}: job {job_id!r} has no timeout-minutes"
+        for path in WORKFLOWS
+        for job_id in _workflow(path)["jobs"]
+        if "timeout-minutes" not in _workflow(path)["jobs"][job_id]
+    ]
+    assert missing == [], (
+        "every job must declare timeout-minutes, so a hang is a red X and not a burnt runner "
+        "(docs/ci.md §4.3):\n  " + "\n  ".join(missing)
+    )
+
+
+def test_every_timeout_is_the_documented_number_and_a_sane_one() -> None:
+    """The value has to be an integer, inside the platform's own ceiling, and the one we chose."""
+    for path in WORKFLOWS:
+        expected = EXPECTED_TIMEOUTS.get(path.name)
+        assert expected is not None, (
+            f"{path.name} is new: add its per-job timeout-minutes to EXPECTED_TIMEOUTS "
+            "(and to the table in docs/ci.md §4.3)"
+        )
+        for job_id, job in _workflow(path)["jobs"].items():
+            value = job.get("timeout-minutes")
+            assert value is not None, (
+                f"{path.name} job {job_id!r} has no timeout-minutes - see "
+                ":func:`test_every_job_declares_a_timeout_minutes`"
+            )
+            assert isinstance(value, int) and not isinstance(value, bool), (
+                f"{path.name} job {job_id!r}: timeout-minutes must be a plain integer, got {value!r}"
+            )
+            assert 1 <= value <= MAX_TIMEOUT_MINUTES, (
+                f"{path.name} job {job_id!r}: timeout-minutes {value} is outside 1.."
+                f"{MAX_TIMEOUT_MINUTES}; GitHub caps a job at 360 min anyway"
+            )
+            assert job_id in expected, (
+                f"{path.name} job {job_id!r} is new: give it a timeout in the workflow, in "
+                "EXPECTED_TIMEOUTS here, and in docs/ci.md §4.3"
+            )
+            assert value == expected[job_id], (
+                f"{path.name} job {job_id!r}: timeout-minutes {value}, expected "
+                f"{expected[job_id]} - raise it here too if the job really got slower"
+            )
+
+
+def test_the_timeouts_and_pins_are_written_down() -> None:
+    """docs/ci.md must carry a row per job timeout and per action pin, SHA included.
+
+    A number that exists only in a YAML header comment is a number nobody finds, and a pin table
+    that has quietly fallen behind the workflows is worse than none.
+    """
+    doc = CI_DOC.read_text(encoding="utf-8")
+    lines = doc.splitlines()
+
+    for path in WORKFLOWS:
+        for job_id, job in _workflow(path)["jobs"].items():
+            value = str(job.get("timeout-minutes"))
+            rows = [ln for ln in lines if f"`{job_id}`" in ln and value in ln]
+            assert rows, f"docs/ci.md has no line naming job `{job_id}` and its timeout {value}"
+
+    for path in WORKFLOWS:
+        for _, action, ref, comment in _action_pins(path):
+            rows = [ln for ln in lines if action in ln and comment in ln]
+            assert rows, f"docs/ci.md does not list {action} {comment} in its pin table"
+            assert ref in doc, f"docs/ci.md does not record the SHA {action}@{ref}"
+
+
+# ---------------------------------------------------------------------------------------
 # the workflow: triggers, explicit actions, artifacts, and no logic
 # ---------------------------------------------------------------------------------------
 
@@ -542,14 +849,24 @@ def test_workflow_triggers_on_push_and_pull_request() -> None:
 
 
 def test_workflow_uses_explicit_pinned_actions_for_checkout_and_python() -> None:
+    """The toolchain comes from named actions, and each one is pinned by commit (see §4.2 rules).
+
+    What this half pins is *which action* installs the interpreter and the checkout - no ad-hoc
+    apt/deadsnakes - and that the ref is a commit, not a moving tag; the SHA format itself is
+    :func:`test_every_action_is_pinned_to_a_full_commit_sha`.
+    """
     for path in WORKFLOWS:
         uses = [
             str(step.get("uses", ""))
             for job in _workflow(path)["jobs"].values()
             for step in job.get("steps", [])
         ]
-        assert any(u.startswith("actions/checkout@v4") for u in uses), (path, uses)
-        assert any(u.startswith("actions/setup-python@v5") for u in uses), (path, uses)
+        assert any(u.startswith("actions/checkout@") for u in uses), (path, uses)
+        assert any(u.startswith("actions/setup-python@") for u in uses), (path, uses)
+        assert all("@" in u for u in uses if u), (path, uses)
+        assert all(FULL_SHA.match(ref) for _, _, ref, _ in _action_pins(path)), (
+            f"{path.name}: an action is pinned to something that is not a commit SHA"
+        )
     for path in WORKFLOWS:
         text = path.read_text(encoding="utf-8")
         for ad_hoc in ("apt-get", "add-apt-repository", "deadsnakes"):

@@ -7,6 +7,7 @@
 #   ensure_venv auto      # 1 = always `uv sync`, 0 = never, auto = only if .venv is missing
 #   resolve_tools         # sets PY, RUFF, MYPY
 #   python_pin            # prints the interpreter the repo pins (.python-version), "" if none
+#   uv_sync_retry uv sync --frozen   # the install, retried (see UV_SYNC_ATTEMPTS below)
 #
 # uv is the environment manager of record: the committed uv.lock is what CI installs, so a
 # green job and a clean local tree mean the same thing.  The pip fallback only exists for a
@@ -45,6 +46,91 @@ python_pin() {
   return 0
 }
 
+# How many times the install command is tried, and the base wait between tries (linear: delay,
+# 2xdelay, so 5 s then 10 s by default).  Both are knobs on purpose:
+#
+#   UV_SYNC_ATTEMPTS=1     make the install strict again - one try, fail immediately
+#   UV_SYNC_RETRY_DELAY=0  no waiting (what the retry test uses)
+#
+# The retry lives here rather than as a retry step in the YAML so that the local run, `act` and
+# the hosted runner all retry the same way, and so the workflow keeps its rule of containing no
+# logic (tests/test_ci_contract.py).  One dropped connection to an index during `uv sync` is a
+# flake, not a broken tree; without this it shows up as an unrelated red X and someone re-runs
+# the job.
+UV_SYNC_ATTEMPTS="${UV_SYNC_ATTEMPTS:-3}"
+UV_SYNC_RETRY_DELAY="${UV_SYNC_RETRY_DELAY:-5}"
+
+# Is this failure worth another attempt?  Yes by default - the point is the network/index flakes
+# that cannot be recognised from an exit code.  No for the two refusals this repo can name and
+# that no amount of retrying fixes: uv could not find the interpreter this repo pins (the
+# `UV_PYTHON_DOWNLOADS=never` rule above), and uv.lock does not match pyproject.toml (which
+# `scripts/ci/lock_check.sh` already gates).  Retrying those only delays the real message.
+uv_sync_is_flake() {
+  case "$1" in
+    *"No interpreter found"*) return 1 ;;
+    *"needs to be updated"*) return 1 ;;
+  esac
+  return 0
+}
+
+# Run one install command with UV_SYNC_ATTEMPTS attempts, printing which attempt is running.
+# The attempt line goes to stdout so a job log says, without guessing, that the second try is
+# what made the install green.
+#
+# The command's output is captured and re-printed rather than streamed through `tee`, for two
+# reasons: the verdict has to be readable to decide whether to retry, and it keeps this helper
+# free of any external binary - it is sourced by scripts that must also work on a PATH with
+# nothing on it (see the uv-less fallback below).
+uv_retry() {
+  if [[ $# -lt 1 ]]; then
+    echo "usage: uv_retry LABEL command [args...]" >&2
+    return 2
+  fi
+  local label="$1"
+  shift
+  local attempt=1 attempts="$UV_SYNC_ATTEMPTS" delay="$UV_SYNC_RETRY_DELAY" out rc wait
+  if [[ ! "$attempts" =~ ^[0-9]+$ ]] || ((attempts < 1)); then
+    echo "uv_retry: UV_SYNC_ATTEMPTS must be a positive integer (got '$attempts')" >&2
+    return 2
+  fi
+  if [[ ! "$delay" =~ ^[0-9]+$ ]]; then
+    echo "uv_retry: UV_SYNC_RETRY_DELAY must be a non-negative integer (got '$delay')" >&2
+    return 2
+  fi
+  while :; do
+    printf '%s: attempt %s of %s\n' "$label" "$attempt" "$attempts"
+    rc=0
+    out="$("$@" 2>&1)" || rc=$?
+    if [[ -n "$out" ]]; then
+      printf '%s\n' "$out"
+    fi
+    if ((rc == 0)); then
+      if ((attempt > 1)); then
+        printf '%s: OK on attempt %s of %s (the earlier attempts were flakes)\n' \
+          "$label" "$attempt" "$attempts"
+      fi
+      return 0
+    fi
+    if ! uv_sync_is_flake "$out"; then
+      printf '%s: failed, and this is not a retryable failure - giving up after attempt %s of %s\n' \
+        "$label" "$attempt" "$attempts" >&2
+      return "$rc"
+    fi
+    if ((attempt >= attempts)); then
+      printf '%s: still failing after %s attempt(s) - it is not a flake\n' \
+        "$label" "$attempts" >&2
+      return "$rc"
+    fi
+    wait=$((delay * attempt))
+    printf '%s: attempt %s of %s failed; retrying in %ss\n' \
+      "$label" "$attempt" "$attempts" "$wait" >&2
+    if ((wait > 0)); then
+      sleep "$wait"
+    fi
+    attempt=$((attempt + 1))
+  done
+}
+
 ensure_venv() {
   local mode="${1:-auto}"
   local need=0
@@ -74,9 +160,11 @@ ensure_venv() {
       label="whatever requires-python allows"
     fi
     echo "== uv sync --frozen (installs the project + dev tools from uv.lock, on ${label}) =="
-    if ! uv sync --frozen; then
-      # The usual reason on a fresh box: the pinned interpreter is not installed and a silent
-      # download is switched off above, so say which command fixes it.
+    # Retried, because an index that drops a connection is not a broken tree; see uv_retry above.
+    if ! uv_retry "uv sync --frozen" uv sync --frozen; then
+      # Either a real flake that did not fix itself, or the usual reason on a fresh box: the
+      # pinned interpreter is not installed and a silent download is switched off above.  Say
+      # which command fixes it.
       if [[ -n "$pin" ]]; then
         echo "uv sync failed.  The interpreter is pinned to $pin by .python-version and" >&2
         echo "UV_PYTHON_DOWNLOADS=${UV_PYTHON_DOWNLOADS}, so uv will not fetch it for you:" >&2
