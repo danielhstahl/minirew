@@ -353,6 +353,128 @@ def place_in_channels(
 
 
 # ---------------------------------------------------------------------------------
+# The timing chirp (ADR 0005 §2)
+# ---------------------------------------------------------------------------------
+
+#: The kinds of timing signal :class:`TimingChirp` can render.
+TIMING_KINDS = ("chirp", "click")
+
+#: Band of the timing chirp.  It is deliberately *not* the measurement band: the chirp's
+#: job is to say *when*, so it wants as much bandwidth as possible (the matched-filter
+#: main lobe is about ``1/bandwidth`` wide, so 400 Hz - 16 kHz is ~3 samples at 48 kHz),
+#: and it wants to be far above the band a subwoofer can reproduce, because a timing
+#: signal a sub cannot play is a timing signal that never arrives.
+DEFAULT_TIMING_BAND_HZ: tuple[float, float] = (400.0, 16_000.0)
+
+#: Chirp duration in ms.  Longer is louder without being sharper - the matched filter
+#: narrows with *bandwidth*, not duration - so this is a signal-to-noise knob.
+DEFAULT_TIMING_CHIRP_MS = 8.0
+
+#: Peak level, dBFS.  A timing signal must not be the thing that clips the capture, and it
+#: is detected by correlation rather than by level, so it can be quiet.
+DEFAULT_TIMING_LEVEL_DBFS = -24.0
+
+
+@dataclass(frozen=True)
+class TimingChirp:
+    """The short broadband burst that carries the timing, played out of the reference speaker.
+
+    ``chirp`` is the default and it is a *short log sweep*: one template, so
+    :func:`~minirew.impulse.matched_filter` detects it with no special handling, and its
+    matched filter is its own ambiguity function - a narrow main lobe with ringing that
+    falls off next to it rather than ghost peaks some milliseconds away.  (A Golay pair is
+    the other usual answer and was rejected: its sidelobe cancellation is exact only for
+    two separate transmissions; a single concatenated ``[A; B]`` transmission leaves
+    cross-correlation ghosts about 18 dB down, which is worse than what this gives.)
+
+    ``click`` is a one-cycle tone burst of the band centre - the minimal version, useful
+    when something in the path cannot settle from a click but can follow 8 ms of chirp.
+    """
+
+    kind: str = "chirp"
+    band_hz: tuple[float, float] = DEFAULT_TIMING_BAND_HZ
+    duration_ms: float = DEFAULT_TIMING_CHIRP_MS
+    level_dbfs: float = DEFAULT_TIMING_LEVEL_DBFS
+
+    def __post_init__(self) -> None:
+        if self.kind not in TIMING_KINDS:
+            raise ValueError(f"timing kind must be one of {TIMING_KINDS}, got {self.kind!r}")
+        band = tuple(float(value) for value in self.band_hz)
+        if len(band) != 2:
+            raise ValueError(f"band_hz must be a pair of Hz, got {self.band_hz}")
+        low, high = min(band), max(band)
+        # Order is not meaningful here (unlike a sweep, which can be a downsweep): a chirp
+        # is characterised by the band it covers, so a descending pair is normalised.
+        object.__setattr__(self, "band_hz", (low, high))
+        if low <= 0 or high <= low:
+            raise ValueError(f"timing band must span two distinct positive Hz, got {self.band_hz}")
+        if self.duration_ms <= 0:
+            raise ValueError("duration_ms must be > 0")
+        if self.level_dbfs > 0:
+            raise ValueError("level_dbfs must be <= 0 dBFS")
+
+    @classmethod
+    def from_mapping(cls, data: dict[str, Any]) -> TimingChirp:
+        """Build from a config mapping (``[timing] chirp = {...}``); unknown keys raise."""
+        allowed = set(cls.__dataclass_fields__)
+        unknown = set(data) - allowed
+        if unknown:
+            raise ValueError(f"unknown timing-chirp option(s): {sorted(unknown)}")
+        band = data.get("band_hz")
+        if band is not None:
+            data = {**data, "band_hz": (float(band[0]), float(band[1]))}
+        return cls(**data)
+
+    def render(self, samplerate: int) -> np.ndarray:
+        """The exact samples that are played; the same array is the matched-filter template."""
+        fs = int(samplerate)
+        if fs <= 0:
+            raise ValueError(f"samplerate must be positive, got {samplerate}")
+        low, high = self.band_hz
+        high = min(high, 0.49 * fs)
+        if self.kind == "click":
+            centre = math.sqrt(low * high)
+            cycles = max(1, round(centre * self.duration_ms / 1000.0))
+            return make_burst(centre, cycles, fs, level_dbfs=self.level_dbfs)
+        fade = min(2.0, max(0.2, self.duration_ms / 4.0))
+        spec = SweepSpec(
+            fstart=low,
+            fend=high,
+            duration_s=self.duration_ms / 1000.0,
+            level_dbfs=self.level_dbfs,
+            leading_silence_s=0.0,
+            trailing_silence_s=0.0,
+            fade_ms=fade,
+            oversample=2,
+            name="timing_chirp",
+        )
+        return make_log_sweep(spec, fs)
+
+    def lobe_ms(self, samplerate: int) -> float:
+        """Width of the matched-filter main lobe, ms - the chirp's intrinsic timing blur."""
+        fs = int(samplerate)
+        low, high = self.band_hz
+        bandwidth = max(min(high, 0.49 * fs) - low, 1.0)
+        return 1000.0 / bandwidth
+
+    def describe(self, samplerate: int) -> str:
+        samples = self.render(int(samplerate)).size
+        return (
+            f"{self.kind} {self.duration_ms:g} ms ({samples} samples)"
+            f" {self.band_hz[0]:g}-{self.band_hz[1]:g} Hz at {self.level_dbfs:g} dBFS,"
+            f" matched-filter lobe {self.lobe_ms(int(samplerate)):.3f} ms"
+        )
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "band_hz": [self.band_hz[0], self.band_hz[1]],
+            "duration_ms": self.duration_ms,
+            "level_dbfs": self.level_dbfs,
+        }
+
+
+# ---------------------------------------------------------------------------------
 # Level / headroom management
 # ---------------------------------------------------------------------------------
 
@@ -468,8 +590,13 @@ def _resample(x: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
 
 __all__ = [
     "DEFAULT_SWEEPS",
+    "DEFAULT_TIMING_BAND_HZ",
+    "DEFAULT_TIMING_CHIRP_MS",
+    "DEFAULT_TIMING_LEVEL_DBFS",
+    "TIMING_KINDS",
     "LevelReport",
     "SweepSpec",
+    "TimingChirp",
     "clamp_to_headroom",
     "describe_sweep",
     "fit_level",
