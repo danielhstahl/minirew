@@ -1,0 +1,18 @@
+{
+  "comment": "Planted fixture for tests/test_ci_contract.py: an advisory with no severity anywhere, which is the state a rating service fails into. It has to fail the run - 'nobody told us how bad it is' is not the same as 'not bad'.",
+  "dependencies": [
+    {
+      "name": "example-dsp",
+      "version": "1.0.0",
+      "vulns": [
+        {
+          "id": "GHSA-0000-0000-0009",
+          "aliases": ["CVE-2026-00009"],
+          "fix_versions": [],
+          "description": "planted advisory with no rating attached"
+        }
+      ]
+    }
+  ],
+  "fixes": []
+}

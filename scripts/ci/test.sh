@@ -9,6 +9,7 @@
 #   scripts/ci/test.sh --no-cov        pytest without coverage (no floor, no coverage.xml)
 #   scripts/ci/test.sh --install       force `uv sync` even with a healthy .venv
 #   COV_FAIL_UNDER=90 scripts/ci/test.sh    raise the floor for one run
+#   MINIREW_TEST_NETWORK=allow scripts/ci/test.sh   let one run reach the internet
 #
 # Any step that fails fails the script with a non-zero exit.  The last thing printed is
 # always exactly one machine-readable coverage line, e.g.
@@ -25,6 +26,42 @@ cd "$ROOT"
 
 # The coverage floor.  To lower it, add a `coverage-floor-justify: <reason>` comment here.
 COV_FAIL_UNDER="${COV_FAIL_UNDER:-85}"
+
+# ---------------------------------------------------------------------------------
+# Hermeticity (mini-hv3.6): the job is reproducible from the committed tree alone.
+#
+# MINIREW_TEST_NETWORK=deny is the default, and it is the default *here* so a CI job cannot
+# forget to set it: tests/conftest.py refuses every outbound connect out of the pytest
+# process - loopback stays open, because the serve + --remote smokes talk to a server the test
+# itself started on 127.0.0.1.  Loosen exactly one run with
+#
+#   MINIREW_TEST_NETWORK=allow scripts/ci/test.sh
+#
+# and nothing else: a value that is not exactly `allow` keeps the guard on, so a typo is never
+# a hole.  A test that needs the internet says so with the `allow_network` fixture.
+#
+# TZ and the locale are pinned next to it, because they change results quietly: run ids,
+# manifest stamps and the report goldens are formatted times, and a locale decides how a
+# decimal point prints.  conftest.py pins them again inside the process; exporting them here is
+# what makes the CLI subprocesses this script runs (smoke, doctor, optimize) agree with pytest.
+export MINIREW_TEST_NETWORK="${MINIREW_TEST_NETWORK:-deny}"
+export TZ=UTC
+
+# The first UTF-8 locale the box actually has - `C.UTF-8` on a runner, whatever a mac calls it
+# locally, `C` rather than a lie if there is none.  Pinned outright rather than defaulted: an
+# operator's shell is exactly the thing being pinned away from.
+pin_locale() {
+  local candidate
+  for candidate in C.UTF-8 C.utf8 en_US.UTF-8; do
+    if locale -a 2>/dev/null | grep -qxF "$candidate"; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  printf '%s' C
+}
+export LC_ALL="$(pin_locale)"
+export LANG="$LC_ALL"
 
 COV=1
 LINT=1
@@ -45,30 +82,30 @@ for arg in "$@"; do
   esac
 done
 
-# 1/5 --------------------------------------------------------------- install with uv
+# 1/6 --------------------------------------------------------------- install with uv
 # A fresh checkout (CI, act) has no .venv, so `uv sync --frozen` from the committed lock
 # file is the install.  A developer tree already has one, so there it is only a no-op.
 # shellcheck source=./uv_env.sh
 . "$ROOT/scripts/ci/uv_env.sh"
 
-echo "== 1/5 environment =="
+echo "== 1/6 environment =="
 ensure_venv "$INSTALL"
 resolve_tools
 
-# 2/5 ----------------------------------------------------------- the coverage floor
+# 2/6 ----------------------------------------------------------- the coverage floor
 # Cheap, so it runs before anything slow: a floor that slid down should fail immediately.
-echo "== 2/5 coverage floor guard (COV_FAIL_UNDER=${COV_FAIL_UNDER}) =="
+echo "== 2/6 coverage floor guard (COV_FAIL_UNDER=${COV_FAIL_UNDER}) =="
 "$PY" scripts/ci/check_coverage_floor.py
 
-# 3/5 ------------------------------------------------------------------ ruff + mypy
+# 3/6 ------------------------------------------------------------------ ruff + mypy
 if [[ "$LINT" == 1 ]]; then
-  echo "== 3/5 ruff + mypy =="
+  echo "== 3/6 ruff + mypy =="
   bash scripts/ci/lint.sh
 else
-  echo "== 3/5 lint skipped (--no-lint): scripts/ci/lint.sh runs the same checks =="
+  echo "== 3/6 lint skipped (--no-lint): scripts/ci/lint.sh runs the same checks =="
 fi
 
-# 4/5 ------------------------------------------------------ pytest + the coverage gate
+# 4/6 ------------------------------------------------------ pytest + the coverage gate
 PYTEST=("$PY" -m pytest -q)
 if [[ "$QUICK" == 1 ]]; then
   PYTEST+=(-m "not slow")
@@ -82,7 +119,7 @@ if [[ "$COV" == 1 ]]; then
   )
 fi
 
-echo "== 4/5 pytest (coverage floor ${COV_FAIL_UNDER}%) =="
+echo "== 4/6 pytest (coverage floor ${COV_FAIL_UNDER}%) =="
 status=0
 "${PYTEST[@]}" || status=$?
 
@@ -101,9 +138,9 @@ if [[ "$COV" == 1 ]]; then
   fi
 fi
 
-# 5/5 ------------------------------------------------ hardware smoke (simulated rig)
+# 5/6 ------------------------------------------------ hardware smoke (simulated rig)
 echo
-echo "== 5/5 hardware smoke test (simulated rig) =="
+echo "== 5/6 hardware smoke test (simulated rig) =="
 smoke=0
 "$PY" scripts/hw_smoke.py --self-test --json >smoke-report.json || smoke=1
 if [[ "$smoke" == 0 ]]; then
@@ -130,6 +167,40 @@ if [[ "$smoke" != 0 ]]; then
 fi
 
 CHECKS=$("$PY" -c "import json;print(len(json.load(open('smoke-report.json'))['checks']))" 2>/dev/null || echo 0)
+
+# 6/6 -------------------------------------------------------- doctor: ready to measure?
+# The readiness command, run on the runner itself. Nothing is attached here - no sound card,
+# no Flex HT - so every hardware-shaped check has to come back ok/skip and the command has to
+# exit 0. When this step goes red the check suite broke, not the rig: that is the point of
+# running a hardware audit in a job that has no hardware (mini-hv3.2).
+echo
+echo "== 6/6 doctor (no hardware attached: ok/skip only) =="
+doctor=0
+"$PY" -m minirew.cli doctor --json >doctor-report.json || doctor=1
+if ! "$PY" - <<'PY'
+import json
+
+report = json.loads(open("doctor-report.json").read())
+counts = report["counts"]
+print(
+    f"doctor ({report['backend']}): {counts['ok']} ok, {counts['warn']} warn,"
+    f" {counts['fail']} failed, {counts['skip']} skipped"
+)
+for check in report["checks"]:
+    if check["status"] != "ok":
+        print(f"  {check['status']:>4} {check['name']}: {check['detail']}")
+        if check.get("hint"):
+            print(f"        fix: {check['hint']}")
+if report["exit_code"] != 0:
+    raise SystemExit(report["exit_code"])
+PY
+then
+  doctor=1
+fi
+if [[ "$doctor" != 0 ]]; then
+  echo "test.sh: FAILED - doctor says this box is not ready to measure (see doctor-report.json)" >&2
+  status=1
+fi
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   smoke_ok=false

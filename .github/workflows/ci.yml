@@ -2,6 +2,14 @@ name: CI
 
 # Everything here runs against the fake backend, so no job needs audio hardware.
 #
+# Two hygiene rules apply to this file and are refused by tests/test_ci_contract.py:
+#
+#   * every action is pinned to a full commit SHA, with the human-readable version kept in a
+#     trailing comment (`uses: actions/checkout@<40 hex>  # v4.4.0`), so a retagged major
+#     cannot silently change what runs here; see docs/ci.md §4.2 for how to bump a pin;
+#   * every job declares `timeout-minutes`, sized a little above its observed wall clock, so a
+#     hung job fails loudly instead of burning a runner for six hours.
+#
 # The workflow holds no logic of its own: every step is one call into scripts/ci, so
 # `bash scripts/ci/test.sh` (or `make lint / test / cov / bench`) reproduces a CI job
 # exactly - locally and under act.  If a step looks like it needs an `if` or a loop, it
@@ -37,16 +45,26 @@ jobs:
   lint:
     name: Lint and types
     runs-on: ubuntu-latest
+    # Observed wall clock is ~1-2 min cold, ~1 min warm; 10 min is the loud-hang ceiling.
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
       # Explicit action for the package/venv manager: no ad-hoc pip/apt bootstrapping, and
       # uv.lock is the cache key.
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4
         with:
           enable-cache: true
+      # Lock drift, before anything installs from it (mini-hv3.1): uv.lock must match
+      # pyproject.toml. Every install in this repo is `uv sync --frozen`, which reads uv.lock and
+      # never pyproject.toml, so a bump that skipped `uv lock` would leave the test job green while
+      # it measured a different package set than the manifest declares. Cheap, so it goes first;
+      # the script prints "run uv lock, commit both files" and, on a box with no uv, what it
+      # skipped and why.
+      - name: Lock file is current
+        run: bash scripts/ci/lock_check.sh
       # ruff check + ruff format --check + mypy src.
       - name: ruff + mypy
         run: bash scripts/ci/lint.sh
@@ -70,6 +88,17 @@ jobs:
   test:
     name: Tests and coverage
     runs-on: ubuntu-latest
+    # Least privilege, per job (mini-hv3.9).  `contents: read` is the workflow default; this job
+    # additionally needs `pull-requests: write` for exactly one step - the coverage report, which
+    # posts its block as a pull-request comment.  No other job here gets it, and that one script
+    # degrades to the step summary alone when it has no token (a fork's token never does).
+    permissions:
+      contents: read
+      pull-requests: write
+    # Per matrix leg: pytest under coverage plus the smoke, doctor, optimiser, web, headless and
+    # quickstart replays. Observed ~10-14 min; 30 min leaves room for a slow runner without
+    # letting a hang run to the 6 h default.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -79,11 +108,16 @@ jobs:
       UV_PYTHON: ${{ matrix.python-version }}
       UV_PYTHON_DOWNLOADS: never
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # A full history, because the coverage block answers what this patch covers and has to diff
+      # against the pull request's base ref; a depth-1 clone cannot resolve it. Every other step
+      # in this job behaves the same either way.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4
         with:
           enable-cache: true
       # scripts/ci/test.sh installs with `uv sync --frozen`, guards the coverage floor,
@@ -93,6 +127,16 @@ jobs:
       # total under the floor; its last line is always `COVERAGE: <pct>%`.
       - name: Install, test and gate coverage
         run: bash scripts/ci/test.sh --no-lint
+      # The number a red X cannot tell you: the package total against the 85 % floor, the top
+      # uncovered files, and diff coverage for the source files this patch touches. It goes to the
+      # run summary, to the job log, and - on a pull request whose token may write one - to the PR
+      # as a comment that is updated in place rather than stacked. `if: always()` because the run
+      # the coverage floor turned red is exactly the run somebody needs the diff-coverage number
+      # on; the step installs nothing and needs only the standard library, so a broken .venv does
+      # not take it down with the step above. The floor stays enforced by test.sh - this reports.
+      - name: Coverage report (package floor, diff coverage)
+        if: always()
+        run: bash scripts/ci/coverage_report.sh
       # The optimiser's own end-to-end check, through the installed console script rather
       # than in-process: measure a synthetic room on the fake backend, write plan.json +
       # report.md + report.html + the Flex HT preset (+ the REW text and the plots), then
@@ -105,10 +149,24 @@ jobs:
       # renders the profile editor and paints the results. The jsdom install is best effort
       # (it always exits 0); the checks that use it are not.
       - name: Node toolchain for the console render check
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
           node-version: "20"
-      - name: Install jsdom (optional; the render check skips without it)
+      # The render check's one Node dependency is pinned (package.json + package-lock.json,
+      # mini-hv3.4), so the tree it installs is worth caching: the key is the lock file, so the
+      # tree changes exactly when the pinned jsdom does and never between two identical commits.
+      # A warm hit is also what makes `scripts/ci/jsdom_install.sh` a no-op instead of an install.
+      - name: Cache the jsdom tree (keyed on package-lock.json)
+        uses: actions/cache@5133f8478ae37519f216edff3829e4b9a478972f  # v4.4.3
+        with:
+          path: .ci/jsdom/node_modules
+          key: jsdom-${{ runner.os }}-node20-${{ hashFiles('package-lock.json') }}
+          restore-keys: jsdom-${{ runner.os }}-node20-
+      # `npm ci` against those two files, or - with no npm, no registry, or an already-installed
+      # tree at the locked version - nothing at all, said out loud either way. It always exits 0:
+      # a runner with no jsdom loses the render half of the console check and says so; it does
+      # not lose the coverage job.
+      - name: Install jsdom (pinned; the render check skips without it)
         run: bash scripts/ci/jsdom_install.sh
       - name: Web console check (render + SSE smoke)
         run: bash scripts/ci/web_check.sh
@@ -127,11 +185,12 @@ jobs:
         run: bash scripts/ci/quickstart_check.sh
       - name: Upload coverage report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: coverage-py${{ matrix.python-version }}
           path: |
             coverage.xml
+            coverage-report.json
             smoke-report.json
             headless-report.json
           if-no-files-found: warn
@@ -144,12 +203,14 @@ jobs:
   deploy:
     name: Deployment artifacts (systemd, udev, container)
     runs-on: ubuntu-latest
+    # Staged install plus a live server over HTTP; observed ~2 min, so 15 is generous.
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4
         with:
           enable-cache: true
       # Stages the whole install into a throwaway prefix, boots a real control API off the
@@ -161,3 +222,5 @@ jobs:
 
   # The benchmark job is a separate workflow: see .github/workflows/benchmark.yml.  It runs
   # on the same triggers, so "every commit" still means lint + tests + coverage + benchmarks.
+  # The dependency audit is a third: see .github/workflows/security.yml (plus a weekly
+  # schedule), alongside this job rather than replacing any part of it.

@@ -8,22 +8,44 @@
 .pi/*
 mact.log
 
-# test / CI artefacts
-.ci/
+# test / CI artefacts.  `.ci/*` rather than `.ci/` so that one committed file can live in the
+# directory: `.ci/audit-ignore.toml` is the audit's exception list and an exception list nobody
+# can review is not an exception list (mini-hv3.4).
+.ci/*
+!.ci/audit-ignore.toml
 .coverage
 coverage.xml
 coverage.cobertura.xml
+# ...except the one a guard test reads: the committed Cobertura fixture behind the coverage
+# report block (mini-hv3.9). A bare `coverage.xml` above matches it at any depth, so this is the
+# one line that makes the fixture a tracked file - the same un-ignore `.ci/audit-ignore.toml` needs.
+!tests/ci_fixtures/coverage/coverage.xml
 smoke-report.json
 headless-report.json
+doctor-report.json
 smoke.json
 runs/
 .venv/
 __pycache__/
 *.pyc
 
-# benchmark run artefacts: the baseline is committed, the last run is not
+# benchmark run artefacts: the baseline is committed, the last run is not.
+# benchmarks/history.json is the exception and is committed on purpose (mini-hv3.9): it is the
+# only thing that survives between runs, so it is what the trend column trends against - like
+# the baseline, `make bench` refreshes it and a human commits the diff.
 benchmarks/last.json
 benchmarks/last-partial.json
+benchmarks/report.json
+
+# the coverage block's machine-readable twin (scripts/ci/coverage_report.py), uploaded as an
+# artifact next to coverage.xml and never worth a diff
+coverage-report.json
+
+# The Node half of CI: package.json + package-lock.json are committed (they pin the jsdom the
+# render check runs against), the tree they install is not. scripts/ci/jsdom_install.sh puts it
+# under .ci/jsdom anyway, so this only catches an `npm install` run at the repo root.
+node_modules/
+npm-debug.log
 
 # release build output: `make release-build` / scripts/ci/release_build.sh regenerate both,
 # and the published artefacts live on the GitHub Release (and PyPI), never in the tree

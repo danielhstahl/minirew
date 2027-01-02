@@ -169,12 +169,17 @@ class TestTheDataDir:
         assert roots.dir_for("session").is_dir() and roots.dir_for("plan").is_dir()
         assert roots.dir_for("profile").is_dir()
 
-    def test_the_manifest_records_the_schema_and_the_author(self, roots: StoreRoots) -> None:
+    def test_the_manifest_records_the_schema_and_the_author(
+        self, roots: StoreRoots, frozen_clock
+    ) -> None:
         opened(roots)  # the manifest is written by the first thing that needs a schema
         manifest = roots.data.manifest()
         assert manifest["schema_version"] == SCHEMA_VERSION
         assert manifest["minirew"], "the manifest says who wrote the store"
         assert "created_at" in manifest and "updated_at" in manifest
+        # ...and both stamps come from the clock the test froze, not from the wall (mini-hv3.6).
+        assert manifest["created_at"] == frozen_clock.iso
+        assert manifest["updated_at"] == frozen_clock.iso
         assert "index" in manifest and "kinds" in manifest
         assert json.loads(roots.data.manifest_path.read_text())["schema_version"] == (
             SCHEMA_VERSION

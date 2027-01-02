@@ -8,21 +8,36 @@ The scaffold fixtures at the bottom (``FakeAudioBackend``, ``fake_audio_backend`
 ``loopback_backend``, ``reference_config``, ``temp_workspace``) are what later tickets
 should reach for: a deterministic synthetic loopback with an exactly-known round-trip
 delay, the default operator config, and a scratch directory.
+
+The hermeticity block below this one (``mini-hv3.6``) is not a fixture: it is the rule the
+file runs under - no outbound network, and a pinned clock, timezone and locale - so a green
+job means the same thing on every machine.  Read it before adding a test that talks to
+anything.
 """
 
 from __future__ import annotations
 
+import importlib
+import ipaddress
 import json
+import locale
 import math
+import os
+import socket
+import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+import types
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
+from minirew import util as _util
 from minirew.audio_io import FakeBackend
 from minirew.config import AppConfig
 from minirew.errors import SessionCancelled
@@ -30,6 +45,473 @@ from minirew.fake import fake_backend_for
 from minirew.rig import ChannelSpec, MicPosition, Rig, reference_positions, reference_rig
 from minirew.signals import SweepSpec, make_log_sweep, sweep_start_index
 from minirew.util import SOUND_SPEED_M_S, seconds_to_samples
+
+# =================================================================================
+# Hermeticity (ticket mini-hv3.6): no outbound network, and a pinned clock, locale and
+# timezone.
+#
+# A green test job that only passes on one machine is not a setup, so this module owns
+# three things every test inherits:
+#
+# **No egress.**  ``socket.socket.connect``/``connect_ex``, ``socket.create_connection`` and
+# ``socket.getaddrinfo`` are wrapped for the whole session, and a connect to anything that is
+# not loopback raises :class:`NetworkBlocked` *before* the kernel is asked.  Loopback stays
+# allowed on purpose: the ``minirew serve`` + ``minirew --remote`` smokes, the web checks and
+# the API tests all talk to a server this test just started on ``127.0.0.1``, and that traffic
+# is local.  A test that genuinely needs the internet asks for the ``allow_network`` fixture -
+# there are none today, and the point is that adding one is a decision with your name on it.
+#
+# **A pinned clock.**  ``TZ`` is ``UTC`` and ``frozen_clock`` freezes "now" for the run-id
+# and timestamp paths, so run ids, ``manifest.json`` stamps and the report goldens do not
+# depend on when CI ran.  The seam is :func:`minirew.util.utc_now`: every module that wants
+# "now" goes through it (``tests/test_determinism.py`` polices that), which is what lets one
+# fixture freeze the whole package.
+#
+# **A pinned locale.**  ``LC_ALL``/``LANG`` are a UTF-8 locale, chosen once from the ones
+# this machine actually has, so a decimal point, a thousand separator or an error string
+# cannot depend on the runner's shell.
+#
+# **A scrubbed step environment.**  ``$GITHUB_STEP_SUMMARY``/``$GITHUB_OUTPUT``/``$GITHUB_ENV``
+# are removed (see :func:`pin_environment`): half of these tests run ``scripts/ci/*.sh`` for
+# real, those scripts write to the step summary when they see it, and the suite is routinely
+# started from inside a CI job - by ``make ci``, or by the test job itself.
+#
+# ``scripts/ci/test.sh`` sets ``MINIREW_TEST_NETWORK=deny`` explicitly so the job is strict
+# by construction; ``MINIREW_TEST_NETWORK=allow scripts/ci/test.sh`` loosens exactly one
+# run.  The rule and the way out are written up in ``docs/ci.md`` §4.7.
+# =================================================================================
+
+#: The knob: ``deny`` (the default) or ``allow``.  Anything else is read as deny.
+NETWORK_ENV = "MINIREW_TEST_NETWORK"
+NETWORK_DENY = "deny"
+NETWORK_ALLOW = "allow"
+
+#: What the suite pins the process to, whatever the shell said.
+PINNED_TZ = "UTC"
+#: Tried in order; the first one this machine has is the one the run gets.
+LOCALE_CANDIDATES = ("C.UTF-8", "C.utf8", "en_US.UTF-8", "C")
+
+#: The frozen "now" a :func:`frozen_clock` test starts on.  A round UTC instant, and the
+#: same day the report goldens are stamped with (``REPORT_STAMP``).
+FROZEN_INSTANT = "2026-12-25T10:00:00+00:00"
+
+#: Modules that own a clock seam.  Imported before the seam is scanned, because a lazily
+#: imported one would otherwise keep its unfrozen ``iso_now``.
+_CLOCK_MODULES = (
+    "minirew.util",
+    "minirew.session",
+    "minirew.report",
+    "minirew.history",
+    "minirew.device_control",
+    "minirew.server.store",
+    "minirew.server.runner",
+    "minirew.server.plans",
+    "minirew.server.quality",
+    "minirew.server.progress",
+    "minirew.minidsp.config_io",
+)
+
+
+class NetworkBlocked(RuntimeError):
+    """An outbound connect was refused because the suite is hermetic.
+
+    Deliberately *not* an :class:`OSError`: code under test that wraps a connect in
+    ``except OSError`` - which is how a real refused route looks - must not be able to
+    swallow the fact that it was never allowed to leave the machine.
+    """
+
+
+#: Host names that mean "this machine" without being an IP literal.
+_LOCAL_NAMES = frozenset(
+    {
+        "",
+        "localhost",
+        "localhost.localdomain",
+        "localhost.",
+        "ip6-localhost",
+        "ip6-loopback",
+    }
+)
+
+
+def is_local_address(address: Any) -> bool:
+    """Whether a socket address stays on this machine (loopback, ``0.0.0.0``, or not IP at all).
+
+    A non-``(host, port)`` address - a ``AF_UNIX`` path, for instance - is local by
+    definition: nothing leaves the box, so the guard has no business refusing it.
+    """
+    host = address_host(address)
+    if host is None or "/" in str(host):  # a unix path, or anything that is not an internet address
+        return True
+    name = str(host).strip().lower().strip("[]")
+    if name in _LOCAL_NAMES:
+        return True
+    try:
+        address_value = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return address_value.is_loopback or address_value.is_unspecified
+
+
+def address_host(address: Any) -> str | None:
+    """The host part of a socket address, or ``None`` when the address is not an internet one."""
+    if isinstance(address, tuple) and address and isinstance(address[0], (str, bytes)):
+        host = address[0]
+        return host.decode() if isinstance(host, bytes) else host
+    return None
+
+
+def network_guard_installed() -> bool:
+    """Whether the outbound wrappers are in place (they are, from import onwards)."""
+    return bool(_state.installed)
+
+
+def address_label(address: Any) -> str:
+    """How an address reads in a refusal message (``93.184.216.34:443``, ``/tmp/x.sock``)."""
+    if isinstance(address, tuple):
+        return ":".join(str(part) for part in address[:2] if part not in (None, "", 0)) or str(
+            address
+        )
+    return str(address)
+
+
+# The guard's state lives in a module of its own, registered in ``sys.modules`` under a name
+# nothing can import a second way.  Why: ``tests/conftest.py`` can be loaded twice - once by
+# pytest as ``conftest``, once by a test as ``tests.conftest`` - and two copies of this file
+# would otherwise mean two guards, two counters and two ``NetworkBlocked`` classes, so the guard
+# a test asks about would not be the one that raised.  One shared state object makes the guard a
+# process-wide singleton however many times this module is imported.
+_STATE_NAME = "minirew_test_hermetic_state"
+if _STATE_NAME in sys.modules:  # pragma: no cover - the second import of this file
+    _state = sys.modules[_STATE_NAME]
+else:
+    _state = sys.modules[_STATE_NAME] = types.ModuleType(_STATE_NAME)
+    _state.lock = threading.Lock()
+    _state.depth = 0
+    _state.blocked: list[str] = []
+    _state.installed = False
+    _state.originals: dict[str, Any] = {}
+
+
+def network_policy() -> str:
+    """``deny`` or ``allow``, as the environment (and any open ``allow_network``) say.
+
+    Read at call time, not at import: that is what lets one test opt in without the others
+    losing the guard.
+    """
+    if _state.depth:
+        return NETWORK_ALLOW
+    raw = (os.environ.get(NETWORK_ENV) or "").strip().lower()
+    return NETWORK_ALLOW if raw == NETWORK_ALLOW else NETWORK_DENY
+
+
+def raw_network_policy() -> str:
+    """What ``MINIREW_TEST_NETWORK`` was actually set to (``""`` when unset)."""
+    return (os.environ.get(NETWORK_ENV) or "").strip()
+
+
+def blocked_attempts() -> tuple[str, ...]:
+    """Every address the guard refused so far this session (oldest first)."""
+    return tuple(_state.blocked)
+
+
+@contextmanager
+def network_allowed() -> Iterator[None]:
+    """Open the guard for the block, for code that really does need egress.
+
+    Process-wide while held (a helper thread sees it too), so keep the block small: the
+    ``allow_network`` fixture is the intended caller.
+    """
+    with _state.lock:
+        _state.depth += 1
+    try:
+        yield
+    finally:
+        with _state.lock:
+            _state.depth -= 1
+
+
+def check_connect(op: str, address: Any) -> None:
+    """The one decision point: raise :class:`NetworkBlocked` unless this connect may go out.
+
+    Every wrapper installed by :func:`install_network_guard` calls this, so the wrapper
+    itself is a two-liner and the policy lives in exactly one place - which is also the
+    function a test aims at when it wants to ask the guard a question without connecting.
+    """
+    label = address_label(address)
+    host = address_host(address)
+    if network_policy() == NETWORK_ALLOW or is_local_address(address):
+        return
+    _state.blocked.append(label)
+    raise NetworkBlocked(
+        f"the test suite is hermetic: {op} to {label} was refused before leaving the "
+        f"process.\n"
+        f"  policy:   {NETWORK_DENY} ({NETWORK_ENV}={raw_network_policy() or 'unset -> deny by default'})"
+        f"\n  allowed:  loopback only - 127.0.0.0/8 and ::1, so a server this test started "
+        f"still works"
+        f"\n  way out:  ask for the `allow_network` fixture in {__name__}, with one line "
+        f"saying why, or run the job with {NETWORK_ENV}={NETWORK_ALLOW}"
+        + (
+            ""
+            if host is None
+            else f"\n  note:     a name that does not resolve ({host}) is not hermetic; a "
+            f"fixture or a loopback server is"
+        )
+    )
+
+
+#: The clock seams as they were at import: the frozen clock replaces these bindings, so the
+#: scan for them has to compare against the originals and not against the current ones.
+_seam_utc_now = _util.utc_now
+_seam_iso_now = _util.iso_now
+
+
+def install_network_guard() -> None:
+    """Wrap the outbound entry points for the whole session (idempotent, and process-wide).
+
+    ``connect``, ``connect_ex``, ``create_connection`` and ``getaddrinfo`` are policed: the
+    first three are the connects, and ``getaddrinfo`` is the DNS query that usually comes
+    first, so refusing it keeps even a lookup off the wire.  The originals live in the shared
+    state, so a second import of this file cannot wrap a wrapper.
+    """
+    with _state.lock:
+        if _state.installed:
+            return
+        originals = _state.originals
+        originals.update(
+            connect=socket.socket.connect,
+            connect_ex=socket.socket.connect_ex,
+            create_connection=socket.create_connection,
+            getaddrinfo=socket.getaddrinfo,
+        )
+
+        def connect(self: socket.socket, address: Any, *_args: Any) -> Any:
+            check_connect("socket.socket.connect", address)
+            return originals["connect"](self, address, *_args)
+
+        def connect_ex(self: socket.socket, address: Any, *_args: Any) -> int:
+            check_connect("socket.socket.connect_ex", address)
+            return originals["connect_ex"](self, address, *_args)
+
+        def create_connection(address: Any, *args: Any, **kwargs: Any) -> Any:
+            check_connect("socket.create_connection", address)
+            return originals["create_connection"](address, *args, **kwargs)
+
+        def getaddrinfo(host: Any, port: Any = None, *args: Any, **kwargs: Any) -> Any:
+            target = (host, port)
+            check_connect(f"socket.getaddrinfo (DNS for {address_label(target)})", target)
+            return originals["getaddrinfo"](host, port, *args, **kwargs)
+
+        socket.socket.connect = connect
+        socket.socket.connect_ex = connect_ex
+        socket.create_connection = create_connection
+        socket.getaddrinfo = getaddrinfo
+        _state.installed = True
+
+
+def pin_environment(locales: Sequence[str] = LOCALE_CANDIDATES) -> str:
+    """Pin the timezone and the locale for the process and for every child of it.
+
+    Returns the locale that was actually installed (``setlocale`` is the proof; a name the
+    machine does not have is skipped rather than trusted).
+    """
+    os.environ["TZ"] = PINNED_TZ
+    # A pytest session is not a workflow step. Several of these tests run `scripts/ci/*.sh` for
+    # real, and the scripts write to `$GITHUB_STEP_SUMMARY` / `$GITHUB_OUTPUT` when they see it -
+    # so a suite started from inside a CI job (which is what `make ci` does locally, and what the
+    # test job does on a runner) would otherwise append fixture output to that job's own summary:
+    # the audit contract tests planted a **FAIL** advisory table, from a fixture, right above the
+    # coverage block. Tests that mean to exercise those variables set them themselves.
+    for name in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STATE"):
+        os.environ.pop(name, None)
+    chosen = os.environ.get("LC_ALL") or ""
+    for candidate in locales:
+        try:
+            locale.setlocale(locale.LC_ALL, candidate)
+        except locale.Error:
+            continue
+        chosen = candidate
+        break
+    if chosen:
+        os.environ["LC_ALL"] = chosen
+        os.environ["LANG"] = chosen
+    tzset = getattr(time, "tzset", None)
+    if tzset is not None:  # absent on Windows, and a no-op there
+        tzset()
+    return chosen
+
+
+#: The locale the run got, resolved at import so a test can assert on it.
+PINNED_LOCALE = pin_environment()
+install_network_guard()
+
+
+@contextmanager
+def freeze_clock(instant: str | datetime = FROZEN_INSTANT) -> Iterator[FrozenClock]:
+    """Freeze "now" for the block, across every ``minirew`` module that reads it.
+
+    The seam is :func:`minirew.util.utc_now` and its ``iso_now`` wrapper: every consumer
+    module holds one of those two names, so replacing the *binding in each module* - rather
+    than the function object - freezes the package without patching :class:`datetime`.
+    """
+    clock = FrozenClock()
+    clock.at(instant)
+    try:
+        yield clock
+    finally:
+        clock.restore()
+
+
+class FrozenClock:
+    """A frozen "now" you can move: see :func:`freeze_clock`."""
+
+    def __init__(self) -> None:
+        self.moment: datetime = _as_moment(FROZEN_INSTANT)
+        self._undo: list[Callable[[], None]] = []
+
+    @property
+    def iso(self) -> str:
+        """What ``minirew.util.iso_now()`` answers - the stamp every artefact carries."""
+        return self.moment.isoformat(timespec="seconds")
+
+    def at(self, instant: str | datetime) -> datetime:
+        """Move the frozen instant (a test that needs two different wall clocks)."""
+        self.restore()
+        self.moment = _as_moment(instant)
+        for module, name, kind in _clock_seam():
+            self._install(module, name, self.moment, kind)
+        return self.moment
+
+    def _install(self, module: Any, name: str, moment: datetime, kind: str) -> None:
+        """Replace one clock binding, remembering how to put it back."""
+        if kind == "utc":
+
+            def frozen(moment: datetime = moment) -> datetime:
+                return moment
+
+        else:
+
+            def frozen(moment: datetime = moment) -> str:  # type: ignore[misc]
+                return moment.isoformat(timespec="seconds")
+
+        previous = getattr(module, name)
+        frozen.minirew_clock_seam = kind  # type: ignore[attr-defined]
+        setattr(module, name, frozen)
+
+        def undo(module: Any = module, name: str = name, previous: Any = previous) -> None:
+            setattr(module, name, previous)
+
+        self._undo.append(undo)
+
+    def restore(self) -> None:
+        for undo in reversed(self._undo):
+            undo()
+        self._undo.clear()
+
+
+def _as_moment(instant: str | datetime) -> datetime:
+    if isinstance(instant, datetime):
+        return instant if instant.tzinfo else instant.replace(tzinfo=UTC)
+    return datetime.fromisoformat(instant.replace("Z", "+00:00"))
+
+
+def _clock_seam() -> list[tuple[Any, str, str]]:
+    """Every ``minirew`` module attribute that is one of the two clock seams.
+
+    Yielded as ``(module, attribute, kind)``, where ``kind`` is which seam it is - decided by
+    identity with :func:`minirew.util.utc_now` / :func:`minirew.util.iso_now`, so a module that
+    imported one under another name is still caught.
+    """
+    for name in _CLOCK_MODULES:
+        if name not in sys.modules:
+            try:
+                importlib.import_module(name)
+            except ImportError:  # pragma: no cover - a stripped install
+                continue
+    seam: list[tuple[Any, str, str]] = []
+    for name, module in sorted(sys.modules.items()):
+        if not (name == "minirew" or name.startswith("minirew.")):
+            continue
+        for attribute, value in list(vars(module).items()):
+            kind = getattr(value, "minirew_clock_seam", None)
+            if kind is None:
+                if value is _seam_utc_now:
+                    kind = "utc"
+                elif value is _seam_iso_now:
+                    kind = "iso"
+            if kind:
+                seam.append((module, attribute, kind))
+    return seam
+
+
+@pytest.fixture
+def frozen_clock() -> Iterator[FrozenClock]:
+    """Freeze "now" for one test: run ids, manifests and plan stamps all use it.
+
+    The run-store and report tests take this when they want a byte-comparable artefact; a
+    test that does not take it still runs at UTC, it just does not pretend the clock stood
+    still.
+    """
+    with freeze_clock() as clock:
+        yield clock
+
+
+@pytest.fixture
+def allow_network() -> Iterator[None]:
+    """The one sanctioned hole in the guard: this test really does need egress.
+
+    Say why, next to it. There are no users in the tree on purpose - a test that reaches the
+    internet is a test that goes red on a plane, and ``tests/test_hermetic.py`` fails the
+    build if a committed test file grows a public URL without one.
+    """
+    with network_allowed():
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def hermetic_session() -> Iterator[None]:
+    """Re-pin the environment at session start, so nothing imported earlier can drift."""
+    pin_environment()
+    yield
+
+
+def pytest_report_header(config: pytest.Config) -> str:
+    raw = raw_network_policy()
+    shown = raw if raw else f"unset, so {NETWORK_DENY}"
+    locale_note = PINNED_LOCALE or "unchanged (no UTF-8 locale here)"
+    return (
+        f"hermetic: network={network_policy()} ({NETWORK_ENV}={shown}), tz={PINNED_TZ}, "
+        f"locale={locale_note}"
+    )
+
+
+def pytest_terminal_summary(terminalreporter: Any, exitstatus: Any = 0) -> None:
+    refused = blocked_attempts()
+    if refused:
+        plural = "" if len(refused) == 1 else "s"
+        unique = ", ".join(sorted(dict.fromkeys(refused)))
+        terminalreporter.write_line(
+            f"hermetic: refused {len(refused)} outbound connect{plural}: {unique}"
+        )
+
+
+__all__: list[str] = [
+    "FROZEN_INSTANT",
+    "NETWORK_ENV",
+    "NetworkBlocked",
+    "address_host",
+    "allow_network",
+    "blocked_attempts",
+    "check_connect",
+    "freeze_clock",
+    "frozen_clock",
+    "install_network_guard",
+    "is_local_address",
+    "network_allowed",
+    "network_guard_installed",
+    "network_policy",
+    "pin_environment",
+]
 
 
 @pytest.fixture(scope="session")
@@ -188,7 +670,7 @@ def make_capture(
     return capture, sweep, lead
 
 
-__all__ = [
+__all__ += [
     "db_to_arr",
     "delay_samples_for",
     "make_capture",

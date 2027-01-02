@@ -65,6 +65,7 @@ Exit codes are the contract a shell loop branches on:
 | `smoke` | the hardware smoke test (UMIK + Flex HT) | no - it is the local hardware test |
 | `rig` | show the rig definition (`--rig FILE`), or write one (`--out PATH`; with no `--rig` that is the built-in 5.2 rig, which is how you start a rig file). Loading a file *is* the validation: a bad key or a bad coordinate is one line on stderr. | no |
 | `config` | the resolved configuration, TOML on stdout (`--format`, `--out` to write it) | no |
+| `doctor` | is this box ready to measure: one line per check - package, interpreter, config, rig, audio, devices, calibration, minidsp, udev, store, remote, hook - each with the command that fixes it (§ [`doctor`](#doctor-is-this-box-ready-to-measure)) | no - it audits the box it was typed on; `--remote URL` adds a row *about* that API |
 | `xml write/inspect/diff/validate` | the Flex HT preset codec (§ [docs/minidsp-xml.md](minidsp-xml.md)) | no - it is a file tool |
 | `device probe/push` | the box itself, through the minidsp-rs daemon: what is attached and what a plan would send (nothing is written; § [below](#talking-to-the-box)) | no - it talks to USB, not to the control API |
 | `optimize` | a session in, a plan out: `plan.json`, report, REW text, preset - or a folder of REW exports with `--from-rew DIR` (§ [importing a REW measurement](#importing-a-rew-measurement)). Its `--delay-reference`/`--delay-headroom-ms` are `delays`' `--reference`/`--headroom-ms`; both commands also read `[delays]` from the config, and the plan publishes which convention it used in its `timing` block | yes (`--remote-session ID`) |
@@ -80,6 +81,83 @@ to be near the sound card. Asking for one is a refusal that says what to do inst
 $ minirew --remote http://measurement-box:8033 --token "$TOKEN" delays --run-id run-20261225-175921-cab
 minirew: ConfigError: `minirew delays` has no --remote equivalent: same as trims: `minirew fetch --session ID` then `minirew delays --run-id ID`
 ```
+
+## `doctor`: is this box ready to measure {#doctor-is-this-box-ready-to-measure}
+
+Before `doctor` existed the answer was [docs/quickstart.md](quickstart.md) plus a failure:
+`sweep` dying on `PortAudio library not found`, a rig file naming a microphone that is not
+plugged in, a calibration path pointing at a file on another machine, a Flex HT the daemon
+cannot open because the udev rule never got installed. `doctor` is those failures turned into
+one command, one line each, each with the fix next to it:
+
+```console
+$ minirew doctor
+minirew 0.1.0 doctor - backend alsa, rig from the rig [audio]/[mic]/[layout] describe in /srv/minirew/minirew.toml
+
+status  check        detail                                                                                                     fix
+------  -----------  ---------------------------------------------------------------------------------------------------------  --------------------------------------------------------------------------------
+ok      package      minirew 0.1.0 (editable) from /srv/minirew/src/minirew; python 3.12.8 at /srv/minirew/.venv/bin/python
+ok      interpreter  python 3.12.8 at /srv/minirew/.venv/bin/python; .python-version pins 3.12
+ok      config       --config /srv/minirew/minirew.toml: backend=alsa, samplerate=48000, 7 enabled outputs, input='UMIK-2', output='Flex HT'
+ok      rig          the rig [audio]/[mic]/[layout] describe in /srv/minirew/minirew.toml: 7 enabled output(s) of 7, 3 position(s), mic_model=umik2
+ok      audio        sounddevice 0.5.6, PortAudio up (1 host API(s)), libportaudio.so.2, 4 device(s) enumerated
+fail    devices      input device 'UMIK-2' is not attached                                                                  [audio] input_device='UMIK-2' matches nothing; nearest here: 'UMIK-1 (hw:1,0)'
+fail    calibration  /data/cal/7103798.txt ([mic] calibration_path) does not exist                                          point [mic] calibration_path at the UMIK's calibration file and re-run
+fail    minidsp      a miniDSP is on the USB tree (2-1:2752:2bca) but the daemon at unix:/tmp/minidsp.sock says DeviceTransportError: cannot reach  start it, and install the rule: sudo install -m 0644 deploy/udev/99-minirew-minidsp.rules /etc/udev/rules.d/ && ...
+warn    udev         99-minirew-minidsp.rules not in /etc/udev/rules.d, though the hardware is attached                     sudo install -m 0644 deploy/udev/99-minirew-minidsp.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && ...
+ok      store        /srv/minirew/runs exists and is writable, 41.2 GiB free of 228.3 GiB
+skip    remote       no control API named (--remote unset, $MINIREW_REMOTE unset)                                            this box can host one: `minirew serve`
+ok      hook         install-hooks: installed and current (/srv/minirew/.git/hooks/post-commit)
+
+doctor (alsa): 7 ok, 1 warn, 3 failed, 1 skipped - NOT ready to measure - devices, calibration, minidsp
+```
+
+Four statuses, and the difference between the last two is the whole design:
+
+| status | meaning | exit |
+| --- | --- | --- |
+| `ok` | looked, and it is right | - |
+| `warn` | looked, and it is wrong in a way that still lets a measurement run (or only matters once the hardware is in front of it) | `0`, or `1` with `--strict` |
+| `fail` | this is why a sweep would fail or lie | `1` |
+| `skip` | nothing to check here - no config file, no calibration configured, no hardware attached, the fake backend | - |
+
+**`skip` is why this command is safe to put in front of anything.** A check that has no
+hardware to ask reports `skip` and says what would have made it run, and nothing else. So on
+the fake backend - a container, a laptop, the CI box - `minirew doctor` names all twelve
+checks, skips the ones that need a sound card or a Flex HT, and exits `0`. That is also what
+makes it the first thing to run in a job that has never seen this machine before; `make test`
+and the CI test job run it for exactly that reason.
+
+| flag | what it does |
+| --- | --- |
+| `--strict` | a warning exits `1` too - the spelling for "ready" as a gate, not as advice |
+| `--json` | the same rows as one document: `counts`, `checks[]` with `name`/`status`/`detail`/`hint`, `failed`, `skipped`, `exit_code` |
+| `--only NAME` | run one check (repeatable); an unknown name is a refusal listing the real ones |
+| `--list-checks` | the check names and what each one asks, without probing anything |
+| `--rig` / `--profile` / `--root` | check the rig and the store a real command would use, not the defaults |
+
+`--remote URL` does **not** turn this into a client of that server: "is this box ready" is a
+question about the box it was typed on. With `--remote` set (or `$MINIREW_REMOTE`) the
+`remote` row asks that API `GET /api/health` - up, version, and whether the token works -
+and everything else still describes the local machine. To audit the server, run `doctor`
+there.
+
+The checks, in the order they print (all twelve are named in `--list-checks`):
+
+| check | what it asks, and the fix it names |
+| --- | --- |
+| `package` | the version, whether this is an editable install or a wheel, and where it came from |
+| `interpreter` | whether this process is on the interpreter `.python-version` pins (`mini-hv3.1`): another one is a `warn` with the `uv python install` that fixes it, and a `skip` on the CI matrix legs, which name their own interpreter through `$UV_PYTHON` |
+| `config` | which file resolved (`-c`, then `$MINIREW_CONFIG`, then `./minirew.toml`/`.yaml`/`.json`), and whether it validates; nothing found is a `skip` with the `minirew config --out` to write one |
+| `rig` | the rig a run would use - `--profile`, `--rig`, the config's rig, or the built-in 5.2 - and which of those four it was |
+| `audio` | `sounddevice` imports and PortAudio initialises: the `pip install` that worked while the import fails, fixed by `sudo apt-get install -y libportaudio2 alsa-utils` |
+| `devices` | the configured input and output exist and open at the configured rate; a name that misses prints the nearest names this box actually has |
+| `calibration` | the configured UMIK calibration file exists and parses, and what band it covers; unconfigured is a `skip` that says levels are dBFS, not dB SPL |
+| `minidsp` | the minidsp-rs daemon answers and lists a Flex-HT-family box; a device on the USB bus the daemon cannot see is a `fail` with the udev command |
+| `udev` | `deploy/udev/*.rules` are in `/etc/udev/rules.d` and current; missing ones come with `sudo install … && sudo udevadm control --reload-rules` |
+| `store` | the run store exists, takes a write, and has room in it (`minirew history prune` when it is getting tight) |
+| `remote` | the named control API answers and the token works (`MINIREW_API_TOKEN` when it does not) |
+| `hook` | the after-commit act-mcp CI check: hook installed and current, the runner `run_all.sh` resolves to, and whether HEAD has a run recorded in `.ci/last-run.json` - delegated to `scripts/ci/hook_status.sh --json` (`make hooks`, `make ci-status`) |
 
 ## Pointing the CLI at a server
 

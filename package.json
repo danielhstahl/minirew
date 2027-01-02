@@ -1,0 +1,16 @@
+{
+  "name": "minirew-ci-render",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Node half of CI: jsdom, which is all scripts/ci/web_render_check.js needs to execute the served console against a DOM. Never published, never imported by the package - the manifest exists so `npm ci` installs exactly this version on every runner (scripts/ci/jsdom_install.sh).",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "render-check": "node scripts/ci/web_render_check.js"
+  },
+  "dependencies": {
+    "jsdom": "29.1.1"
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "cases": {
+    "fixture_align": {
+      "bytes_per_op": 262144,
+      "detail": "fixture workload",
+      "id": "fixture_align",
+      "label": "time alignment (fixture)",
+      "mb_per_s": 120.0,
+      "ns_max": 1092000,
+      "ns_min": 1018500,
+      "ns_per_op": 1050000,
+      "ns_stdev": 21000,
+      "op": "one fixture operation",
+      "reps": 5,
+      "status": "ok"
+    },
+    "fixture_deconvolve": {
+      "bytes_per_op": 262144,
+      "detail": "fixture workload",
+      "id": "fixture_deconvolve",
+      "label": "FFT deconvolution (fixture)",
+      "mb_per_s": 120.0,
+      "ns_max": 13104000,
+      "ns_min": 12222000,
+      "ns_per_op": 12600000,
+      "ns_stdev": 252000,
+      "op": "one fixture operation",
+      "reps": 5,
+      "status": "ok"
+    },
+    "fixture_reserved": {
+      "id": "fixture_reserved",
+      "label": "reserved case (fixture)",
+      "reason": "not implemented in the fixture",
+      "status": "skipped"
+    },
+    "fixture_smooth": {
+      "bytes_per_op": 262144,
+      "detail": "fixture workload",
+      "id": "fixture_smooth",
+      "label": "1/6-octave smoothing (fixture)",
+      "mb_per_s": 120.0,
+      "ns_max": 2100800,
+      "ns_min": 1959400,
+      "ns_per_op": 2020000,
+      "ns_stdev": 40400,
+      "op": "one fixture operation",
+      "reps": 5,
+      "status": "ok"
+    },
+    "fixture_write": {
+      "bytes_per_op": 262144,
+      "detail": "fixture workload",
+      "id": "fixture_write",
+      "label": "preset write (fixture)",
+      "mb_per_s": 120.0,
+      "ns_max": 5096000,
+      "ns_min": 4753000,
+      "ns_per_op": 4900000,
+      "ns_stdev": 98000,
+      "op": "one fixture operation",
+      "reps": 5,
+      "status": "ok"
+    }
+  },
+  "meta": {
+    "machine": "fixture",
+    "n_samples": 262144,
+    "reps": 5,
+    "samplerate": 48000,
+    "seed": 12345
+  },
+  "schema": "minirew-bench/1"
+}

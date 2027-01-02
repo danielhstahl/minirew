@@ -27,8 +27,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.conftest import api_rig_document
 
+# The conftest pytest loaded, not a second copy of it under `tests.conftest`: two module
+# objects would mean two copies of the hermeticity guard (mini-hv3.6).
+from conftest import api_rig_document
 from minirew.cli import RESULT_FAILED_EXIT, main
 from minirew.errors import ConfigError
 from minirew.kinds import MEASUREMENT_KINDS, cli_kinds, rig_for_kinds

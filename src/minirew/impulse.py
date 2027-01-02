@@ -689,6 +689,7 @@ def measure_impulse_response(
     reference: np.ndarray | None = None,
     options: ImpulseOptions | None = None,
     sweep_start: int = 0,
+    anchored_start: float | None = None,
     noise_floor_samples: int = 0,
     meta: dict[str, Any] | None = None,
 ) -> ImpulseResponse:
@@ -704,6 +705,13 @@ def measure_impulse_response(
     reference:
         Optional loopback capture of the same sweep; required for
         ``alignment='reference'``.
+    anchored_start:
+        Where the sweep body actually starts *in the capture*, when something measured it:
+        the chirp anchor of :func:`minirew.timing.detect_anchor`.  ``sweep_start`` alone
+        assumes the capture began where the playback did, which is the assumption the chirp
+        exists to replace; with an anchor the two are separated - ``sweep_start`` still
+        says which part of the template is the body, ``anchored_start`` says where it
+        landed.
     noise_floor_samples:
         Number of leading capture samples that contain only room/device noise.
     """
@@ -732,15 +740,17 @@ def measure_impulse_response(
         )
         anchor = delay.lag_samples
     else:
-        # 'self' anchors on the nominal sweep onset; the deconvolution below then finds
-        # where the arrival actually is, which is the honest time of flight.
+        # 'self' anchors on the nominal sweep onset - or on a measured one when a caller
+        # has one - and the deconvolution below then finds where the arrival actually is,
+        # which is the honest time of flight.
+        onset = float(lead) if anchored_start is None else float(anchored_start)
         delay = DelayEstimate(
-            lag_samples=float(lead),
+            lag_samples=onset,
             peak_correlation=0.0,
             noise_correlation=0.0,
             mode=opts.alignment,
         )
-        anchor = float(lead)
+        anchor = onset
 
     noise_samples = int(noise_floor_samples)
     noise_floor_dbfs = None

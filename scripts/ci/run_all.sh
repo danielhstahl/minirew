@@ -12,9 +12,14 @@
 #   scripts/ci/run_all.sh --job test         only jobs whose id/name matches (repeatable)
 #   scripts/ci/run_all.sh --runner local     force a runner: act-mcp | act | local
 #   scripts/ci/run_all.sh --require-mcp      no fallback: fail (3) unless act-mcp answered
+#   scripts/ci/run_all.sh --no-record        do not leave a .ci/last-run.json heartbeat
+#
+# MINIREW_RUNNER=local is --runner in environment form (the post-commit hook passes it on);
+# MINIREW_HEARTBEAT=0 is --no-record the same way, and MINIREW_RUN_BY names who recorded it.
 #
 # Per-job pass/fail goes to stdout as a table and to .ci/summary.json; one log per job goes
-# to .ci/logs/.  Exit code: 0 everything passed, 1 something failed, 2 this workspace has no
+# to .ci/logs/; and .ci/last-run.json records the run itself (commit, runner, verdicts,
+# timestamps) for scripts/ci/hook_status.sh - see docs/ci.md 2.1.  Exit code: 0 everything passed, 1 something failed, 2 this workspace has no
 # workflows to run (the mact.log "no .github directory" case), 3 the required act-mcp runner
 # was not usable.
 #

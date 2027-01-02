@@ -28,6 +28,168 @@ tag.
 ## [Unreleased]
 
 ### Added
+* **Doctor checks the pin, and the epic is proved in one place (`mini-hv3`, the epic close).**
+  Nine children delivered the pieces of a robust setup - the pins, `minirew doctor`,
+  `make bootstrap`, the workflow hygiene, the audit, the self-installing after-commit run, the
+  dev container - and the seams between them were still open. The one that mattered:
+  `mini-hv3.1` pinned `.python-version` and `scripts/setup/bootstrap.sh` warns when `.venv` is
+  built on something else, but `minirew doctor` - the command every runbook points at for "is
+  this box ready" - printed the running interpreter as a detail and called the row `ok` either
+  way, so a box on 3.14, which no CI job has ever run, said *ready to measure*. Doctor now has a
+  twelfth check, **`interpreter`**, that compares the running interpreter with `.python-version`
+  and `warn`s with the `uv python install` that fixes it; it is `skip` on the CI matrix legs,
+  which name their own interpreter through `$UV_PYTHON` on purpose, and it never fails a run,
+  because an off-pin interpreter is a box to fix today, not a sweep that will lie. The second
+  half is [`tests/test_setup_epic_acceptance.py`](../tests/test_setup_epic_acceptance.py), which
+  walks the epic's five numbered problems and its four constraints in one place - the pin read
+  by doctor as well as by CI, bootstrap delegating to the doctor and the hook installer and never
+  running `sudo`, the heartbeat naming HEAD, both measurement workflows triggering on every
+  commit and pull request and staying reproducible through `make ci`/`cov`/`bench`, and every
+  gate of the epic having both a test and a line in [docs/ci.md](ci.md). Counted prose about
+  doctor's checks is now checked too (`docs/cli.md`, `README.md`), so the list cannot drift from
+  the registry.
+* **Diff coverage and benchmark deltas, on the pull request (`mini-hv3.9`).** Both measurement
+  jobs gated and said nothing: the coverage job failed the package below 85 % and the benchmark
+  job failed a case more than 20 % slower, and every number a reviewer would have wanted - does
+  this patch test its own code, which case got slower, has it been getting slower - was in an
+  artifact or in a log nobody reopens. `scripts/ci/coverage_report.py` (== the step
+  `scripts/ci/coverage_report.sh`, and `make cov`) reads `coverage.xml` plus the diff against
+  the base ref and prints one block: the package total against the floor, the files with the
+  most uncovered lines, and **diff coverage** - of the lines this patch adds that coverage could
+  measure, how many ran, naming the ones that never did. The floor is *reported* there, not
+  re-gated (test.sh still owns it), and `--fail-under-diff <pct>` is the one thing it can fail
+  on - an opt-in patch gate a branch can adopt without touching the 85 % package floor.
+  `scripts/ci/bench_report.py` adds the two things a pass/fail gate cannot say: the cases between
+  10 % and the 20 % gate, printed as a WARNING on a green job, and a trend, from each run's
+  per-case medians appended to the committed `benchmarks/history.json` (last 30 runs, refreshed
+  by `make bench`, uploaded by the job). It never fails a job - `compare.py` remains the only
+  gate, and its 20 % is unchanged. Both blocks go to stdout, are *appended* to
+  `$GITHUB_STEP_SUMMARY` (one file, every step), and are posted as one PR comment each - found by
+  marker and edited in place, so forty pushes make one comment. Least privilege:
+  `pull-requests: write` is set on exactly those two jobs and nowhere else, and with no token
+  (which is what a fork gets) `scripts/ci/pr_comment.py` prints which condition was missing and
+  leaves the block in the summary; both steps run `if: always()`, so the red run - the one
+  somebody needs the number on - still carries the block. The `local` runner in
+  `scripts/ci/run_all.sh` now follows that rule too (it used to stop at the first failing step),
+  and starts each job's `.ci/logs/<job>.summary` empty so a rerun prints this run, so `make ci`
+  shows locally what the job would have published. `tests/test_ci_reports.py` renders both from
+  committed fixtures and a throwaway git repo, no network and no GitHub. And `tests/conftest.py`
+  now scrubs `$GITHUB_STEP_SUMMARY` for the whole suite: half of `test_ci_contract.py` runs
+  `scripts/ci/*.sh` for real, and a suite started from inside a job was appending its planted
+  audit fixtures - including a `**FAIL**` advisory table - to that job's own run summary.
+  **[docs/ci.md §4.8](../docs/ci.md#48-what-the-jobs-tell-you-on-the-pull-request-diff-coverage-and-the-benchmark-trend)**.
+
+* **A dev container that matches CI (`mini-hv3.8`).** A laptop, the measurement box and a
+  GitHub runner differed in exactly the ways that make a failure hard to reproduce - the
+  PortAudio/ALSA libraries, node + jsdom for the console render check, uv itself, and whether an
+  act/act-mcp runner can reach docker or `/dev/snd` at all - and `deploy/container/Containerfile`
+  built the runtime image and nothing else. `deploy/container/Containerfile.dev` is the
+  development half: the `.python-version` interpreter, uv at bootstrap's pin (same installer
+  sha256), node 20, `act` + the `docker` client, git/curl/make, `libportaudio2` and the ALSA
+  utils, with the CI `env:` block baked in and both lock files warmed at build time; no sudo and
+  no `.venv`, so nothing can be installed into the box that CI would not have. `.devcontainer/devcontainer.json`
+  builds it, opens the checkout as `dev` (in `audio` and `docker`) and runs `make bootstrap` on
+  create, with the `/dev/snd` and docker-socket mounts kept opt-in and their act caveats written
+  next to them. The versions are cross-checked, not duplicated:
+  `tests/test_dev_container.py` reads `.python-version`, the `ci.yml` matrix and `setup-node`
+  version, `[tool.uv] required-version`, bootstrap's uv pin and `package.json`'s `engines` floor
+  and refuses a container that pins anything else - or whose two copies of a version disagree.
+  `make devcontainer-check` (`scripts/ci/dev_container_check.sh`) builds the image and proves
+  `make bootstrap`, `make lint` and `make quick` pass inside it against a copy of the checkout
+  (your host `.venv` cannot be what passed, thanks to the new `.dockerignore`), and skips out loud
+  where there is no container engine. And `scripts/ci/run_all.sh --list` now says so when an
+  `act` runner has no engine to run jobs on, instead of letting act discover it later.
+  **[docs/ci.md §3.1](../docs/ci.md#31-the-dev-container-a-box-that-already-has-what-the-jobs-need)**,
+  [docs/deployment.md §7.1](deployment.md).
+
+* **The dependency audit, and a pinned jsdom for the render check (`mini-hv3.4`).** Nothing in
+  this repository looked at the dependency tree for known vulnerabilities, and the one
+  network-dependent step of the test job installed an unpinned `jsdom` - so the check that proves
+  the console still paints could change behaviour between two identical commits.
+  `scripts/ci/audit.sh` (== `make audit`) exports the locked set with
+  `uv export --frozen`, runs it through pip-audit, looks each advisory up at osv.dev for the
+  severity pip-audit does not report, prints a per-advisory table to the log and
+  `$GITHUB_STEP_SUMMARY`, uploads the raw report and the verdict as artifacts, and exits non-zero
+  on an unexpired high or critical advisory - an advisory whose rating could not be read fails
+  too, because "the service was busy" is not a clean bill of health. Exceptions live in the
+  committed `.ci/audit-ignore.toml`, each carrying an id, a reason and an expiry date; an expired
+  exception, a stub reason, or an exception that matches nothing fails the run with its reason
+  printed, so the ignore file cannot quietly become a mute button. The verdict itself is
+  `scripts/ci/audit_report.py` and a saved report replays offline with `--report`. It runs from a
+  new `.github/workflows/security.yml` - one thin Audit job, same pinned actions, one
+  `bash scripts/ci/audit.sh` step - on every commit *and* weekly, because an advisory is normally
+  published after the commit that pinned the version; the coverage job and the benchmark job are
+  untouched and pinned step-for-step so an audit job cannot quietly stand in for either. And the
+  render check now installs from committed `package.json` + `package-lock.json` with `npm ci`
+  (jsdom 29.1.1, `lockfileVersion` 3), the installed tree cached in `ci.yml` keyed on
+  `hashFiles('package-lock.json')`, second run a no-op, still exit 0 with npm or the registry
+  missing - it just says out loud which half it skipped. Guard tests run the script for real: a
+  planted high advisory, an expired exception, an unused one and a stub reason all refuse to go
+  green. Documented in [`docs/ci.md` §4.5-§4.6](ci.md#45-the-dependency-audit-a-pin-is-only-as-safe-as-the-advisory-against-it).
+
+* **Hardened workflow files: per-job timeouts, SHA-pinned actions, a retrying install
+  (`mini-hv3.3`).** Three ways a green tree could still waste a runner or lie about what ran, all
+  closed at once. Every job in `.github/workflows/ci.yml`, `benchmark.yml` and `release.yml` now
+  declares `timeout-minutes` (lint 10, test 30 per matrix leg, deploy 15, benchmark 30, release
+  and PyPI 20 - a little above the observed wall clock) instead of inheriting GitHub's 360-minute
+  default, so a hang is a red X that names its last step rather than six hours of silence. Every
+  `uses:` is now a full commit SHA with its release in a trailing comment
+  (`uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0`), because a
+  floating `@v4` is a pointer upstream can move and the version that runs would change with no
+  diff here. And `uv sync --frozen` is retried - three attempts, linear backoff, each attempt
+  printed - inside `scripts/ci/uv_env.sh` rather than as a YAML step, so local, `act` and the
+  hosted runner all retry identically and the workflow keeps its no-logic rule; the two refusals
+  no retry can fix (a missing pinned interpreter, a stale `uv.lock`) are named and not retried.
+  The knobs are `UV_SYNC_ATTEMPTS` and `UV_SYNC_RETRY_DELAY`. The whole set is refused by new
+  guard tests in [`tests/test_ci_contract.py`](../tests/test_ci_contract.py) - a job without a
+  timeout, a `uses:` at a mutable ref, a pin without its version comment, a table row in
+  [`docs/ci.md`](ci.md) that disagrees with the YAML - plus retry tests that run it against a
+  fake `uv` that fails its first call. Documented in
+  [`docs/ci.md` §4.2-§4.4](ci.md#42-the-action-pins-a-job-runs-a-commit-not-a-moving-tag).
+
+* **`make bootstrap`: one command from a bare clone to a green test run (`mini-hv3.5`).** Setting
+  this box up was four manual steps across two documents - `apt install libportaudio2`, `uv sync`,
+  `make hooks`, then discovering the rest by failure - and each one was a different person's first
+  afternoon. `scripts/setup/bootstrap.sh` is those steps in the order that works: it reports the
+  platform and the plan before doing anything, checks the prerequisites and prints the exact
+  `apt`/`dnf` line for what only you can install (it has no `sudo` and wants none, and a missing
+  `libportaudio2` is a warning because the fake backend needs no sound card), installs uv at a
+  pinned version but only after the installer's sha256 matches the pin in the script, builds
+  `.venv` through `scripts/ci/uv_env.sh` - so `uv sync --frozen`, or the pip fallback on stderr
+  when uv cannot be had - installs the act-mcp hook through `install-hooks.sh --status`, runs
+  `minirew doctor` (skipped by name when the tree predates it), and ends with `make quick` plus one
+  verdict line saying what is ready, what needs a password or hardware, and what to run next.
+  `--dry-run` prints the plan and the read-only checks and writes nothing; `--offline` refuses every
+  step that needs the network; `--yes` is the unattended form; a second run changes nothing on
+  disk. [`tests/test_bootstrap.py`](../tests/test_bootstrap.py) drives all of it against a throwaway
+  clone in a temp HOME with a stub `curl` as a network tripwire - no root, no network, no sound
+  card - and [`docs/ci.md` §4.1](ci.md) says which parts of CI the command covers and which stay
+  with `make ci`.
+
+* **`minirew doctor`: one command that says whether this box is ready to measure (`mini-hv3.2`).**
+  Until now the answer was [docs/quickstart.md](quickstart.md) plus a failure - the sweep that
+  died on `PortAudio library not found`, the rig file naming a microphone that was never
+  plugged in, the calibration path pointing at a file on another machine, the Flex HT the
+  daemon could not open because `99-minirew-minidsp.rules` never made it into
+  `/etc/udev/rules.d`. Eleven checks now ask those questions up front - package (version,
+  editable or wheel), config (which file won the `-c` / `$MINIREW_CONFIG` / `minirew.toml`
+  race, and does it validate), rig (which of the four sources a run would use), audio stack,
+  devices (does each configured name exist at the configured rate, and what were the nearest
+  names that do), calibration file (exists and parses, or what it covers), the minidsp-rs
+  daemon, the udev rules (installed, and current), the run store (writable, and how much room
+  is left in it), a named control API (up, and does the token work), and the act-mcp
+  post-commit hook. Each row is `ok`/`warn`/`fail`/`skip` with the reason and the command that
+  fixes it; exit is `1` on any `fail` so a shell loop can gate on it, and `--strict` makes the
+  warnings gate too. The clause that makes it usable everywhere is that a check with no
+  hardware to ask reports `skip` and says what would have made it run - so on the fake
+  backend, in a container, on a laptop, `minirew doctor` and `minirew --json doctor` name all
+  eleven rows and exit `0`, and `scripts/ci/test.sh` now runs it as its last step for exactly
+  that reason. New module [`src/minirew/setup_checks.py`](../src/minirew/setup_checks.py)
+  (one small function per check, each taking the `DoctorContext` that carries its own `/sys`,
+  `/dev`, `/etc/udev/rules.d` and environ - which is how the failure states are testable at
+  all), `cmd_doctor` in the CLI, the checks in
+  [docs/cli.md § doctor](cli.md#doctor-is-this-box-ready-to-measure), and
+  `tests/test_setup_checks.py`.
 
 * **§5.1 of the quickstart: gain staging, the one setup step with no button.** The page already
   promised "set the amp gains so the mic sees about 75 dB" and then never said which knob that was or
@@ -135,6 +297,30 @@ tag.
   [docs/optimizer.md § signal-path head-room](optimizer.md#headroom). Five new settings in one new
   `[headroom]` section, with ADR 0003 Decision 3 amended; ADR 0002 carries the refusal-policy
   amendment next to its head-room decision.
+
+* **The interpreter, uv and the lock are pinned (`mini-hv3.1`).** A fresh clone and a CI job
+  are meant to be the same machine, and three things had been free to disagree: `uv sync` took
+  whatever `python3` was on PATH (`requires-python` is a floor, so a box on 3.14 got a 3.14
+  environment and a 3.11 job did not), nothing checked that `uv.lock` still matched
+  `pyproject.toml`, and a uv old enough to read the lock a different way was welcome to try.
+  So `.python-version` at the repo root names **3.12** - one of the three rows of the test
+  matrix, and what every non-matrix job installs - and `scripts/ci/uv_env.sh` now exports
+  `UV_PYTHON_DOWNLOADS=never`, the rule the matrix has always set per job, so an interpreter is
+  installed deliberately (`uv python install 3.12`) rather than downloaded behind the tests' back,
+  and a `uv sync` that fails because of it says which command fixes it.
+  `[tool.uv] required-version = ">=0.5"` is the same refusal aimed at uv itself. And
+  **`scripts/ci/lock_check.sh`** (`make lock-check`, the `Lock file is current` step at the
+  front of the lint job) runs `uv lock --check`, because every install here is
+  `uv sync --frozen`, which reads the lock and never the manifest: a bump that skipped
+  `uv lock` was a green job measuring a package set nobody declared. Red prints the fix (`uv
+  lock`, then commit **both** files), a machine with no uv gets the skip and the reason, and a
+  box without the pinned interpreter still gets a real verdict, because drift depends on
+  `requires-python` - which `uv.lock` records - and not on which patch release did the
+  resolving. `tests/test_ci_contract.py` pins the lot: the pin exists, is a matrix row, is what
+  every literal `setup-python` installs, the step is in the lint job, and the gate is green on
+  a matching tree and red on a stale one (stubbed uv for the states a real one is not allowed to
+  be in). One consequence for releases: `uv lock` is no longer an optional extra step, since the
+  version is recorded in the lock too - [docs/ci.md §5](ci.md#5-releases-versioning-the-changelog-and-the-tag).
 
 ### Fixed
 

@@ -18,13 +18,16 @@ a silent no-op.  It is a fallback, not a replacement: no isolation, no other Pyt
 and ``uses:`` steps it cannot emulate are reported as ``skipped`` with a reason.
 
 Everything writes to ``.ci/`` (gitignored): one log per job, ``.ci/summary.json`` with the
-per-job verdicts, and ``.ci/artifacts/`` for what an ``upload-artifact`` step would have
+per-job verdicts, ``.ci/last-run.json`` as the heartbeat (which commit this run checked, on
+which runner, with what result and how long it took - ``scripts/ci/hook_status.sh`` reads
+it), and ``.ci/artifacts/`` for what an ``upload-artifact`` step would have
 uploaded.  The exit code is the point: **0** everything passed, **1** something failed,
 **2** the workspace is not runnable (the ``mact.log`` "no ``.github`` directory" case),
 **3** the required act-mcp runner is not reachable (``--require-mcp``).
 
 Useful with: ``--list`` (what would run, on which runner), ``--dryrun``, ``--workflow ci``
-(one workflow only), ``--job test``.
+(one workflow only), ``--job test``.  ``--no-record`` / ``MINIREW_HEARTBEAT=0`` runs without
+writing the heartbeat.
 
 Nothing here reimplements Actions: this only *launches* the two workflows that
 ``.github/workflows/*.yml`` declare, and those delegate to ``scripts/ci/*.sh`` like every
@@ -49,6 +52,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -126,9 +130,14 @@ class Runner:
     kind: str  # act-mcp | act | local
     detail: str = ""
     argv: list[str] = field(default_factory=list)
+    caveat: str = ""
 
     def label(self) -> str:
         return f"{self.kind} ({self.detail})" if self.detail else self.kind
+
+    def notes(self) -> list[str]:
+        """Anything worth saying *next to* the runner name - a caveat, never a failure."""
+        return [self.caveat] if self.caveat else []
 
 
 # ---------------------------------------------------------------------------------------
@@ -350,8 +359,61 @@ def act_binary() -> str:
     return shutil.which("act") or ""
 
 
+def docker_daemon() -> tuple[bool, str]:
+    """Is a docker-compatible daemon reachable?  ``(yes/no, how it was decided)``.
+
+    ``act`` runs every job as a container, so without a daemon it is not a slow runner, it is a
+    runner that cannot start one - the case docs/ci.md 3 warns about for a container that has no
+    ``/var/run/docker.sock`` mounted (docs/ci.md 3.1, the dev container).  Cheap and local on
+    purpose: a socket stat, not ``docker info``, because this is called on the ``--list`` path
+    too, where nothing may start a container or wait on a daemon that is not there.
+    """
+    host = os.environ.get("DOCKER_HOST", "").strip()
+    if host:
+        if host.startswith("unix://"):
+            path = Path(host[len("unix://") :])
+            return path.is_socket(), f"$DOCKER_HOST={host}"
+        # tcp:// and ssh:// endpoints are the caller's business; probing one is a network call.
+        return True, f"$DOCKER_HOST={host} (not probed)"
+    candidates = [
+        Path("/var/run/docker.sock"),
+        Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "podman" / "podman.sock",
+    ]
+    for sock in candidates:
+        if sock.is_socket():
+            return True, f"socket {sock}"
+    return (
+        False,
+        "no docker socket and no $DOCKER_HOST (mount /var/run/docker.sock, or --runner local)",
+    )
+
+
+def act_caveat() -> str:
+    """The sentence that goes under a chosen ``act`` runner when its daemon is not there.
+
+    Empty when there is nothing to say.  This is reporting, not policy: the runner is still the
+    one that was asked for (``--runner act`` means act), but a box that cannot start a job
+    container hears it before act spends a minute saying the same thing less clearly.
+    """
+    ok, how = docker_daemon()
+    if ok:
+        return ""
+    return f"act needs a container engine and none is reachable here: {how} (docs/ci.md 3)"
+
+
+def requested_runner(explicit: str = "") -> str:
+    """The runner the caller asked for: ``--runner`` wins, then ``$MINIREW_RUNNER``.
+
+    The environment form is what the post-commit hook passes down (and what a test uses to
+    pin a runner without restating the whole command line); an empty answer means "auto",
+    which is the same thing as asking nothing.
+    """
+    return (explicit or os.environ.get("MINIREW_RUNNER", "")).strip()
+
+
 def detect_runner(root: Path, requested: str = "", require_mcp: bool = False) -> Runner:
     """Pick the runner.  act-mcp first, always - that is the rule this file exists for."""
+    requested = requested_runner(requested)
     requested = {"mcp": "act-mcp", "mact": "act-mcp", "actmcp": "act-mcp"}.get(requested, requested)
     if requested not in ("", "act-mcp", "act", "local"):
         raise ConfigError(f"--runner must be one of act-mcp, act, local (got {requested!r})")
@@ -382,7 +444,7 @@ def detect_runner(root: Path, requested: str = "", require_mcp: bool = False) ->
     if requested in ("", "act"):
         act = act_binary()
         if act:
-            return Runner("act", act, [act])
+            return Runner("act", act, [act], caveat=act_caveat())
         if requested == "act":
             raise ConfigError("no `act` on PATH (fix: install nektos/act, or set ACT_BIN)")
 
@@ -830,6 +892,9 @@ LOCAL_USES = {
     "actions/setup-python": "the interpreter is .venv/bin/python (scripts/ci/uv_env.sh)",
     "astral-sh/setup-uv": "uv is on PATH or uv_env.sh falls back to pip",
     "actions/upload-artifact": "copied to .ci/artifacts/",
+    # A local run has no runner cache to restore, which is the same state as a runner's first ever
+    # job: the step that needs the tree installs it. Nothing to stand in for.
+    "actions/cache": "no runner cache here - the step that needs the tree installs it",
 }
 
 
@@ -1011,21 +1076,31 @@ def reason_python(chosen: Job, python_minor: str) -> str:
 
 
 def run_job_steps(job: Job, log_path: Path) -> tuple[str, str, list[str]]:
-    """Every step of one job, in order.  Returns (status, detail, log lines)."""
+    """Every step of one job, in order.  Returns (status, detail, log lines).
+
+    The job's run summary starts empty (``summary_path``): under Actions every step *appends* to
+    one document that exists only for this run, and the writers here obey that - ``compare.py``'s
+    table and the benchmark trend block are meant to end up in the same page.  Truncating is what
+    makes a rerun show this run, rather than this run after last week's.
+    """
     lines: list[str] = []
+    summary_path = Path(str(log_path) + ".summary")
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text("", encoding="utf-8")
     env = {
         **os.environ,
         **{k: _substitute(str(v), job) for k, v in job.env.items()},
         "CI": "true",
         "GITHUB_ACTIONS": "true",
         "GITHUB_OUTPUT": str(log_path) + ".output",
-        "GITHUB_STEP_SUMMARY": str(log_path) + ".summary",
+        "GITHUB_STEP_SUMMARY": str(summary_path),
         "GITHUB_SHA": os.environ.get("GITHUB_SHA", "local"),
         "GITHUB_REF": os.environ.get("GITHUB_REF", "refs/heads/local"),
     }
     venv_bin = ROOT / ".venv" / "bin"
     if venv_bin.is_dir():
         env["PATH"] = f"{venv_bin}{os.pathsep}{env.get('PATH', '')}"
+    failed: str = ""
     for index, step in enumerate(job.steps, 1):
         name = str(step.get("name") or step.get("uses") or f"step {index}")
         if "uses" in step:
@@ -1041,7 +1116,17 @@ def run_job_steps(job: Job, log_path: Path) -> tuple[str, str, list[str]]:
             continue
         if "run" not in step:
             continue
-        decide, why = _step_condition(str(step.get("if") or ""), job, ROOT)
+        condition = str(step.get("if") or "")
+        if failed and not runs_after_failure(condition):
+            # Actions skips the rest of a failed job; the only steps that keep going are the ones
+            # whose `if` says so (always(), failure()). This matters for the report steps
+            # (mini-hv3.9): the block a reviewer reads is the one from the run that went red, and
+            # a local `make ci` that stopped at the failure would not print it.
+            lines.append(
+                f"[skip] {name}: the job already failed at {failed}; `if: {condition or 'success()'}`"
+            )
+            continue
+        decide, why = _step_condition(condition, job, ROOT)
         if decide is False:
             lines.append(f"[skip] {name}: {why}")
             continue
@@ -1064,9 +1149,24 @@ def run_job_steps(job: Job, log_path: Path) -> tuple[str, str, list[str]]:
             lines.append(step_log.stderr.rstrip())
         if step_log.returncode != 0:
             lines.append(f"[fail] {name} exited {step_log.returncode}")
-            return FAIL, f"{name} exited {step_log.returncode}", lines
+            if not failed:
+                failed = f"{name} exited {step_log.returncode}"
+            continue
         lines.append(f"[ ok ] {name}")
+    if summary_path.is_file() and summary_path.stat().st_size:
+        lines.append(f"[note] run summary ({summary_path.name}): {summary_path}")
+    if failed:
+        return FAIL, failed, lines
     return PASS, "all runnable steps passed", lines
+
+
+def runs_after_failure(condition: str) -> bool:
+    """Does this step's `if` survive a failed job?  `always()` and `failure()` do."""
+    body = condition.strip()
+    if body.startswith("${{") and body.endswith("}}"):
+        body = body[3:-2].strip()
+    lowered = body.lower()
+    return "always()" in lowered or lowered.startswith("failure()") or "!cancelled()" in lowered
 
 
 def local_serve(job: Job) -> tuple[str, str]:
@@ -1167,6 +1267,129 @@ def write_outputs(results: list[JobResult], runner: Runner, ci_dir: Path) -> Pat
 
 
 # ---------------------------------------------------------------------------------------
+# the heartbeat: ".ci/last-run.json" - "was *this commit* checked, and with what result?"
+# ---------------------------------------------------------------------------------------
+
+#: The heartbeat's file name inside ``--ci-dir``.  One file, always for the current HEAD:
+#: `scripts/ci/hook_status.sh` reads it, so a hook that died or a clone that never installed
+#: one leaves an answer behind instead of silence.
+HEARTBEAT_NAME = "last-run.json"
+
+#: Who recorded the run.  The hook sets this; anything else is somebody typing `make ci`.
+RUN_BY_ENV = "MINIREW_RUN_BY"
+#: Set to 0 to keep a run from recording itself (the record is a fact, not a requirement).
+HEARTBEAT_ENV = "MINIREW_HEARTBEAT"
+
+
+def iso(epoch: float) -> str:
+    """UTC to the second, ``2026-12-31T05:17:04Z`` - sortable, and readable in a log."""
+    return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def git_head(root: Path) -> tuple[str, str]:
+    """``(commit, branch)`` for ``root``; empty strings when there is no commit yet.
+
+    A post-commit hook always has a HEAD, but the runner is also ``make ci`` on a bare
+    directory, and a heartbeat that could not name its commit says so by leaving the field
+    empty rather than inventing a sha.
+    """
+    out: list[str] = []
+    for args in (["HEAD"], ["--abbrev-ref", "HEAD"]):
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", *args],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return "", ""
+        out.append(proc.stdout.strip() if proc.returncode == 0 else "")
+    sha, branch = out[0], out[1]
+    return sha, ("" if branch == "HEAD" else branch)
+
+
+def heartbeat_payload(
+    results: list[JobResult],
+    runner: Runner,
+    *,
+    root: Path,
+    started: float,
+    finished: float,
+    exit_code: int,
+    requested: str = "",
+    require_mcp: bool = False,
+    dryrun: bool = False,
+) -> dict[str, Any]:
+    """The record itself: which commit, which runner, which jobs, how long it took.
+
+    Everything in here is a fact about the run that just happened - including ``runner``,
+    which is what makes "it fell back to local" answerable after the fact instead of
+    something the operator has to remember.
+    """
+    state, summary = verdict(results)
+    commit, branch = git_head(root)
+    counts = {
+        status: sum(1 for r in results if r.status == status) for status in (PASS, FAIL, SKIPPED)
+    }
+    return {
+        "schema": 1,
+        "commit": commit,
+        "short_commit": commit[:12],
+        "branch": branch,
+        "recorded_by": os.environ.get(RUN_BY_ENV, "").strip() or "run_all",
+        "runner": runner.kind,
+        "runner_detail": runner.detail,
+        "requested_runner": requested,
+        "require_mcp": require_mcp,
+        "dryrun": dryrun,
+        "result": state,
+        "summary": summary,
+        "counts": {PASS: counts[PASS], FAIL: counts[FAIL], SKIPPED: counts[SKIPPED]},
+        "workflows": sorted({r.workflow for r in results}),
+        "jobs": [r.as_dict() for r in results],
+        "started_at": iso(started),
+        "finished_at": iso(finished),
+        "duration_seconds": round(max(0.0, finished - started), 2),
+        "exit_code": exit_code,
+        "workspace": str(root),
+        "hostname": socket.gethostname(),
+    }
+
+
+def write_heartbeat(ci_dir: Path, payload: dict[str, Any]) -> Path:
+    """Write ``.ci/last-run.json`` - atomically, so a reader never sees half a record.
+
+    The record is written with ``os.replace`` from a private temp file: a run that is killed
+    mid-write leaves the previous record intact (stale is fine, half-written is not - a
+    reader would call it "no record" and blame the hook).
+    """
+    ci_dir.mkdir(parents=True, exist_ok=True)
+    path = ci_dir / HEARTBEAT_NAME
+    tmp = path.with_name(f"{HEARTBEAT_NAME}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def record_run(ci_dir: Path, payload: dict[str, Any]) -> tuple[Path | None, str]:
+    """Write the heartbeat and *never* raise: ""  or ``(path, "")``.
+
+    The record describes a run that has already been printed. A filesystem that refuses it,
+    or a payload that will not serialise, must not change that run's exit code or hide its
+    output, so everything here is caught and reported as one line on stderr.
+    """
+    try:
+        return write_heartbeat(ci_dir, payload), ""
+    except Exception as exc:  # noqa: BLE001 - a broken heartbeat may never break a run
+        print(
+            f"note: could not write {HEARTBEAT_NAME}: {type(exc).__name__}: {exc}", file=sys.stderr
+        )
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+# ---------------------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------------------
 
@@ -1214,11 +1437,17 @@ def parser() -> argparse.ArgumentParser:
         default=os.environ.get("CI_DIR", ".ci"),
         help="where to put logs and summary.json (default .ci)",
     )
+    p.add_argument(
+        "--no-record",
+        action="store_true",
+        help=f"do not write the {HEARTBEAT_NAME} heartbeat for this run (${{{HEARTBEAT_ENV}}}=0 does the same)",
+    )
     p.add_argument("--workspace", default=str(ROOT), help=argparse.SUPPRESS)
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
+    started = time.time()
     args = parser().parse_args(argv)
     root = Path(args.workspace).resolve()
     global ROOT  # noqa: PLW0603 - the runners all resolve paths off it
@@ -1239,7 +1468,6 @@ def main(argv: list[str] | None = None) -> int:
         code = 3 if args.require_mcp or args.runner == "act-mcp" else 2
         print(f"run_all: {exc}", file=sys.stderr)
         return code
-
     ci_dir = root / args.ci_dir
     log_dir = ci_dir / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -1252,6 +1480,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.list:
         print(f"workspace {root}")
         print(f"runner    {runner.label()}")
+        for note in runner.notes():
+            print(f"note      {note}")
         for path in paths:
             print(f"workflow  {path.name}")
         for job in jobs:
@@ -1260,6 +1490,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"run_all: workspace {root}")
     print(f"run_all: runner {runner.label()}")
+    for note in runner.notes():
+        print(f"run_all: note {note}")
     print(
         f"run_all: {len(jobs)} job(s) from {len({j.workflow for j in jobs})} workflow(s); logs -> {log_dir}"
     )
@@ -1285,12 +1517,35 @@ def main(argv: list[str] | None = None) -> int:
     print(table(results))
     path = write_outputs(results, runner, ci_dir)
     state, summary = verdict(results)
+    code = 0 if state == "OK" else 1
     print()
     print(f"run_all: {state} - {summary}")
     print(f"run_all: details in {path}")
-    if state == "OK":
-        return 0
-    return 1
+
+    # The heartbeat goes down last: everything the operator and the hook need to see has
+    # already been printed, and a record that cannot be written is a note on stderr - never
+    # a different exit code for a run that already reported its own verdict.
+    if os.environ.get(HEARTBEAT_ENV, "1") != "0" and not args.no_record:
+        payload = heartbeat_payload(
+            results,
+            runner,
+            root=root,
+            started=started,
+            finished=time.time(),
+            exit_code=code,
+            requested=requested_runner(args.runner),
+            require_mcp=args.require_mcp,
+            dryrun=args.dryrun,
+        )
+        heartbeat, why = record_run(ci_dir, payload)
+        if heartbeat is not None:
+            print(f"run_all: heartbeat -> {heartbeat}")
+        elif why:
+            print(
+                f"run_all: the run is still reported above; only {HEARTBEAT_NAME} failed",
+                file=sys.stderr,
+            )
+    return code
 
 
 if __name__ == "__main__":

@@ -1,0 +1,104 @@
+{
+  // minirew - a dev container that matches CI (mini-hv3.8).
+  //
+  // The image is deploy/container/Containerfile.dev, and the point of building it from this
+  // file rather than `apt-get`-ing your laptop is that a laptop, the measurement box and a
+  // GitHub runner differ in exactly the ways that make a failure hard to reproduce: the
+  // PortAudio/ALSA libraries, node + jsdom for the console render check, uv itself, and
+  // whether an act/act-mcp runner can reach docker or /dev/snd at all.
+  //
+  // This file is JSONC (comments allowed, per the Dev Containers spec), and every version
+  // string in "args" below is the same string in the Containerfile:
+  // tests/test_dev_container.py fails the suite if the two drift, or if a value stops being a
+  // version CI itself uses (.python-version, the ci.yml matrix, package.json's engines,
+  // pyproject.toml's [tool.uv] required-version).
+  "name": "minirew (CI parity)",
+  "build": {
+    // Relative to this file; `context` is the repo root, which is also what a plain
+    // `docker build -f deploy/container/Containerfile.dev .` sends.
+    "dockerfile": "../deploy/container/Containerfile.dev",
+    "context": "..",
+    "args": {
+      "PYTHON_VERSION": "3.12",
+      "NODE_VERSION": "20.20.2",
+      "DOCKER_CLI_VERSION": "28.5.1",
+      "UV_VERSION": "0.11.13",
+      "UV_INSTALLER_SHA256": "48cd5aca5d5671a3b3d5f61538cc8622e4434af63319115159990d8b0dd02416",
+      "ACT_VERSION": "v0.2.99"
+    }
+  },
+  // The checkout, at the path the image was built for. NOTE for `make ci`: act drives the
+  // HOST's daemon through the mounted socket, and the daemon resolves the workspace path on
+  // the HOST, so a job container only gets this checkout if the same absolute path exists
+  // there. Without that, `scripts/ci/run_all.sh --list` says the socket is not mounted and
+  // the `local` runner is what runs - which is honest, and is the point of asking it.
+  "workspaceFolder": "/workspaces/minirew",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/minirew,type=bind,consistency=cached",
+  // Not root. The image creates `dev` (uid 1000) in the `audio` and `docker` groups and ships
+  // no sudo on purpose: a package you want is a line added to the Containerfile, not an ad-hoc
+  // install that makes this box quietly different from CI.
+  "remoteUser": "dev",
+  // Fetched before the container is created, on the mounted copy: the release gate
+  // (scripts/ci/release_check.sh) compares pyproject.toml against the last tag, so a clone
+  // without tags cannot answer it. Best effort, because an offline box has no tags either.
+  "updateContentCommand": "git fetch --tags --prune || true",
+  // The same command a bare clone runs (docs/quickstart.md 1): prerequisites -> uv -> .venv ->
+  // git hook -> doctor -> make quick, then one READY / NOT READY verdict. It is idempotent, so
+  // rebuilding the container reuses what is already there, and inside this image nothing needs
+  // a password: the system packages are in the image.
+  "postCreateCommand": "make bootstrap BOOTSTRAP_ARGS=--yes",
+  // Opt-in, and deliberately commented out - each one is the host reaching into the container,
+  // and the caveats are in docs/ci.md 3.1 and docs/deployment.md 7.1 rather than hidden here.
+  // Set the two gids from the host before opening the container, e.g.
+  //   export AUDIO_GID=$(getent group audio | cut -d: -f3) DOCKER_GID=$(getent group docker | cut -d: -f3)
+  "runArgs": [
+    // /dev/snd - the UMIK-2 and the Flex HT are just /dev/snd nodes, and a container shares
+    // the host kernel: nothing is hot-plugged inside it, so the devices present at run time are
+    // the devices you get. The gid must be the HOST's audio gid, because /dev/snd/* is mode
+    // 0660 group audio there; the 29 in the image is only the image's own idea of the group.
+    // Without these two lines `minirew audio list` is empty and every hardware check reports
+    // skip - which is what CI does too, and is fine for the test suite.
+    // "--device", "/dev/snd",
+    // "--group-add", "${localEnv:AUDIO_GID}",
+    // /var/run/docker.sock - what makes act, and therefore `make ci`, possible at all. With
+    // this mounted, act runs real job containers on the HOST daemon: it needs the host's
+    // docker group, and the workspace-path note above applies. Without it act can never work
+    // and `run_all.sh --list` says so instead of pretending.
+    // "-v", "/var/run/docker.sock:/var/run/docker.sock",
+    // "--group-add", "${localEnv:DOCKER_GID}",
+    // Hardware-labelled jobs (`runs-on: [self-hosted, hardware]`) are skipped by every runner
+    // here, socket or not: act needs `--self-hosted` plus an image that carries the labels,
+    // and the udev/USB steps are only honest with the rig actually plugged in (docs/ci.md 3).
+    // "--env-file", "${localEnv:HOME}/minirew-container.env"
+  ],
+  // Empty on purpose. The default (`stop` + `remove`) is safe when the container owns its
+  // daemon; with the host socket mounted it would apply to a daemon that is running things
+  // other than this dev container.
+  "shutdownActions": [],
+  // The image's own CMD is a shell; the Dev Containers spec then needs the container to be
+  // held open by something.
+  "overrideCommand": true,
+  "waitFor": "postCreateCommand",
+  // Optional, and independent of the warm cache baked into the image: a named volume keeps the
+  // uv downloads across container rebuilds at the cost of hiding that warm cache the first
+  // time it is mounted, so decide once, here:
+  // "mounts": [ "source=minirew-uv-cache,target=/opt/uv-cache,type=volume" ],
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        // The two tools the lint job runs, so the editor and `make lint` agree.
+        "ms-python.python",
+        "charliermarsh.ruff"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/workspaces/minirew/.venv/bin/python",
+        "python.testing.pytestEnabled": true,
+        "python.testing.pytestArgs": ["tests"],
+        "[python]": {
+          "editor.defaultFormatter": "charliermarsh.ruff",
+          "editor.formatOnSave": true
+        }
+      }
+    }
+  }
+}

@@ -639,9 +639,16 @@ class TestPlanAssembly:
         assert json.dumps(one, sort_keys=True) == json.dumps(two, sort_keys=True)
         assert one["generated_at"] == STAMP
 
-    def test_without_a_stamp_the_plan_is_still_stamped_with_a_time(self, fixture_session) -> None:
+    def test_without_a_stamp_the_plan_is_still_stamped_with_a_time(
+        self, fixture_session, frozen_clock
+    ) -> None:
+        """An unstamped plan is not unstamped - it is stamped with *now*, and now is frozen here.
+
+        Which is also why the goldens are byte-comparable: the instant a plan carries is the
+        instant the clock was set to, never the one the runner happened to be at.
+        """
         plan = plan_from_session(fixture_session)
-        assert plan.generated_at and plan.generated_at != STAMP
+        assert plan.generated_at == frozen_clock.iso
 
     def test_an_unknown_seat_is_refused_by_name(self, fixture_session) -> None:
         with pytest.raises(PlanningError, match="no measurements at position"):

@@ -47,7 +47,7 @@ from ..config import AppConfig
 from ..history import HistoryError
 from ..logging import get_logger, log_with_fields
 from ..report import plan_from_session, write_artifacts
-from ..util import iso_now
+from ..util import iso_now, utc_now
 from .auth import get_hub, get_plans, require_token
 from .errors import ApiError
 from .store import (
@@ -610,7 +610,7 @@ class PlanStore:
             if (self.plans_dir / name).exists():
                 raise ApiError.conflict(f"plan {name!r} already exists", plan_id=name)
             return name
-        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        stamp = utc_now().strftime("%Y%m%d-%H%M%S")
         candidate = f"plan-{stamp}-{uuid.uuid4().hex[:3]}"
         while (self.plans_dir / candidate).exists():
             candidate = f"plan-{stamp}-{uuid.uuid4().hex[:3]}"
@@ -672,7 +672,7 @@ class PlanStore:
             if name in used:
                 raise ApiError.conflict(f"verification {name!r} already exists", verify_id=name)
             return name
-        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        stamp = utc_now().strftime("%Y%m%d-%H%M%S")
         candidate = f"verify-{stamp}-{uuid.uuid4().hex[:3]}"
         while candidate in used:
             candidate = f"verify-{stamp}-{uuid.uuid4().hex[:3]}"

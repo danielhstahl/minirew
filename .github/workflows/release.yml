@@ -22,6 +22,11 @@ name: Release
 # publishes nothing, which is how a release gets rehearsed before the tag that counts.
 # Publishing to PyPI additionally sits behind a repository *environment* (`pypi`), so a repo
 # with no such environment, or with required reviewers on it, cannot publish by accident.
+#
+# Workflow hygiene, same as ci.yml and pinned by tests/test_ci_contract.py: every action is
+# pinned to a full commit SHA with its version in a trailing comment (docs/ci.md §4.2 - a
+# release workflow is exactly where a silently retagged action would do the most damage), and
+# both jobs declare `timeout-minutes`.
 
 on:
   push:
@@ -55,6 +60,8 @@ jobs:
   release:
     name: Gate, build and publish
     runs-on: ubuntu-latest
+    # Observed wall clock ~1-2 min (gate, sdist + wheel, artefacts); 20 min is the ceiling.
+    timeout-minutes: 20
     permissions:
       contents: write # create the GitHub Release and upload the artefacts to it
     outputs:
@@ -62,16 +69,16 @@ jobs:
       version: ${{ steps.mode.outputs.version }}
       publish_pypi: ${{ steps.mode.outputs.publish_pypi }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           # The gate compares this commit with the last tag, so the clone has to have the tags.
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
       # Explicit action for the package/venv manager: no ad-hoc pip/apt bootstrapping, and
       # uv.lock is the cache key. `uv build` is what makes the sdist and the wheel.
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4
         with:
           enable-cache: true
       # The policy step: mode, tag, version and the publish flags, as step outputs. Fed by the
@@ -96,7 +103,7 @@ jobs:
       # PyPI job below does not have to rebuild them.
       - name: Upload the release artefacts
         if: steps.mode.outputs.ref_is_release == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: dist
           # The directory, not a glob: that keeps the `dist/` prefix inside the artefact, which
@@ -107,7 +114,7 @@ jobs:
       # body. Skipped on a dry run - which is the point of the dry-run tag.
       - name: Publish the GitHub Release
         if: steps.mode.outputs.publish_release == 'true'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
         with:
           tag_name: ${{ steps.mode.outputs.tag }}
           name: ${{ steps.mode.outputs.tag }}
@@ -128,16 +135,18 @@ jobs:
     # uploaded, and the artifacts are still in the release job's log to prove it ran.
     if: needs.release.outputs.publish_pypi == 'true'
     runs-on: ubuntu-latest
+    # An upload of two already-built files: 20 min covers a slow index and still fails loudly.
+    timeout-minutes: 20
     environment: pypi
     permissions:
       contents: read
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: dist
           path: .
       - name: Publish the sdist and the wheel
-        uses: pypa/gh-action-pypi-publish@v1.12.4
+        uses: pypa/gh-action-pypi-publish@76f52bc884231f62b9a034ebfe128415bbaabdfc  # v1.12.4
         with:
           packages_dir: dist
           user: __token__

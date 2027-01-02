@@ -49,8 +49,8 @@ commit the user-facing surface is:
 | config-file keys (`AppConfig`, leaf keys incl. the per-speaker fields) | **85** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6`, `mini-pep.4`, `mini-lu3.10` and `mini-lu3` amendments under Decision 3) |
 | server settings (`ServerSettings`, the `serve` surface; the retained `config`/`config_path` and the global `--backend` are not counted) | **9** | same |
 | rig-document keys (`Rig`'s own fields; `[[positions]]`/`[[channels]]` count once each) | **29** | same |
-| `minirew` subcommands | **24** | same (`build_parser()`) |
-| long CLI flags, summed over subcommands | **258** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6`, `mini-pep.4` and `mini-lu3` amendments under Decision 3; `mini-pep.7` added none, because its subcommands are one level below what this counts) |
+| `minirew` subcommands | **25** | same (`build_parser()`; see the `mini-yyl.6` and `mini-hv3.2` amendments under Decision 3) |
+| long CLI flags, summed over subcommands | **269** | same (see the `mini-lu3.8`, `mini-lu3.9`, `mini-yyl.6`, `mini-pep.4`, `mini-lu3` and `mini-hv3.2` amendments under Decision 3; `mini-pep.7` added none, because its subcommands are one level below what this counts) |
 | `MINIREW_*` environment variables | **12** | same (grep of `src/`) |
 | controls in the web console's static shell (`<input>` + `<select>`) | **47** | same (see the `mini-pep.7` amendment under Decision 3) |
 
@@ -452,6 +452,49 @@ Decision 6's rule that the UI "grows no knobs of its own" is kept in the strict 
 control writes a field the daemon's own JSON already names - `master_status.volume`, `.mute`,
 `.preset`, `.source` - or a field of the stored preset file (its labels), which is minirew's own
 data and the one rename that needs no box, no gate and no permission.
+
+### Amendment (`mini-hv3.2`) - one command that asks a question instead of setting a value
+
+This one spends **one command** (24 -> **25**) and **eleven counted flags** (258 -> **269**), and
+spends them on the opposite of a setting: a command that writes nothing, stores nothing and
+changes no default, whose entire output is the state of the machine it was run on.
+
+Until now the answer to "is this box ready to measure?" was a document plus a failure. The
+quickstart's troubleshooting table listed the same dozen symptoms this command now checks -
+`libportaudio2` missing, a device name that matches nothing, a calibration file on the other
+machine, the udev rule not installed, the wrong token - and every one of them was discoverable
+only by running a measurement and reading what came back wrong. That is the cost the budget is
+supposed to prevent: not a knob, but a first run that fails in a way the tool already knows how
+to explain.
+
+| new surface | why no lower surface could carry it |
+| --- | --- |
+| `minirew doctor` (one command) | it is a *question*, not a setting, and the placement order has no rung for questions - the same reasoning `mini-yyl.6` used for `device probe`. The alternative it replaces is documented already and did not work: read [docs/quickstart.md §13](../quickstart.md) and guess which of its rows applies |
+| `--strict`, `--only CHECK`, `--list-checks` (2 of them are new words) | `--strict` already means "a warning is a failure" on `xml diff`, and `--only`/`--list-checks` select which rows print. None of them can live lower: they decide *how the answer is graded and printed*, which is a property of the invocation, not of the machine, the room or the rig - a config key would make `doctor` disagree with itself depending on whose checkout it was run in, which is the one thing a diagnostic must not do |
+| `--rig`, `--profile`, `--root` (existing spellings, reused) | the question has to be asked about the rig and the store a real run would use, so the command takes the same three flags every rig-reading command already takes. Nothing new is named |
+| `--json`, `--remote`, `--token`, `--timeout`, `--help` (inherited globals) | the ratchet charges each top-level command for the globals it inherits; `doctor` uses `--json` (the row shapes are a machine contract) and reads `--remote`/`$MINIREW_REMOTE` as *one of its checks* without becoming a client of it |
+
+**What it costs.** `src/minirew/setup_checks.py` (eleven checks, each a function of one
+context object that carries its own `/sys`, `/dev`, `/etc/udev/rules.d` and environment - which
+is what makes a missing udev rule or a full disk testable on a machine that has neither),
+`cmd_doctor` in `cli.py`, a step in `scripts/ci/test.sh` that runs the command on a runner with
+nothing attached, sections in [docs/cli.md](../cli.md),
+[docs/quickstart.md](../quickstart.md) and [docs/deployment.md](../deployment.md), and
+`tests/test_setup_checks.py`.
+
+**What it defaults or replaces.** Zero config keys, zero serve settings, zero rig keys, zero
+environment variables and zero web controls: it reads the config, the rig, the store and the
+token exactly as the commands that use them do, and resolves the same four-way rig precedence
+rather than inventing a fifth. Two of its flags replace existing behaviour in the sense the rule
+asks for: `--only` replaces "run all of it and grep", and `--strict` replaces the CI idiom of
+parsing `--json` in a shell to decide whether a warning is allowed. The eight remaining counted
+flags are the inherited globals and the three borrowed rig spellings.
+
+**Which step of Decision 1's sentence needs it.** Its first words - *"Measure every output of a
+5.2 miniDSP Flex HT rig with a UMIK on a Linux sound card"*. Every clause after that assumes the
+sound card, the microphone, the calibration file and the DSP are all present and permitted to
+speak; nothing in the pipeline can report on the room until they are, and until now the only
+instrument for that assumption was a failed sweep.
 
 ## Decision 4 — the shipped defaults, and where each one comes from
 

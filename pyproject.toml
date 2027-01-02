@@ -68,6 +68,13 @@ packages = ["src/minirew"]
 [tool.uv]
 default-groups = ["dev"]
 
+# The `uv` binary itself, pinned (`mini-hv3.1`).  Everything this file leans on is younger
+# than 0.5 - PEP 735 `[dependency-groups]` plus `default-groups`, `uv lock --check` (the
+# lock-drift gate, `scripts/ci/lock_check.sh`) and the `revision = 3` that uv.lock is written
+# at - so an uv older than the floor should say so out loud instead of resolving the lock a
+# second way and quietly rewriting it.  Raise the floor when something in here needs to.
+required-version = ">=0.5"
+
 [dependency-groups]
 # Kept identical to the `dev` extra so `pip install -e '.[dev]'` (what CI does) and
 # `uv sync` give the same tool set.

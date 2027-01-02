@@ -17,6 +17,8 @@ checks them the way CI does:
 | `deploy/udev/99-minirew-audio.rules` | stable ALSA card names + no USB autosuspend for the mic and the Flex HT/HTx (the product matches glob `Flex HT*`, because `"Flex HT"` would not match a Flex **HTx**) |
 | `deploy/udev/99-minirew-minidsp.rules` | `/dev/hidraw*` for the Flex HT/HTx control interface, one group, `0660` |
 | `deploy/container/Containerfile` | the OCI image (same settings, no systemd) |
+| `deploy/container/Containerfile.dev` | the **development** image: the toolchain CI runs (uv, node, act, docker CLI, `libportaudio2`, ALSA utils, git, curl) - see §7.1 |
+| `.devcontainer/devcontainer.json` | that image as a VS Code dev container: `make bootstrap` on open, the audio/docker mounts opt-in (§7.1) |
 | `scripts/deploy/install.sh` | all of the below, idempotently, in one command |
 
 The API contract itself is [api.md](api.md); the console's manual is
@@ -101,7 +103,7 @@ sudo apt-get install -y python3-venv python3-pip libportaudio2 alsa-utils
 
 | package | why | what is missing without it |
 | --- | --- | --- |
-| `libportaudio2` | the PortAudio library `sounddevice` dlopens | the `alsa` backend cannot open anything (`sounddevice` import fails when the first stream is created) while the `fake` backend keeps working - which is exactly how a box ends up serving a healthy-looking UI that measures nothing |
+| `libportaudio2` | the PortAudio library `sounddevice` dlopens | the `alsa` backend cannot open anything (`sounddevice` import fails when the first stream is created) while the `fake` backend keeps working - which is exactly how a box ends up serving a healthy-looking UI that measures nothing. `minirew doctor`'s `audio` row is the import attempted out loud, with `sudo apt-get install -y libportaudio2 alsa-utils` next to it |
 | `alsa-utils` | pulls `libasound2` (the ALSA library, i.e. `plughw`/`dmix`) and gives `arecord`, `aplay`, `amixer`, `alsactl` | the rig is invisible and you cannot tell whether ALSA sees it |
 | `python3-venv` | the venv under `/opt/minirew` | system-wide pip into a Debian-managed interpreter, which is a `PEP 668` refusal these days |
 
@@ -174,6 +176,13 @@ udevadm info -q property -n /dev/snd/controlC1 | grep -Ei 'VENDOR|MODEL|PRODUCT'
 
 Keep the rules whose id or product string you actually saw. A rule that matches nothing is not
 an error, it is a silent no-op.
+
+`minirew doctor` answers the two questions this section leaves open: whether the rule files in
+`deploy/udev` are actually in `/etc/udev/rules.d` and still match their source (the `udev`
+row, with the install command in its fix), and whether the daemon can see the box the rule is
+supposed to hand over (the `minidsp` row - a miniDSP on the USB bus the daemon cannot open is
+almost always this rule missing). `minirew doctor --only udev --only minidsp` is that pair
+alone.
 
 What each half buys:
 
@@ -601,6 +610,41 @@ docker run -d --name minirew \
 
 The image build is not part of CI (no container engine on the runner);
 `scripts/ci/deploy_check.sh --container` runs the build when `podman` or `docker` is present.
+
+### 7.1 The dev container, for a box that has to run the jobs
+
+The image above is a server: no tests, no toolchain. `deploy/container/Containerfile.dev` is the
+other half - the box a developer (or a runner) measures *from*: the 3.12 of `.python-version`,
+uv at the pinned version, node 20 for the console's jsdom render check, `act` plus the `docker`
+client for `make ci`, and the same `libportaudio2` + `alsa-utils` pair as §3.1. It is the option
+for a machine where you cannot install those - and, unlike a laptop you installed things on, one
+whose answer is the same as CI's.
+
+```bash
+docker build -f deploy/container/Containerfile.dev -t minirew:dev .   # build it
+docker run --rm -it minirew:dev bash                                  # a shell in it
+make devcontainer-check                                               # ... or all of it, checked
+```
+
+`make devcontainer-check` (`scripts/ci/dev_container_check.sh`) is the acceptance check: build,
+then run `make bootstrap`, `make lint` and `make quick` **inside** the image, against a copy of
+the checkout, with your host's `.venv` and caches excluded by `.dockerignore` - so nothing a
+host happens to have can be what made it pass. No engine on the box means an announced skip,
+not a quiet pass.
+
+| note | detail |
+| --- | --- |
+| the versions are cross-checked, not duplicated | `tests/test_dev_container.py` reads `.python-version`, the `ci.yml` matrix and `setup-node` version, `[tool.uv] required-version`, `scripts/setup/bootstrap.sh`'s uv pin and `package.json`'s `engines` floor, and refuses a dev container that pins something else - or whose `devcontainer.json` and Containerfile disagree with each other |
+| no sudo, no `.venv` in the image | the image is the privilege boundary: a package you want is a line in the Containerfile, so the next box gets it too. `.venv` belongs to the checkout and `make bootstrap` builds it (docs/quickstart.md 1) |
+| `--device /dev/snd --group-add $(getent group audio \| cut -d: -f3)` | opt-in, and the same two flags as §7: without them there is no capture and no playback, and every hardware check says `skip` - which is what CI does, and is enough for `make test` |
+| `-v /var/run/docker.sock:/var/run/docker.sock --group-add $(getent group docker \| cut -d: -f3)` | opt-in, and what makes `make ci` under act possible: the daemon is the host's, so the act caveats apply in full - the host's docker gid, the workspace at the same absolute path on the host, `runs-on: [self-hosted, hardware]` still skipped. Without the socket `scripts/ci/run_all.sh --list` says so and `--runner local` is the fallback |
+| the CI environment comes from the image | `PYTHONUNBUFFERED`, `PIPELINE_LOG_LEVEL`, `UV_PYTHON_DOWNLOADS=never`, so a container run sees what a job sees (`.github/workflows/ci.yml`'s `env:` block) |
+
+`.devcontainer/devcontainer.json` builds that same image, opens the checkout at
+`/workspaces/minirew` as the `dev` user (in the `audio` and `docker` groups), runs
+`make bootstrap` as its `postCreateCommand`, and carries the two mounts above as commented
+`runArgs` with their caveats next to them rather than in a footnote. **[docs/ci.md §3.1](ci.md#31-the-dev-container-a-box-that-already-has-what-the-jobs-need)**
+is the longer version, including what act still cannot do in there.
 
 ## 8. Day-2 operations
 

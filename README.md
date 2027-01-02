@@ -19,8 +19,27 @@ the `FakeAudioBackend`.
 
 ## Install
 
-The environment is managed by **uv**; `pyproject.toml` is the single source of truth and
-`uv.lock` is committed, so a fresh clone is one command:
+One command, from a bare clone to a tree whose tests have just been run:
+
+```bash
+git clone <this repo> minirew && cd minirew
+make bootstrap        # prereqs -> uv -> .venv -> git hook -> doctor -> make quick
+```
+
+`make bootstrap` is `scripts/setup/bootstrap.sh`, and it is the four manual steps this page
+used to list, in the order that works: it prints the plan before running it, checks the
+prerequisites and prints the exact `apt`/`dnf` line for anything only you can install (it never
+runs `sudo`, and a missing `libportaudio2` is a warning because the test suite needs no sound
+card), installs uv at a pinned version behind a pinned sha256 when uv is missing, builds `.venv`
+with `uv sync --frozen`, installs the act-mcp post-commit hook, runs `minirew doctor`, and ends
+with `make quick` plus one verdict line - READY or NOT READY, then what needs your password,
+what needs the rig attached, and what to run next. `--dry-run` prints that plan and changes
+nothing, `--offline` refuses every step that needs the network, `--yes` is the unattended form,
+and a second run changes nothing. [docs/ci.md](docs/ci.md) §4.1 says which parts of CI that
+covers.
+
+The environment itself is managed by **uv**; `pyproject.toml` is the single source of truth and
+`uv.lock` is committed, so the same install by hand is still one command:
 
 ```bash
 uv sync                                   # package + dev tools (pytest, ruff, mypy, ...)
@@ -29,14 +48,47 @@ pip install -e '.[dev]'                   # the same tool set without uv
 apt install libportaudio2                 # only for real audio I/O (ALSA)
 ```
 
-Python >= 3.11. Runtime deps: numpy, scipy, sounddevice (ALSA/PortAudio), pydantic and
+Three rules make that one command mean the same thing on every box and on CI:
+
+* **the interpreter is 3.12**, named by `.python-version` at the repo root - the version the
+  non-matrix CI jobs install, so `uv sync` on a bare clone picks what CI picks instead of
+  whatever `python3` happens to be on `PATH`. `scripts/ci/uv_env.sh` also sets
+  `UV_PYTHON_DOWNLOADS=never`, so uv may use an interpreter already installed but will not
+  fetch one behind your back; on a box with no 3.12 that is one named command -
+  `uv python install 3.12` - rather than a silent upgrade of the thing the tests run on.
+* **uv itself is pinned** by `[tool.uv] required-version = ">=0.5"`, so an ancient uv says so
+  out loud instead of resolving `uv.lock` a different way and rewriting it.
+* **`uv.lock` is gated**, because every install above is `uv sync --frozen`, which reads the
+  lock and never the manifest: `uv lock --check` runs as the `Lock file is current` step of
+  the lint job (`scripts/ci/lock_check.sh`, `make lock-check`) and is red when the lock no
+  longer matches `pyproject.toml`. The fix is `uv lock`, committing both files together.
+
+Python >= 3.11 (the floor the matrix's lowest row tests). Runtime deps: numpy, scipy,
+sounddevice (ALSA/PortAudio), pydantic and
 PyYAML (the config file), fastapi/uvicorn (the control API `minirew serve` hosts).
 `sounddevice` is imported lazily, so nothing needs a sound card to import.
+
+**A box where you cannot install those two things** - no root, no `apt`, a laptop you would
+rather not change - does not have to: `deploy/container/Containerfile.dev` builds a
+development image with the interpreter, uv, node, `act`, the `docker` client, `libportaudio2`
+and the ALSA utils already in it, and `.devcontainer/devcontainer.json` opens that image as a VS
+Code dev container whose `postCreateCommand` is `make bootstrap`:
+
+```bash
+docker build -f deploy/container/Containerfile.dev -t minirew:dev .
+docker run --rm -it minirew:dev bash     # then: git clone, make bootstrap, make quick
+make devcontainer-check                  # or skip the shell: build it and prove bootstrap/lint/quick pass in it
+```
+
+Same pins, checked against the CI files by `tests/test_dev_container.py`; the sound card and the
+docker socket are opt-in mounts, so `make ci` there is as honest as it is on a hosted runner.
+[docs/ci.md §3.1](docs/ci.md#31-the-dev-container-a-box-that-already-has-what-the-jobs-need).
 
 ## Quick start
 
 ```bash
 # No hardware needed - runs the whole pipeline against the simulated rig
+minirew doctor                         # is this box ready to measure? (one line per check, with the fix)
 minirew measure --backend fake --run-id demo
 
 # What the pipeline produced
@@ -104,8 +156,8 @@ carry it (better default → rig key → config key → flag → API field → U
 
 [`docs/adr/0003-scope-and-settings-budget.md`](docs/adr/0003-scope-and-settings-budget.md) is the
 full decision: the one-sentence scope, the non-goals table, the settings rule with its current
-budget (**85 config keys, 9 serve settings, 29 rig keys, 24 commands,
-258 flags, 12 environment variables, 47 web-console controls**), **the defaults table** with
+budget (**85 config keys, 9 serve settings, 29 rig keys, 25 commands,
+269 flags, 12 environment variables, 47 web-console controls**), **the defaults table** with
 where each number comes from in the recorded
 reference rig, the five places our default deliberately differs from that rig, and the power-user
 escape hatch (profile JSON, plan TOML, config file, API - no new knobs). The numbers and the
@@ -186,6 +238,7 @@ The reference for every command, its flags, its `--json` shape and its exit code
 | command | status |
 | --- | --- |
 | `devices`, `measure`, `summary`, `trims`, `delays`, `merge`, `identify`, `smoke`, `rig`, `config`, `version` | implemented |
+| `doctor` | implemented: twelve checks - `package`, `interpreter`, `config`, `rig`, `audio`, `devices`, `calibration`, `minidsp`, `udev`, `store`, `remote`, `hook` (the names `--list-checks` prints) - each with a status and the command that fixes it, exit `1` on any failure (`--strict` counts warnings too). Checks that have no hardware to ask report `skip` instead of crashing, so it is CI-safe and the first thing to run on an unknown box; the `interpreter` row is the one that reads `.python-version`, so a box on an interpreter CI never runs is told rather than called ready (§ [docs/cli.md § doctor](docs/cli.md#doctor-is-this-box-ready-to-measure); `make doctor`) |
 | `xml write` | implemented: a template preset + a TOML plan in, a complete Flex HT preset out (§ [docs/minidsp-xml.md §14](docs/minidsp-xml.md)) |
 | `xml inspect`, `xml diff`, `xml validate` | implemented: read a preset as a table, diff two of them, check one against the format and the device limits (§ [docs/minidsp-xml.md §15](docs/minidsp-xml.md)) |
 | `device probe`, `device push` | implemented for the parts that are safe without hardware: classify what the minidsp-rs daemon has attached, and render a plan as the daemon payloads it would receive. **Nothing is written to the box** - `--apply` refuses until ADR 0004's hardware checklist is run (§ [docs/cli.md § talking to the box](docs/cli.md#talking-to-the-box)) |
@@ -483,6 +536,8 @@ lifting it is the last section of ADR 0004.
 | `scripts/hw_smoke.py` | hardware smoke test for the UMIK-2 + Flex HT path (thin wrapper) |
 | `src/minirew/hardware_smoke.py` | the smoke checks themselves, so they are unit-tested |
 | `scripts/ci/`, `scripts/benchmark/` | CI entry points (lint, coverage + its floor guard, benchmarks + its gate, the release gate `release_check.sh` / `release_mode.sh` / `release_build.sh`) |
+| `scripts/setup/bootstrap.sh` | `make bootstrap`: one command from a bare clone to a green test run - prerequisites, pinned + checksummed uv, `.venv`, the hook, `doctor`, `make quick` (`--dry-run`, `--offline`, `--yes`) |
+| `deploy/container/Containerfile.dev`, `.devcontainer/devcontainer.json` | the **development** image (uv, node, act, docker CLI, `libportaudio2`, ALSA utils, git, curl) and the dev container that builds it and runs `make bootstrap` on open; `make devcontainer-check` (`scripts/ci/dev_container_check.sh`) builds it and proves `make bootstrap`, `make lint` and `make quick` pass inside (§ [docs/ci.md §3.1](docs/ci.md#31-the-dev-container-a-box-that-already-has-what-the-jobs-need)) |
 | `scripts/deploy/install.sh` | the Linux service install, idempotently: user, directories, config, token file, udev rules, units (`--dry-run`, `--dest`, `--no-apply`) |
 | `scripts/ci/run_all.sh` | runs both workflows after a commit through act-mcp (`act`/local fallbacks) |
 | `scripts/dev/` | the post-commit hook source + its installer (`make hooks`), the fixture manifest tool and its fetcher, the Flex HT XML spike (`minidsp_spike.py`), its address-map generator (`minidsp_addrmap.py`) and the xml CLI snapshot recorder (`minidsp_snapshots.py`) |
@@ -490,11 +545,11 @@ lifting it is the last section of ADR 0004.
 | `tests/golden/` | this repo's own expected output - a write plan and the preset it generates - byte-compared by the tests, and deliberately outside `tests/fixtures/` so the manifest keeps claiming only upstream data |
 | `tests/validation/` | the optimiser validation corpus (`mini-lu3.7`): five seeded synthetic rooms, the measurement path, the quality floors (improvement, prediction honesty, runtime), the end-to-end preset check and the closed-loop acceptance runs (`mini-lu3.8`) - the same corpus the `optimiser_validation_corpus` benchmark case fits (§ [tests/validation/README.md](tests/validation/README.md)) |
 | `docs/quickstart.md` | the runbook: a fresh Linux box with a UMIK-2 and a Flex HT to a verified preset - one numbered path, replayed by `make quickstart-check` |
-| `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only, and (§5) the release procedure - version, changelog, tag, publish |
+| `docs/ci.md` | local CI: act-mcp usage, what act needs, running one workflow only, the dev container (§3.1), and (§5) the release procedure - version, changelog, tag, publish |
 | `docs/CHANGELOG.md` | one section per release (`## [X.Y.Z] - date`, with Added/Fixed/Breaking), written by the release commit and published as the GitHub Release body |
 | `docs/api.md` | the control API contract: settings and their precedence, bearer auth, the error envelope and its codes, the session lifecycle, the SSE event stream, profiles, devices and plans |
 | `docs/remote-control.md` | the `mini-pep` acceptance map: the whole calibration over one port, clause by clause, with the file that proves each clause and the surface counts recomputed |
-| `docs/deployment.md` | the box as a service: systemd unit, dedicated user in `audio`, `EnvironmentFile` + token policy, udev rules for the UMIK-2 and the Flex HT, LAN access (bearer header, TLS proxy, tunnel, firewall), the USB sample-rate/latency gotchas, the OCI image |
+| `docs/deployment.md` | the box as a service: systemd unit, dedicated user in `audio`, `EnvironmentFile` + token policy, udev rules for the UMIK-2 and the Flex HT, LAN access (bearer header, TLS proxy, tunnel, firewall), the USB sample-rate/latency gotchas, the OCI image, and (§7.1) the dev container |
 | `deploy/` | the shipped deployment artefacts: `systemd/minirew.service`, `systemd/minirew.env.example`, `systemd/minidspd.service`, `udev/99-minirew-audio.rules`, `udev/99-minirew-minidsp.rules`, `container/Containerfile` (§ [docs/deployment.md](docs/deployment.md)) |
 | `docs/minidsp-xml.md` | the reverse-engineered Flex HT settings-XML contract: word address map, float32/delay encodings, `<bypass>` polarity, biquad conventions, and (§14) the writer that implements it |
 | `docs/target-curves.md` | the target-curve contract: the file format and its refusals, the shaping formulas, the per-class/LFE bands, the reference-level normalization and the stored-target schema |
@@ -523,14 +578,17 @@ decisions.
 the CI job and your shell run the same code.
 
 ```bash
+make bootstrap            # bare clone -> green tests: prereqs, uv, .venv, hook, doctor, quick
 make lint                 # ruff check + ruff format --check + mypy src
 make test                 # what the test job runs: pytest + coverage floor + smoke run
-make cov                  # same, with COV_FAIL_UNDER as the floor (default 85), writes coverage.xml
+make cov                  # ditto, then the coverage block: floor, top uncovered, diff coverage
 make quick                # pytest without coverage and without the slow-marked numerics
 make floor                # print every declared coverage floor and whether the guard accepts it
-make bench                # benchmarks, failing on a >20% regression vs benchmarks/baseline.json
+make bench                # the >20% gate, then the trend block (warning band + history)
 make bench-update         # re-record the baseline on this machine, then commit the diff
-make ci                   # both workflows, locally, via act-mcp (act -> local fallback)
+make bench-report         # the trend block on its own, from the last benchmarks/last.json
+make audit                # uv.lock against the published advisories (exceptions: .ci/audit-ignore.toml)
+make ci                   # every workflow, locally, via act-mcp (act -> local fallback)
 make hooks                # post-commit hook that runs `make ci` after every commit
 make fixtures             # verify the vendored reference fixtures against their manifest
 make fixtures-refresh     # re-record that manifest after a deliberate fixture change
@@ -539,12 +597,15 @@ make addrmap              # regenerate data/minidsp_addr_map.json from the Flex 
 make spike                # re-derive every numeric claim in docs/minidsp-xml.md
 make snapshots            # re-record the three `xml inspect|diff|validate` tables
 make quickstart-check     # replay docs/quickstart.md - the whole runbook - on the fake backend
+make devcontainer-check   # build the dev container and run bootstrap/lint/quick inside it
 make install / make sync  # pip -e '.[dev]' / uv sync
 ```
 
 Equivalents without make:
 
 ```bash
+scripts/setup/bootstrap.sh --dry-run   # the plan for this box: read-only checks, nothing written
+scripts/setup/bootstrap.sh --yes       # what `make bootstrap` runs, for a rebuilt box
 scripts/ci/test.sh              # uv sync if needed, ruff+mypy, pytest at >=85%, smoke run
 scripts/ci/test.sh --no-lint    # ditto without the lint step (this is what the CI test job runs)
 scripts/ci/test.sh --no-cov --quick   # the fastest local loop; no coverage.xml, no gate
@@ -552,7 +613,12 @@ scripts/ci/lint.sh              # ruff check + format check + mypy
 scripts/ci/check_coverage_floor.py    # the coverage floor guard, one verdict line
 scripts/ci/bench.sh --compare    # benchmarks against the committed benchmarks/baseline.json
 scripts/ci/bench.sh --update     # re-record the baseline on this machine
-scripts/ci/run_all.sh            # both workflows, after a commit, through act-mcp (--list, --dryrun)
+scripts/ci/coverage_report.sh    # the coverage block: floor, top uncovered, diff coverage vs the base ref
+scripts/ci/bench_report.sh       # the benchmark trend block: 10-20% warnings, benchmarks/history.json
+scripts/ci/audit.sh              # the locked dependency set against the published advisories
+scripts/ci/lock_check.sh         # does uv.lock still match pyproject.toml (the lint job's first step)
+scripts/ci/run_all.sh            # every workflow, after a commit, through act-mcp (--list, --dryrun)
+scripts/ci/dev_container_check.sh --fast  # build the dev image and check its pins (no engine: an announced skip)
 scripts/dev/install-hooks.sh     # install the post-commit hook that runs the line above
 scripts/dev/fixtures.py --check  # verify tests/fixtures/ against tests/fixtures/expected.json
 scripts/dev/fetch_fixtures.sh    # re-pull tests/fixtures/ from the pinned upstream commit
@@ -592,11 +658,15 @@ including the 12 ms headroom and MSO's 11.78 ms sub-to-sub delay
 
 ### Running the workflows locally (act-mcp)
 
-Because there is an MCP action runner configured (`.pi/mcp.json` -> `act-mcp`), the coverage
-and benchmark workflows are meant to run after **every** commit, not only on the hosted
+Because there is an MCP action runner configured (`.pi/mcp.json` -> `act-mcp`), the coverage,
+benchmark and audit workflows are meant to run after **every** commit, not only on the hosted
 runners: `make ci` runs every workflow locally (`scripts/ci/run_all.sh`, per-job pass/fail,
 logs and `summary.json` under the gitignored `.ci/`), and `make hooks` installs a post-commit
-hook that runs it for you. Runner precedence is act-mcp (CLI, then the MCP endpoint) -> `act` ->
+hook that runs it for you - `make bootstrap` installs it too, so a fresh clone is hooked before
+its first commit. Every run leaves a heartbeat in `.ci/last-run.json` (commit, runner, verdicts,
+timestamps), and `make ci-status` (`scripts/ci/hook_status.sh`) answers "was this commit
+actually checked, on which runner, with what result?" - non-zero when it was not. Runner
+precedence is act-mcp (CLI, then the MCP endpoint) -> `act` ->
 plain local steps, and each fallback is announced rather than silent. **[docs/ci.md](docs/ci.md)
 cover the details** - what act needs (docker, an image, `--dryrun`, why the udev/USB-labelled
 jobs are skipped), how to run one workflow only (`--workflow benchmark`), and the exit codes.
@@ -636,9 +706,14 @@ every step is one call into `scripts/ci`. `ci.yml` holds **lint and types** and
 **tests and coverage** on 3.11-3.13 (`scripts/ci/test.sh --no-lint`, artifact
 `coverage-py<version>/coverage.xml`, plus a Codecov upload when the `CODECOV_TOKEN` secret
 is set); `benchmark.yml` holds the **benchmark** job (see below), so a timing regression is
-its own red X. Every job installs with `uv sync --frozen` from the committed lock file, via
-`actions/checkout@v4` + `actions/setup-python@v5` + `astral-sh/setup-uv@v5` - no ad-hoc
-system Python. No job needs audio hardware - `--backend fake` builds a room from the rig
+its own red X, and `security.yml` holds the **dependency audit** (`make audit`, one call into
+`scripts/ci/audit.sh`) on every commit plus a weekly schedule, because the advisory against a
+pinned version is usually published after the commit that pinned it (§4.5). Every job installs with `uv sync --frozen` from the committed lock file, via
+`actions/checkout` + `actions/setup-python` + `astral-sh/setup-uv` - each pinned to a full commit
+SHA with its version in a comment, so no upstream retag can change what runs without a diff - and
+no ad-hoc system Python (`docs/ci.md` §4.2). Every job also declares `timeout-minutes`, and the
+install retries itself, so neither a hang nor one dropped download is a mystery red X (§4.3,
+§4.4). No job needs audio hardware - `--backend fake` builds a room from the rig
 file itself, and `tests/conftest.py` hands every test the same fake:
 
 | fixture | what a test gets |
@@ -686,8 +761,16 @@ code does.
 than the baseline and **2** when the harness and the baseline disagree about which cases
 exist. It rewrites the baseline only when told to (`--update`, i.e. `make bench-update`),
 so benchmarks get re-baselined explicitly and the diff shows a human did it.
-`.github/workflows/benchmark.yml` runs both through `scripts/ci/bench.sh --compare` on
-every commit and uploads `benchmarks/last.json` as an artifact; `tests/test_benchmarks.py`
+
+`scripts/ci/bench_report.py` is the half that is not a gate (`make bench` runs both, the
+benchmark job runs both): cases between **10 % and the 20 % gate** are printed as a WARNING on
+a green job - slower is slower, even under a gate - and each run's per-case medians are appended
+to the committed `benchmarks/history.json` (last 30 runs), so the block can say which case is
+slower *again* rather than just slower. It never fails a job; compare.py above is the only thing
+that decides.
+`.github/workflows/benchmark.yml` runs both through `scripts/ci/bench.sh --compare` and
+`scripts/ci/bench_report.sh` on every commit, posts both blocks on the pull request when the job
+has a token that may, and uploads the reports as artifacts; `tests/test_benchmarks.py`
 pins the case ids, the 20 % gate and the existence of the committed baseline.
 
 ### What `minirew smoke` checks

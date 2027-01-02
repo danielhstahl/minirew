@@ -1,0 +1,20 @@
+{
+  "comment": "Planted fixture for tests/test_ci_contract.py: one HIGH advisory, deliberately unignored, so the audit has something to refuse. The id is fake on purpose (GHSA-0000-...) - a fixture must never be mistaken for a live advisory. `severity` is not a field pip-audit writes today: scripts/ci/audit_report.py trusts it when a report carries one, which is what lets a saved report be judged with no network.",
+  "dependencies": [
+    {
+      "name": "example-dsp",
+      "version": "1.0.0",
+      "vulns": [
+        {
+          "id": "GHSA-0000-0000-0001",
+          "aliases": ["CVE-2026-00001"],
+          "severity": "HIGH",
+          "fix_versions": ["1.0.1"],
+          "description": "planted advisory: a crafted REW file overflows a fixed-size buffer"
+        }
+      ]
+    },
+    { "name": "numpy", "version": "2.1.0", "vulns": [] }
+  ],
+  "fixes": []
+}

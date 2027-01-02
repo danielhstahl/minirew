@@ -135,6 +135,10 @@ count() { REPLAYED=$((REPLAYED + 1)); }
 
 # --------------------------------------------------------------------------------------------
 step "01 §1 the no-hardware rehearsal, before any rig file exists"
+# `doctor` first, exactly where §1 puts it: on a runner with no sound card and no Flex HT it
+# must exit 0 and answer about every check it ran and every one it skipped. Same clause, twice:
+# here as a replayed step, and again as step 6 of scripts/ci/test.sh.
+expect_exit 0 "${MINIREW[@]}" doctor
 run "${MINIREW[@]}" measure --root "$RUNS" --run-id rehearsal --channel L --quiet
 count
 

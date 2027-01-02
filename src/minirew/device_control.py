@@ -54,6 +54,7 @@ from .device import (
     source_access,
 )
 from .errors import DeviceTransportError, DeviceWriteGated
+from .util import iso_now
 
 __all__ = [
     "MAX_MASTER_GAIN_DB",
@@ -690,9 +691,8 @@ def _json_line(body: Mapping[str, Any]) -> str:
 
 
 def _now() -> str:
-    from datetime import UTC, datetime
-
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    """The stamp a device write carries - the shared clock seam, never a bare ``datetime``."""
+    return iso_now()
 
 
 def _number(value: Any) -> float | None:
